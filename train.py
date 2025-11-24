@@ -476,18 +476,180 @@ class CellSAM3Trainer:
             wandb.finish()
 
 
+def parse_args():
+    """Parse command-line arguments"""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Train CellSAM3 model for cell segmentation",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+
+    # Required paths
+    parser.add_argument(
+        "--data-dir",
+        type=str,
+        required=True,
+        help="Path to compiled dataset directory"
+    )
+
+    # Optional paths
+    parser.add_argument(
+        "--checkpoint-dir",
+        type=str,
+        default="./checkpoints",
+        help="Directory to save checkpoints"
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=str,
+        default="./logs",
+        help="Directory for logs"
+    )
+
+    # Dataset settings
+    parser.add_argument(
+        "--text-prompt",
+        type=str,
+        default="wholecell",
+        choices=["wholecell", "nucleus"],
+        help="Text prompt for cell segmentation"
+    )
+    parser.add_argument(
+        "--image-size",
+        type=int,
+        nargs=2,
+        default=[1024, 1024],
+        help="Image size (height width)"
+    )
+    parser.add_argument(
+        "--max-objects",
+        type=int,
+        default=50,
+        help="Maximum objects per image"
+    )
+
+    # Augmentation
+    parser.add_argument(
+        "--augmentation",
+        action="store_true",
+        help="Enable data augmentation during training"
+    )
+    parser.add_argument(
+        "--augmentation-type",
+        type=str,
+        default="simple",
+        choices=["simple", "advanced"],
+        help="Type of augmentation to use"
+    )
+
+    # Training hyperparameters
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=10,
+        help="Number of training epochs"
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=2,
+        help="Batch size for training"
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=1e-4,
+        help="Learning rate"
+    )
+    parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.1,
+        help="Weight decay for optimizer"
+    )
+
+    # Logging
+    parser.add_argument(
+        "--log-freq",
+        type=int,
+        default=10,
+        help="Log every N batches"
+    )
+    parser.add_argument(
+        "--save-freq",
+        type=int,
+        default=1,
+        help="Save checkpoint every N epochs"
+    )
+
+    # Wandb
+    parser.add_argument(
+        "--wandb-project",
+        type=str,
+        default="cellsam3",
+        help="Wandb project name"
+    )
+    parser.add_argument(
+        "--wandb-name",
+        type=str,
+        default=None,
+        help="Wandb run name"
+    )
+    parser.add_argument(
+        "--no-wandb",
+        action="store_true",
+        help="Disable Wandb logging"
+    )
+
+    # Hardware
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=4,
+        help="Number of data loading workers"
+    )
+    parser.add_argument(
+        "--no-amp",
+        action="store_true",
+        help="Disable automatic mixed precision"
+    )
+
+    return parser.parse_args()
+
+
 def main():
     """Main training function"""
-    # Create config
+    args = parse_args()
+
+    # Create config from command-line arguments
     config = TrainingConfig(
-        data_dir="/data1/cellsam/compiled",
-        text_prompt="wholecell",
-        num_epochs=10,
-        batch_size=2,
-        apply_augmentation=True,
-        augmentation_type="simple",
-        wandb_enabled=True,
-        wandb_name="cellsam3_wholecell_v1",
+        # Paths
+        data_dir=args.data_dir,
+        checkpoint_dir=args.checkpoint_dir,
+        log_dir=args.log_dir,
+        # Dataset
+        text_prompt=args.text_prompt,
+        max_objects_per_image=args.max_objects,
+        image_size=tuple(args.image_size),
+        # Augmentation
+        apply_augmentation=args.augmentation,
+        augmentation_type=args.augmentation_type,
+        # Training
+        num_epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.lr,
+        weight_decay=args.weight_decay,
+        # Logging
+        log_freq=args.log_freq,
+        save_freq=args.save_freq,
+        # Wandb
+        wandb_project=args.wandb_project,
+        wandb_name=args.wandb_name,
+        wandb_enabled=not args.no_wandb,
+        # Hardware
+        num_workers=args.num_workers,
+        amp_enabled=not args.no_amp,
     )
 
     # Create trainer
