@@ -1,0 +1,106 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+*.ipynb
+
+# Environment variables
+.env
+.env.local
+
+# =============================================================================
+# Training Artifacts (excluded from git)
+# =============================================================================
+
+# Training logs
+logs/
+!logs/.gitkeep
+*.log
+
+# Experiment outputs
+experiments/
+output/
+
+# Wandb
+wandb/
+wandb_runs/
+
+# Model checkpoints and weights
+checkpoints/
+models/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+
+# Inference results
+inference_results/
+
+# =============================================================================
+# Data Files
+# =============================================================================
+data/
+*.npy
+*.tif
+*.tiff
+*.png
+*.jpg
+*.jpeg
+
+# =============================================================================
+# IDE and Editor
+# =============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# =============================================================================
+# Testing
+# =============================================================================
+.pytest_cache/
+.coverage
+htmlcov/
+
+# =============================================================================
+# Documentation
+# =============================================================================
+docs/_build/
+
+# =============================================================================
+# External Dependencies
+# =============================================================================
+# SAM3 repo (cloned from Meta, installed as editable)
+sam3/
+
+# =============================================================================
+# Misc
+# =============================================================================
+# Pip artifacts
+=*

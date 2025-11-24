@@ -1,0 +1,356 @@
+# @package _global_
+# CellSAM3 Training Configuration
+# Fine-tune SAM3 on cell segmentation (wholecell dataset)
+
+defaults:
+  - _self_
+
+# ============================================================================
+# Paths Configuration
+# ============================================================================
+paths:
+  data_dir: /data1/cellsam/compiled
+  experiment_log_dir: /workspace/experiments/wholecell_v1
+  bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz  # Update if needed
+
+# ============================================================================
+# Dataset Configuration
+# ============================================================================
+cellsam_config:
+  text_prompt: wholecell  # or "nucleus"
+  max_objects_per_image: 50
+  min_mask_area: 100
+  image_size: [1008, 1008]  # SAM3 expects 1008x1008 (72x72 patches with 14x14 patch size)
+
+  # Augmentation settings
+  train_augmentation: true
+  train_augmentation_type: simple  # "simple" or "advanced"
+  val_augmentation: false
+
+  # Loss configuration
+  loss:
+    _target_: sam3.train.loss.sam3_loss.Sam3LossWrapper
+    matcher: ${scratch.matcher}
+    o2m_weight: 2.0
+    o2m_matcher:
+      _target_: sam3.train.matcher.BinaryOneToManyMatcher
+      alpha: 0.3
+      threshold: 0.4
+      topk: 4
+    use_o2m_matcher_on_o2m_aux: false
+
+    # Loss functions
+    loss_fns_find:
+      # Bbox losses
+      - _target_: sam3.train.loss.loss_fns.Boxes
+        weight_dict:
+          loss_bbox: 5.0
+          loss_giou: 2.0
+
+      # Classification loss
+      - _target_: sam3.train.loss.loss_fns.IABCEMdetr
+        weak_loss: False
+        weight_dict:
+          loss_ce: 20.0
+          presence_loss: 20.0
+        pos_weight: 10.0
+        alpha: 0.25
+        gamma: 2
+        use_presence: True
+        pos_focal: false
+        pad_n_queries: 200
+        pad_scale_pos: 1.0
+
+      # Mask losses
+      - _target_: sam3.train.loss.loss_fns.Masks
+        focal_alpha: 0.25
+        focal_gamma: 2.0
+        weight_dict:
+          loss_mask: 200.0
+          loss_dice: 10.0
+        compute_aux: false
+
+    # Semantic segmentation loss (converts instance masks to semantic masks automatically)
+    loss_fn_semantic_seg:
+      _target_: sam3.train.loss.loss_fns.SemanticSegCriterion
+      focal: true
+      focal_alpha: 0.6
+      focal_gamma: 2.0
+      downsample: false
+      presence_head: true
+      presence_loss: false
+      weight_dict:
+        loss_semantic_seg: 20.0
+        loss_semantic_dice: 30.0
+        loss_semantic_presence: 1.0
+    scale_by_find_batch_size: ${scratch.scale_by_find_batch_size}
+
+# ============================================================================
+# Helper parameters
+# ============================================================================
+scratch:
+  enable_segmentation: True  # Enable mask prediction
+  d_model: 256
+
+  # Position embedding
+  pos_embed:
+    _target_: sam3.model.position_encoding.PositionEmbeddingSine
+    num_pos_feats: ${scratch.d_model}
+    normalize: true
+    scale: null
+    temperature: 10000
+
+  # Box processing
+  use_presence_eval: True
+  original_box_postprocessor:
+    _target_: sam3.eval.postprocessors.PostProcessImage
+    max_dets_per_img: -1
+    use_original_ids: true
+    use_original_sizes_box: true
+    use_presence: ${scratch.use_presence_eval}
+
+  # Matcher
+  matcher:
+    _target_: sam3.train.matcher.BinaryHungarianMatcherV2
+    focal: true
+    cost_class: 2.0
+    cost_bbox: 5.0
+    cost_giou: 2.0
+    alpha: 0.25
+    gamma: 2
+    stable: False
+  scale_by_find_batch_size: True
+
+  # Image processing
+  resolution: 1008  # Must match image_size for SAM3
+  consistent_transform: False
+  max_ann_per_img: 200
+
+  # Normalization
+  train_norm_mean: [0.5, 0.5, 0.5]
+  train_norm_std: [0.5, 0.5, 0.5]
+  val_norm_mean: [0.5, 0.5, 0.5]
+  val_norm_std: [0.5, 0.5, 0.5]
+
+  # Training hyperparameters
+  num_train_workers: 0  # Use 0 to avoid shared memory issues
+  num_val_workers: 0
+  max_data_epochs: 20
+  target_epoch_size: 1500
+  hybrid_repeats: 1
+  context_length: 2
+  gather_pred_via_filesys: false
+
+  # Learning rates
+  lr_scale: 0.1
+  lr_transformer: 8.0e-5  # 8e-4 * 0.1
+  lr_vision_backbone: 2.5e-5  # 2.5e-4 * 0.1
+  lr_language_backbone: 5.0e-6  # 5e-5 * 0.1
+  lrd_vision_backbone: 0.9
+  wd: 0.1
+  scheduler_timescale: 20
+  scheduler_warmup: 20
+  scheduler_cooldown: 20
+
+  # Batch sizes
+  val_batch_size: 1
+  train_batch_size: 2
+  gradient_accumulation_steps: 1
+
+  # Collate functions - use SAM3's collate function for Datapoint objects
+  collate_fn_val:
+    _target_: sam3.train.data.collator.collate_fn_api
+    _partial_: true
+    dict_key: all
+    with_seg_masks: ${scratch.enable_segmentation}
+    repeats: ${scratch.hybrid_repeats}
+  collate_fn:
+    _target_: sam3.train.data.collator.collate_fn_api
+    _partial_: true
+    dict_key: all
+    with_seg_masks: ${scratch.enable_segmentation}
+    repeats: ${scratch.hybrid_repeats}
+
+# ============================================================================
+# Trainer Configuration
+# ============================================================================
+trainer:
+  _target_: cellsam3_trainer.CellSAM3Trainer  # Use our extended trainer
+  skip_saving_ckpts: false
+  empty_gpu_mem_cache_after_eval: True
+  skip_first_val: False
+  max_epochs: 10
+  accelerator: cuda
+  seed_value: 123
+  val_epoch_freq: 1  # Validate every epoch
+  mode: train
+  gradient_accumulation_steps: ${scratch.gradient_accumulation_steps}
+
+  distributed:
+    backend: nccl
+    find_unused_parameters: True  # Allow unused parameters (semantic seg head, text projection, etc.)
+    gradient_as_bucket_view: True
+    static_graph: True  # Graph structure doesn't change - avoids DDP reduction sync issues
+
+  loss:
+    all: ${cellsam_config.loss}
+    default:
+      _target_: sam3.train.loss.sam3_loss.DummyLoss
+
+  # Data configuration
+  data:
+    train:
+      _target_: sam3.train.data.torch_dataset.TorchDataset
+      dataset:
+        _target_: cellsam3_dataset.CellSAM3Dataset
+        data_dir: ${paths.data_dir}
+        split: train
+        text_prompt: ${cellsam_config.text_prompt}
+        max_objects_per_image: ${cellsam_config.max_objects_per_image}
+        min_mask_area: ${cellsam_config.min_mask_area}
+        image_size: ${cellsam_config.image_size}
+        apply_augmentation: ${cellsam_config.train_augmentation}
+        augmentation_type: ${cellsam_config.train_augmentation_type}
+      shuffle: True
+      batch_size: ${scratch.train_batch_size}
+      num_workers: ${scratch.num_train_workers}
+      pin_memory: True
+      drop_last: True
+      collate_fn: ${scratch.collate_fn}
+
+    val:
+      _target_: sam3.train.data.torch_dataset.TorchDataset
+      dataset:
+        _target_: cellsam3_dataset.CellSAM3Dataset
+        data_dir: ${paths.data_dir}
+        split: val
+        text_prompt: ${cellsam_config.text_prompt}
+        max_objects_per_image: ${cellsam_config.max_objects_per_image}
+        min_mask_area: ${cellsam_config.min_mask_area}
+        image_size: ${cellsam_config.image_size}
+        apply_augmentation: ${cellsam_config.val_augmentation}
+      shuffle: False
+      batch_size: ${scratch.val_batch_size}
+      num_workers: ${scratch.num_val_workers}
+      pin_memory: True
+      drop_last: False
+      collate_fn: ${scratch.collate_fn_val}
+
+  # Model configuration
+  model:
+    _target_: sam3.model_builder.build_sam3_image_model
+    bpe_path: ${paths.bpe_path}
+    device: cuda
+    eval_mode: false
+    # Load pretrained model from local cache
+    load_from_HF: false
+    checkpoint_path: /root/.cache/huggingface/hub/models--facebook--sam3/snapshots/3c879f39826c281e95690f02c7821c4de09afae7/sam3.pt
+    enable_segmentation: ${scratch.enable_segmentation}
+
+  # Metrics (optional - add COCO evaluator if needed)
+  meters: null
+
+  # Optimizer configuration
+  optim:
+    amp:
+      enabled: True
+      amp_dtype: bfloat16
+
+    optimizer:
+      _target_: torch.optim.AdamW
+
+    gradient_clip:
+      _target_: sam3.train.optim.optimizer.GradientClipper
+      max_norm: 0.1
+      norm_type: 2
+
+    param_group_modifiers:
+      - _target_: sam3.train.optim.optimizer.layer_decay_param_modifier
+        _partial_: True
+        layer_decay_value: ${scratch.lrd_vision_backbone}
+        apply_to: 'backbone.vision_backbone.trunk'
+        overrides:
+          - pattern: '*pos_embed*'
+            value: 1.0
+
+    options:
+      lr:
+        - scheduler:  # transformer and class_embed
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_transformer}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_vision_backbone}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - 'backbone.vision_backbone.*'
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_language_backbone}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - 'backbone.language_backbone.*'
+
+      weight_decay:
+        - scheduler:
+            _target_: fvcore.common.param_scheduler.ConstantParamScheduler
+            value: ${scratch.wd}
+        - scheduler:
+            _target_: fvcore.common.param_scheduler.ConstantParamScheduler
+            value: 0.0
+          param_names:
+            - '*bias*'
+          module_cls_names: ['torch.nn.LayerNorm']
+
+  # Checkpoint configuration
+  checkpoint:
+    save_dir: ${launcher.experiment_log_dir}/checkpoints
+    save_freq: 1  # Save every epoch
+    # Let SAM3 load from HuggingFace by default (model already loaded in model_builder)
+    model_weight_initializer: null
+
+  # Logging configuration
+  logging:
+    # TensorBoard
+    tensorboard_writer:
+      _target_: sam3.train.utils.logger.make_tensorboard_logger
+      log_dir: ${launcher.experiment_log_dir}/tensorboard
+      flush_secs: 120
+      should_log: True
+
+    # Wandb
+    wandb_writer:
+      _target_: wandb_logger.make_wandb_logger
+      project: cellsam3
+      name: wholecell_v1
+      entity: null  # Set to your wandb team name if needed
+      tags: [wholecell, sam3, cell-segmentation]
+      notes: "Fine-tuning SAM3 on wholecell dataset with augmentation"
+
+    log_dir: ${launcher.experiment_log_dir}/logs
+    log_freq: 10
+
+# ============================================================================
+# Launcher Configuration
+# ============================================================================
+launcher:
+  num_nodes: 1
+  gpus_per_node: 2  # Use both RTX 6000 GPUs (94GB total VRAM)
+  experiment_log_dir: ${paths.experiment_log_dir}
+  multiprocessing_context: forkserver
+
+submitit:
+  account: null
+  partition: null
+  qos: null
+  timeout_hour: 72
+  use_cluster: 0  # 0 = local, 1 = cluster
+  cpus_per_task: 8
+  port_range: [10000, 65000]

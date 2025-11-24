@@ -1,0 +1,43 @@
+# CellSAM3 Fine-tuning Library
+# Compatible with SAM3 requirements (numpy==1.26, Python 3.12+, PyTorch 2.7+)
+
+# Core scientific computing (SAM3 requires numpy 1.26)
+numpy==1.26
+scipy>=1.11.0
+scikit-image>=0.24.0
+
+# Computer vision
+opencv-python>=4.12.0
+
+# Visualization and utilities
+matplotlib>=3.9.0
+seaborn>=0.13.0
+tqdm>=4.66.1
+Pillow>=10.0.0
+
+# Image I/O
+tifffile>=2024.0.0
+imageio>=2.33.0
+
+# Interactive development
+jupyterlab>=4.0.0
+
+# Experiment tracking
+wandb>=0.16.0
+
+# Advanced data augmentation
+albumentations>=1.3.0
+
+# COCO format handling
+pycocotools>=2.0.7
+
+# SAM3 training dependencies (already installed via sam3[train])
+# hydra-core
+# submitit
+# tensorboard
+# torchmetrics
+# fvcore
+# fairscale
+
+# Note: PyTorch 2.7.0, torchvision, and SAM3 core dependencies
+# are installed directly in the Dockerfile
