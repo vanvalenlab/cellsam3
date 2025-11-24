@@ -34,6 +34,9 @@ class CompiledCellDatasetConfig:
     # Augmentation settings
     apply_augmentation: bool = False  # Enable data augmentation
     augmentation_type: str = "advanced"  # "simple" or "advanced"
+    # File naming: if None, uses text_prompt as prefix
+    # Files are named: {data_prefix}_{split}_images.npy, etc.
+    data_prefix: Optional[str] = None
 
 
 class CompiledCellDataset:
@@ -67,7 +70,9 @@ class CompiledCellDataset:
                 print("✓ Using simple augmentation (rotations + flips)")
 
         # Construct file paths
-        prefix = f"{config.text_prompt}_{config.split}"
+        # Use data_prefix if provided, otherwise fall back to text_prompt
+        file_prefix = config.data_prefix if config.data_prefix else config.text_prompt
+        prefix = f"{file_prefix}_{config.split}"
         self.images_path = self.data_dir / f"{prefix}_images.npy"
         self.masks_path = self.data_dir / f"{prefix}_masks.npy"
         self.labels_path = self.data_dir / f"{prefix}_dataset_labels.npy"

@@ -41,6 +41,7 @@ class TrainingConfig:
 
     # Dataset settings
     text_prompt: str = "wholecell"  # or "nucleus"
+    data_prefix: Optional[str] = None  # File prefix (e.g., "mydata" -> mydata_train_images.npy)
     max_objects_per_image: int = 50
     min_mask_area: int = 100
     image_size: tuple = (1024, 1024)
@@ -130,6 +131,7 @@ class CellSAM3Trainer:
             data_dir=config.data_dir,
             split="train",
             text_prompt=config.text_prompt,
+            data_prefix=config.data_prefix,
             max_objects_per_image=config.max_objects_per_image,
             min_mask_area=config.min_mask_area,
             image_size=config.image_size,
@@ -142,6 +144,7 @@ class CellSAM3Trainer:
             data_dir=config.data_dir,
             split="val",
             text_prompt=config.text_prompt,
+            data_prefix=config.data_prefix,
             max_objects_per_image=config.max_objects_per_image,
             min_mask_area=config.min_mask_area,
             image_size=config.image_size,
@@ -512,8 +515,14 @@ def parse_args():
         "--text-prompt",
         type=str,
         default="wholecell",
-        choices=["wholecell", "nucleus"],
         help="Text prompt for cell segmentation"
+    )
+    parser.add_argument(
+        "--data-prefix",
+        type=str,
+        default=None,
+        help="Prefix for data files (e.g., 'mydata' -> mydata_train_images.npy). "
+             "If not specified, uses --text-prompt as prefix"
     )
     parser.add_argument(
         "--image-size",
@@ -630,6 +639,7 @@ def main():
         log_dir=args.log_dir,
         # Dataset
         text_prompt=args.text_prompt,
+        data_prefix=args.data_prefix,
         max_objects_per_image=args.max_objects,
         image_size=tuple(args.image_size),
         # Augmentation

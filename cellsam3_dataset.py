@@ -41,6 +41,7 @@ class CellSAM3Dataset:
         image_size: tuple = (1024, 1024),
         apply_augmentation: bool = False,
         augmentation_type: str = "simple",
+        data_prefix: str = None,
     ):
         """
         Initialize CellSAM3 dataset.
@@ -54,6 +55,8 @@ class CellSAM3Dataset:
             image_size: Image size (height, width)
             apply_augmentation: Whether to apply augmentation
             augmentation_type: Type of augmentation ("simple" or "advanced")
+            data_prefix: Prefix for data files (e.g., "mydata" -> mydata_train_images.npy)
+                        If None, uses text_prompt as prefix
         """
         config = CompiledCellDatasetConfig(
             data_dir=data_dir,
@@ -64,6 +67,7 @@ class CellSAM3Dataset:
             image_size=image_size,
             apply_augmentation=apply_augmentation,
             augmentation_type=augmentation_type,
+            data_prefix=data_prefix,
         )
 
         self.dataset = CompiledCellDataset(config)
