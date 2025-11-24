@@ -42,6 +42,7 @@ class CellSAM3Dataset:
         apply_augmentation: bool = False,
         augmentation_type: str = "simple",
         data_prefix: str = None,
+        use_label_types: bool = False,
     ):
         """
         Initialize CellSAM3 dataset.
@@ -49,14 +50,15 @@ class CellSAM3Dataset:
         Args:
             data_dir: Path to compiled data directory
             split: Dataset split ("train", "val", or "test")
-            text_prompt: Text prompt for queries ("wholecell" or "nucleus")
+            text_prompt: Text prompt for queries (fallback if use_label_types=False)
             max_objects_per_image: Maximum objects per image
             min_mask_area: Minimum mask area in pixels
             image_size: Image size (height, width)
             apply_augmentation: Whether to apply augmentation
             augmentation_type: Type of augmentation ("simple" or "advanced")
-            data_prefix: Prefix for data files (e.g., "mydata" -> mydata_train_images.npy)
+            data_prefix: Prefix for data files (e.g., "combined" -> combined_train_images.npy)
                         If None, uses text_prompt as prefix
+            use_label_types: If True, load per-sample text prompts from label_types.npy
         """
         config = CompiledCellDatasetConfig(
             data_dir=data_dir,
@@ -68,6 +70,7 @@ class CellSAM3Dataset:
             apply_augmentation=apply_augmentation,
             augmentation_type=augmentation_type,
             data_prefix=data_prefix,
+            use_label_types=use_label_types,
         )
 
         self.dataset = CompiledCellDataset(config)

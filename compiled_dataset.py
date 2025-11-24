@@ -27,7 +27,7 @@ class CompiledCellDatasetConfig:
     """Configuration for CompiledCellDataset"""
     data_dir: str
     split: str = "train"  # "train", "val", or "test"
-    text_prompt: str = "wholecell"  # or "nucleus"
+    text_prompt: str = "wholecell"  # Fallback if not using per-sample label_types
     max_objects_per_image: int = 50  # Max cells per image
     min_mask_area: int = 100  # Minimum pixels for valid mask
     image_size: Tuple[int, int] = (1024, 1024)
@@ -37,6 +37,9 @@ class CompiledCellDatasetConfig:
     # File naming: if None, uses text_prompt as prefix
     # Files are named: {data_prefix}_{split}_images.npy, etc.
     data_prefix: Optional[str] = None
+    # If True, load label_types.npy for per-sample text prompts
+    # Files expected: {prefix}_{split}_label_types.npy
+    use_label_types: bool = False
 
 
 class CompiledCellDataset:
@@ -46,10 +49,11 @@ class CompiledCellDataset:
     Loads from memory-mapped .npy files:
     - Images: (N, 3, 1024, 1024) float32 [0, 1]
     - Masks: (N, 1024, 1024) int64 (instance segmentation)
-    - Labels: (N,) str (dataset source names)
+    - Labels: (N,) str (dataset source names for tracking per-dataset metrics)
+    - Label Types (optional): (N,) str (per-sample text prompts, e.g., "wholecell", "nucleus")
 
     Returns SAM3 Datapoint objects with:
-    - Text prompt (e.g., "wholecell")
+    - Text prompt (from label_types if use_label_types=True, else from config)
     - Image tensor
     - Object instances with bboxes and masks
     """
@@ -76,8 +80,9 @@ class CompiledCellDataset:
         self.images_path = self.data_dir / f"{prefix}_images.npy"
         self.masks_path = self.data_dir / f"{prefix}_masks.npy"
         self.labels_path = self.data_dir / f"{prefix}_dataset_labels.npy"
+        self.label_types_path = self.data_dir / f"{prefix}_label_types.npy"
 
-        # Verify files exist
+        # Verify required files exist
         for path in [self.images_path, self.masks_path, self.labels_path]:
             if not path.exists():
                 raise FileNotFoundError(f"Required file not found: {path}")
@@ -88,9 +93,26 @@ class CompiledCellDataset:
         self.masks = np.load(self.masks_path, mmap_mode='r')
         self.labels = np.load(self.labels_path, mmap_mode='r')
 
+        # Load label_types if requested (per-sample text prompts)
+        self.label_types = None
+        if config.use_label_types:
+            if not self.label_types_path.exists():
+                raise FileNotFoundError(
+                    f"label_types file not found: {self.label_types_path}\n"
+                    f"Set use_label_types=False to use fixed text_prompt instead"
+                )
+            self.label_types = np.load(self.label_types_path, mmap_mode='r')
+            print(f"✓ Using per-sample text prompts from label_types")
+            # Show unique label types
+            unique_types = np.unique(self.label_types)
+            print(f"  Label types: {list(unique_types)}")
+
         # Verify shapes
         assert self.images.shape[0] == self.masks.shape[0] == self.labels.shape[0], \
             "Images, masks, and labels must have same length"
+        if self.label_types is not None:
+            assert self.images.shape[0] == self.label_types.shape[0], \
+                "label_types must have same length as images"
 
         # Check if resizing is needed
         self.source_size = self.images.shape[2:]  # (H, W) from (N, C, H, W)
@@ -195,7 +217,13 @@ class CompiledCellDataset:
         # Load data (memory-mapped, so this is fast)
         image_np = np.array(self.images[idx])  # (3, H, W) float32
         mask_np = np.array(self.masks[idx])    # (H, W) int64
-        dataset_label = str(self.labels[idx])  # Source dataset name
+        dataset_label = str(self.labels[idx])  # Source dataset name (for per-dataset metrics)
+
+        # Get text prompt: from label_types if available, else from config
+        if self.label_types is not None:
+            text_prompt = str(self.label_types[idx])
+        else:
+            text_prompt = self.config.text_prompt
 
         # Resize if needed (e.g., 1024x1024 -> 1008x1008 for SAM3)
         if self.needs_resize:
@@ -262,8 +290,8 @@ class CompiledCellDataset:
         object_ids_in_image = list(range(len(sam3_objects)))
 
         find_query = FindQueryLoaded(
-            query_text=self.config.text_prompt,  # "wholecell" or "nucleus"
-            image_id=0,                         # Index within this Datapoint's images list (always 0 for single-image)
+            query_text=text_prompt,  # Per-sample from label_types, or fixed from config
+            image_id=0,              # Index within this Datapoint's images list (always 0 for single-image)
             object_ids_output=object_ids_in_image,  # All objects match the query
             is_exhaustive=True,  # We've labeled all instances
             inference_metadata=InferenceMetadata(

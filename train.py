@@ -40,8 +40,9 @@ class TrainingConfig:
     log_dir: str = "/workspace/logs"
 
     # Dataset settings
-    text_prompt: str = "wholecell"  # or "nucleus"
-    data_prefix: Optional[str] = None  # File prefix (e.g., "mydata" -> mydata_train_images.npy)
+    text_prompt: str = "wholecell"  # Fallback if not using label_types
+    data_prefix: Optional[str] = None  # File prefix (e.g., "combined" -> combined_train_images.npy)
+    use_label_types: bool = False  # Load per-sample text prompts from label_types.npy
     max_objects_per_image: int = 50
     min_mask_area: int = 100
     image_size: tuple = (1024, 1024)
@@ -132,6 +133,7 @@ class CellSAM3Trainer:
             split="train",
             text_prompt=config.text_prompt,
             data_prefix=config.data_prefix,
+            use_label_types=config.use_label_types,
             max_objects_per_image=config.max_objects_per_image,
             min_mask_area=config.min_mask_area,
             image_size=config.image_size,
@@ -145,6 +147,7 @@ class CellSAM3Trainer:
             split="val",
             text_prompt=config.text_prompt,
             data_prefix=config.data_prefix,
+            use_label_types=config.use_label_types,
             max_objects_per_image=config.max_objects_per_image,
             min_mask_area=config.min_mask_area,
             image_size=config.image_size,
@@ -521,8 +524,14 @@ def parse_args():
         "--data-prefix",
         type=str,
         default=None,
-        help="Prefix for data files (e.g., 'mydata' -> mydata_train_images.npy). "
+        help="Prefix for data files (e.g., 'combined' -> combined_train_images.npy). "
              "If not specified, uses --text-prompt as prefix"
+    )
+    parser.add_argument(
+        "--use-label-types",
+        action="store_true",
+        help="Load per-sample text prompts from {prefix}_{split}_label_types.npy. "
+             "Use this for combined datasets with mixed label types (e.g., wholecell, nucleus)"
     )
     parser.add_argument(
         "--image-size",
@@ -640,6 +649,7 @@ def main():
         # Dataset
         text_prompt=args.text_prompt,
         data_prefix=args.data_prefix,
+        use_label_types=args.use_label_types,
         max_objects_per_image=args.max_objects,
         image_size=tuple(args.image_size),
         # Augmentation
