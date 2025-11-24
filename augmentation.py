@@ -87,25 +87,24 @@ class CellAugmentation:
         ])
 
         # Intensity transformations (applied only to image, not mask)
+        # Note: These transforms apply the same random parameters to all channels
+        # but do NOT mix channel information (no cross-channel statistics computed)
         self.intensity_transform = A.Compose([
-            # Brightness and contrast
+            # Brightness and contrast (same adjustment applied to each channel)
             A.RandomBrightnessContrast(
                 brightness_limit=brightness_limit,
                 contrast_limit=contrast_limit,
                 p=0.5,
             ),
 
-            # Gamma correction (simulates exposure variations)
+            # Gamma correction (same gamma applied to each channel)
             A.RandomGamma(gamma_limit=(80, 120), p=0.3),
 
-            # Gaussian blur (simulates out-of-focus)
+            # Gaussian blur (same kernel applied to each channel)
             A.GaussianBlur(blur_limit=(3, blur_limit), p=0.2),
 
-            # Gaussian noise
-            A.GaussNoise(p=0.2),
-
-            # CLAHE (useful for brightfield/phase contrast)
-            A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=0.2),
+            # Gaussian noise (per_channel=True samples independent noise per channel)
+            A.GaussNoise(var_limit=(0.0, noise_var), per_channel=True, p=0.2),
         ])
 
         # Final resize/crop to ensure consistent size
@@ -147,6 +146,7 @@ class CellAugmentation:
         mask_geo = transformed['mask']
 
         # Apply intensity transformations (image only)
+        # Note: These apply same params to all channels but don't mix channel info
         image_intensity = self.intensity_transform(image=image_geo)['image']
 
         # Resize/crop
