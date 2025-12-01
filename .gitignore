@@ -31,6 +31,7 @@ MANIFEST
 # Environment variables
 .env
 .env.local
+.lambda.env
 
 # =============================================================================
 # Training Artifacts (excluded from git)
@@ -44,6 +45,9 @@ logs/
 # Experiment outputs
 experiments/
 output/
+
+# Debug/temporary scripts
+debug/
 
 # Wandb
 wandb/

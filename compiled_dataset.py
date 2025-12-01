@@ -40,6 +40,10 @@ class CompiledCellDatasetConfig:
     # If True, load label_types.npy for per-sample text prompts
     # Files expected: {prefix}_{split}_label_types.npy
     use_label_types: bool = False
+    # Image normalization: SAM3 expects images normalized with mean=0.5, std=0.5
+    # This maps [0,1] -> [-1,1]. Set to None to disable normalization.
+    norm_mean: Optional[Tuple[float, float, float]] = (0.5, 0.5, 0.5)
+    norm_std: Optional[Tuple[float, float, float]] = (0.5, 0.5, 0.5)
 
 
 class CompiledCellDataset:
@@ -126,6 +130,20 @@ class CompiledCellDataset:
         print(f"✓ Loaded {self.num_samples} samples from {config.split} split")
         print(f"  Images: {self.images.shape}, dtype: {self.images.dtype}")
         print(f"  Masks: {self.masks.shape}, dtype: {self.masks.dtype}")
+
+        # Setup normalization tensors for SAM3
+        # SAM3 expects images normalized with mean=0.5, std=0.5 -> maps [0,1] to [-1,1]
+        self.normalize = config.norm_mean is not None and config.norm_std is not None
+        if self.normalize:
+            # Store as tensors with shape (3, 1, 1) for broadcasting over (C, H, W)
+            self.norm_mean = torch.tensor(config.norm_mean, dtype=torch.float32).view(3, 1, 1)
+            self.norm_std = torch.tensor(config.norm_std, dtype=torch.float32).view(3, 1, 1)
+            print(f"✓ Normalizing images: mean={config.norm_mean}, std={config.norm_std}")
+            print(f"  Input range [0,1] -> Output range [{-0.5/0.5:.1f},{0.5/0.5:.1f}]")
+        else:
+            self.norm_mean = None
+            self.norm_std = None
+            print("⚠ Image normalization disabled")
 
     def __len__(self) -> int:
         return self.num_samples
@@ -215,8 +233,22 @@ class CompiledCellDataset:
             SAM3 Datapoint with text prompt, image, and objects
         """
         # Load data (memory-mapped, so this is fast)
-        image_np = np.array(self.images[idx])  # (3, H, W) float32
+        image_np = np.array(self.images[idx])  # (3, H, W)
         mask_np = np.array(self.masks[idx])    # (H, W) int64
+
+        # Ensure image is float32 (compiled_v2 data may be uint8)
+        # If uint8 with values 0-1, convert to float32
+        # If uint8 with values 0-255, scale to 0-1
+        if image_np.dtype == np.uint8:
+            if image_np.max() > 1:
+                # Standard uint8 (0-255) -> scale to float32 (0-1)
+                image_np = image_np.astype(np.float32) / 255.0
+            else:
+                # uint8 with 0-1 values -> just convert type
+                image_np = image_np.astype(np.float32)
+        elif image_np.dtype != np.float32:
+            image_np = image_np.astype(np.float32)
+
         dataset_label = str(self.labels[idx])  # Source dataset name (for per-dataset metrics)
 
         # Get text prompt: from label_types if available, else from config
@@ -249,6 +281,10 @@ class CompiledCellDataset:
 
         # Convert image to torch tensor
         image_tensor = torch.from_numpy(image_np)  # (3, H, W)
+
+        # Apply normalization for SAM3: maps [0,1] -> [-1,1]
+        if self.normalize:
+            image_tensor = (image_tensor - self.norm_mean) / self.norm_std
 
         # Extract objects (bboxes + masks)
         objects_data = self.extract_bboxes_and_masks(mask_np)

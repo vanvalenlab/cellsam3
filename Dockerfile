@@ -50,6 +50,14 @@ RUN git clone https://github.com/facebookresearch/sam3.git /workspace/sam3 && \
     cd /workspace/sam3 && \
     pip install -e ".[train,notebooks]"
 
+# Install CellSAM3-specific dependencies (must come after SAM3 to preserve numpy version)
+# Use opencv-python-headless version compatible with numpy 1.26
+RUN pip install --no-cache-dir \
+    wandb \
+    "albumentations>=1.3.0" \
+    "opencv-python-headless<4.10" \
+    && pip install --no-cache-dir "numpy==1.26" --force-reinstall
+
 # Install additional dependencies for cell segmentation
 COPY requirements.txt /workspace/requirements.txt
 RUN pip install --no-cache-dir -r /workspace/requirements.txt || true

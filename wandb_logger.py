@@ -171,15 +171,29 @@ class ExtendedLogger:
 
     def __init__(self, logging_conf):
         from hydra.utils import instantiate
+        from sam3.train.utils.logger import TensorBoardLogger
 
-        # TensorBoard logger
+        # TensorBoard logger - may be already instantiated by Hydra or a config dict
         tb_config = logging_conf.tensorboard_writer
-        tb_should_log = tb_config and tb_config.pop("should_log", True)
-        self.tb_logger = instantiate(tb_config) if tb_should_log else None
+        if isinstance(tb_config, TensorBoardLogger):
+            # Already instantiated by Hydra
+            self.tb_logger = tb_config
+        elif tb_config:
+            # Config dict - need to instantiate
+            self.tb_logger = instantiate(tb_config)
+        else:
+            self.tb_logger = None
 
-        # Wandb logger
+        # Wandb logger - may be already instantiated by Hydra or a config dict
         wandb_config = getattr(logging_conf, 'wandb_writer', None)
-        self.wandb_logger = instantiate(wandb_config) if wandb_config else None
+        if isinstance(wandb_config, WandbLogger):
+            # Already instantiated by Hydra
+            self.wandb_logger = wandb_config
+        elif wandb_config:
+            # Config dict - need to instantiate
+            self.wandb_logger = instantiate(wandb_config)
+        else:
+            self.wandb_logger = None
 
         if self.wandb_logger:
             logging.info("✓ Wandb logging enabled")

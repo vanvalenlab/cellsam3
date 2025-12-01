@@ -9,8 +9,8 @@ defaults:
 # Paths Configuration
 # ============================================================================
 paths:
-  data_dir: /data1/cellsam/compiled_v2
-  experiment_log_dir: /workspace/experiments/combined_v2
+  data_dir: /data1/cellsam/compiled_v3
+  experiment_log_dir: /workspace/experiments/combined_v3
   bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz
 
 # ============================================================================
@@ -22,7 +22,7 @@ cellsam_config:
   use_label_types: true
   text_prompt: wholecell  # Fallback (not used when use_label_types=true)
 
-  max_objects_per_image: 2048  # Match max_ann_per_img
+  max_objects_per_image: 256  # Reduced for memory optimization
   min_mask_area: 100
   image_size: [1008, 1008]  # SAM3 expects 1008x1008
 
@@ -62,7 +62,7 @@ cellsam_config:
         gamma: 2
         use_presence: True
         pos_focal: false
-        pad_n_queries: 2048  # Increased for dense cell images
+        pad_n_queries: 512
         pad_scale_pos: 1.0
 
       # Mask losses
@@ -108,7 +108,7 @@ scratch:
   # Image processing parameters
   resolution: 1008
   consistent_transform: False
-  max_ann_per_img: 2048  # Increased for dense cell images
+  max_ann_per_img: 256  # Match max_objects_per_image
 
   # Normalization parameters
   train_norm_mean: [0.5, 0.5, 0.5]
@@ -119,8 +119,8 @@ scratch:
   # Training hyperparameters
   num_train_workers: 4
   num_val_workers: 4
-  max_data_epochs: 5
-  target_epoch_size: 512  # 512 steps per epoch
+  max_data_epochs: 16
+  target_epoch_size: null  # Use full dataset per epoch
   hybrid_repeats: 1
   context_length: 2
   gather_pred_via_filesys: false
@@ -138,8 +138,8 @@ scratch:
 
   # Batch sizes
   val_batch_size: 1
-  train_batch_size: 2
-  gradient_accumulation_steps: 1
+  train_batch_size: 1  # Reduced for CUDA memory (was 2)
+  gradient_accumulation_steps: 8  # Effective batch size = 1 * 2 GPUs * 8 accum = 16
 
   # Collate functions
   collate_fn_val:
@@ -163,7 +163,7 @@ trainer:
   skip_saving_ckpts: false
   empty_gpu_mem_cache_after_eval: True
   skip_first_val: False
-  max_epochs: 5  # 5 epochs for initial run
+  max_epochs: 16  # 16 epochs
   accelerator: cuda
   seed_value: 123
   val_epoch_freq: 1
@@ -249,6 +249,7 @@ trainer:
 
     optimizer:
       _target_: torch.optim.AdamW
+      _partial_: true
 
     gradient_clip:
       _target_: sam3.train.optim.optimizer.GradientClipper
@@ -313,7 +314,6 @@ trainer:
       _target_: sam3.train.utils.logger.make_tensorboard_logger
       log_dir: ${launcher.experiment_log_dir}/tensorboard
       flush_secs: 120
-      should_log: True
 
     wandb_writer:
       _target_: wandb_logger.make_wandb_logger
@@ -321,7 +321,7 @@ trainer:
       name: combined_v2_5epochs
       entity: null
       tags: [combined, sam3, cell-segmentation, v2]
-      notes: "Initial training run on combined_v2 dataset - 512 steps/epoch, 5 epochs"
+      notes: "Training on combined_v2 dataset - full epochs, gradient accumulation 8 steps"
 
     log_dir: ${launcher.experiment_log_dir}/logs
     log_freq: 10
@@ -332,5 +332,5 @@ trainer:
 # ============================================================================
 launcher:
   num_nodes: 1
-  gpus_per_node: 2
+  gpus_per_node: 2  # Multi-GPU with gradient accumulation (coord cache fix in CellSAM3Trainer)
   experiment_log_dir: ${paths.experiment_log_dir}
