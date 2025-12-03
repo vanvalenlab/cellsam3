@@ -56,6 +56,7 @@ RUN pip install --no-cache-dir \
     wandb \
     "albumentations>=1.3.0" \
     "opencv-python-headless<4.10" \
+    accelerate \
     && pip install --no-cache-dir "numpy==1.26" --force-reinstall
 
 # Install additional dependencies for cell segmentation

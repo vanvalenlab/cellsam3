@@ -1,0 +1,75 @@
+# CellSAM3 Accelerate Training Config
+# Simple YAML format for use with accelerate_trainer.py
+#
+# Usage:
+#   python run_accelerate_training.py --config configs/cellsam3_accelerate.yaml
+#   accelerate launch --num_processes=8 run_accelerate_training.py --config configs/cellsam3_accelerate.yaml
+
+# =============================================================================
+# Paths
+# =============================================================================
+data_dir: /data1/cellsam/compiled_v6
+experiment_dir: ./experiments/accelerate_v1
+bpe_path: ./sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# =============================================================================
+# Dataset Settings
+# =============================================================================
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# =============================================================================
+# Training Hyperparameters
+# =============================================================================
+num_epochs: 5
+batch_size: 2  # Per GPU
+gradient_accumulation_steps: 1
+num_workers: 4
+
+# Learning rates (SAM paper fine-tuning: 0.025 × 8e-4 = 2e-5)
+lr_transformer: 2.0e-5
+lr_vision_backbone: 2.0e-5
+lr_language_backbone: 1.0e-6
+weight_decay: 0.1
+max_grad_norm: 0.01  # Aggressive clipping
+
+# Mixed precision (handled by Accelerate)
+# Options: "no", "fp16", "bf16"
+mixed_precision: bf16
+
+# =============================================================================
+# Model Settings
+# =============================================================================
+freeze_vision_backbone: false
+
+# =============================================================================
+# Stability Settings
+# =============================================================================
+skip_prediction_sanitization: false
+
+# =============================================================================
+# Logging
+# =============================================================================
+log_freq: 10
+val_freq: 1  # Validate every N epochs
+save_freq: 1  # Save checkpoint every N epochs
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: accelerate_v1
+wandb_tags:
+  - accelerate
+  - bf16
+  - cell-segmentation
+
+# =============================================================================
+# Other
+# =============================================================================
+seed: 123

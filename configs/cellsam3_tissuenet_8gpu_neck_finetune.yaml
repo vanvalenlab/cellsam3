@@ -1,0 +1,73 @@
+# CellSAM3 Tissuenet Training Config - 8 GPU with Neck Fine-tuning
+# Usage: accelerate launch --num_processes=8 run_accelerate_training.py --config configs/cellsam3_tissuenet_8gpu_neck_finetune.yaml
+#
+# Strategy: Freeze ViT backbone but train SAM3 neck for instance segmentation
+# This allows adapting the feature pyramid to cell images while preserving
+# pre-trained ViT representations.
+#
+# New in this config:
+# - Granular freezing: ViT trunk frozen, SAM3 neck trainable
+# - Separate learning rate for SAM3 neck (lr_sam3_neck)
+
+# Paths (Lambda persistent filesystem)
+data_dir: /lambda/nfs/CellSAM3/tissuenet_only
+experiment_dir: /workspace/experiments/tissuenet_8gpu_neck_finetune
+bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# Training - 8 GPUs, 16 grad accumulation = effective batch size 256
+num_epochs: 64
+batch_size: 2
+gradient_accumulation_steps: 16
+num_workers: 4
+
+# Learning rates
+# - SAM3 neck gets its own learning rate for fine-tuning
+# - ViT trunk is frozen so its LR doesn't matter
+lr_transformer: 2.0e-5        # Transformer encoder/decoder
+lr_sam3_neck: 2.0e-5          # SAM3 neck (convs) - NEW
+lr_vision_backbone: 0.0       # ViT trunk (frozen)
+lr_language_backbone: 1.0e-6  # Text encoder
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# bf16 mixed precision
+mixed_precision: bf16
+
+# Model freezing - GRANULAR CONTROL
+# NOTE: freeze_vision_backbone now only freezes ViT trunk, not necks
+freeze_vision_backbone: true    # Freeze ViT trunk
+freeze_sam3_neck: false         # Train SAM3 neck (instance segmentation)
+freeze_sam2_neck: true          # Freeze SAM2 neck (tracking - not needed)
+freeze_position_encoding: true  # Freeze positional encodings
+num_queries: 384
+
+# Stability
+skip_prediction_sanitization: false
+
+# Validation metrics settings
+compute_val_metrics: true
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+
+# Logging
+log_freq: 10
+val_freq: 1
+save_freq: 4
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: tissuenet_8gpu_neck_finetune
+
+# Seed
+seed: 123

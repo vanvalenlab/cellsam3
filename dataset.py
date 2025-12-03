@@ -20,7 +20,7 @@ class CellSAM3Dataset:
             train:
                 _target_: sam3.train.data.torch_dataset.TorchDataset
                 dataset:
-                    _target_: cellsam3_dataset.CellSAM3Dataset
+                    _target_: dataset.CellSAM3Dataset
                     data_dir: /data1/cellsam/compiled
                     split: train
                     text_prompt: wholecell

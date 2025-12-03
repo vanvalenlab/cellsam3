@@ -20,7 +20,7 @@ sys.path.insert(0, '/workspace')
 
 from sam3.model_builder import build_sam3_image_model
 from sam3.train.data.collator import collate_fn_api
-from cellsam3_dataset import CellSAM3Dataset
+from dataset import CellSAM3Dataset
 
 
 def move_batch_to_device(batch, device):

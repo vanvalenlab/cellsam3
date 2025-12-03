@@ -78,7 +78,7 @@ print(f"Model on device: {next(model.parameters()).device}")
 
 # Load dataset using CellSAM3Dataset
 print("Loading dataset...")
-from cellsam3_dataset import CellSAM3Dataset
+from dataset import CellSAM3Dataset
 
 dataset = CellSAM3Dataset(
     data_dir=DATA_DIR,

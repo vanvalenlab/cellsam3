@@ -205,183 +205,24 @@ Copy and adapt these implementations:
 
 ## Lambda Cloud Deployment
 
-### Overview
+For training on Lambda Cloud with H100 GPUs, see the comprehensive Standard Operating Procedure:
 
-Lambda Cloud is used for training on high-end GPUs (H100). This section documents the standard protocol for launching training jobs.
+**[docs/LAMBDA_TRAINING_SOP.md](docs/LAMBDA_TRAINING_SOP.md)**
+
+This SOP covers:
+1. Launching Lambda instances via API
+2. Transferring codebase, SAM3 model cache, and training data
+3. Building Docker and launching training
+4. Monitoring and terminating instances
 
 **Key Files**:
 - `lambda/lambda_api.py` - Python API wrapper for Lambda Cloud REST API
-- `.lambda.env` - Lambda API key (git-ignored): `LAMBDA_API_KEY=...`
-- `.env` - Wandb API key (git-ignored): `WANDB_API_KEY=...`
+- `.lambda.env` - Lambda API key (git-ignored)
+- `.env` - Wandb and HF API keys (git-ignored)
 
-**API Key Location**: `LAMBDA_API_KEY` stored in `.lambda.env`
-
-### Prerequisites Before Launching
-
-1. **Sync code to Lambda instance** - Critical! Always sync latest code including all Python files
-2. **Sync HuggingFace cache** - SAM3 is a gated model; copy cached model files instead of relying on HF_TOKEN
-3. **Transfer training data** - Either attach filesystem (us-south-2 only) or rsync data
-4. **Read API keys from .env files** - Don't hardcode keys
-
-### Standard Launch Protocol
-
-#### Step 1: Launch Instance
-
-```bash
-# Check available instance types
-LAMBDA_API_KEY=$(grep LAMBDA_API_KEY .lambda.env | cut -d= -f2) python -c "
-import sys; sys.path.insert(0, 'lambda')
-from lambda_api import LambdaCloudAPI
-api = LambdaCloudAPI()
-print(api.get_available_instances())
-"
-
-# Launch instance (example: 4x H100 in us-south-3)
-# Use lambda/lambda_api.py launch_instances() method
-```
-
-#### Step 2: Sync Code and Data
-
-```bash
-# Get instance IP (replace with actual IP)
-INSTANCE_IP=192.222.55.199
-
-# Sync code (exclude large files)
-rsync -avz --progress \
-    -e "ssh -o StrictHostKeyChecking=no" \
-    --exclude='sam3' \
-    --exclude='*.npy' \
-    --exclude='.git' \
-    --exclude='__pycache__' \
-    /home/vanvalen/libraries/cellsam3/ \
-    ubuntu@$INSTANCE_IP:/home/ubuntu/cellsam3/
-
-# Sync HuggingFace cache (SAM3 model ~3.3GB)
-rsync -avz --progress \
-    -e "ssh -o StrictHostKeyChecking=no" \
-    ~/.cache/huggingface/hub/models--facebook--sam3/ \
-    ubuntu@$INSTANCE_IP:/home/ubuntu/.cache/huggingface/hub/models--facebook--sam3/
-
-# Sync training data (~275GB for v5 dataset)
-rsync -avz --progress \
-    -e "ssh -o StrictHostKeyChecking=no" \
-    /data1/cellsam/compiled_v5/ \
-    ubuntu@$INSTANCE_IP:/home/ubuntu/CellSAM3/compiled_v5/
-```
-
-#### Step 3: Build Docker Image
-
-```bash
-ssh ubuntu@$INSTANCE_IP "cd /home/ubuntu/cellsam3 && sudo docker build -t cellsam3 ."
-```
-
-#### Step 4: Launch Training
-
-**Single GPU Training**:
-```bash
-# Read API keys
-WANDB_KEY=$(grep WANDB_API_KEY .env | cut -d= -f2)
-
-ssh ubuntu@$INSTANCE_IP "sudo docker run --gpus all -d \
-    --name cellsam3-training \
-    --shm-size=64g \
-    -v /home/ubuntu/cellsam3:/workspace \
-    -v /home/ubuntu/CellSAM3/compiled_v5:/data1/cellsam/compiled_v5:ro \
-    -v /home/ubuntu/.cache/huggingface:/root/.cache/huggingface:ro \
-    -e WANDB_API_KEY=$WANDB_KEY \
-    cellsam3 \
-    python run_training.py --config configs/cellsam3_v5_frozen_cosine.yaml"
-```
-
-**Multi-GPU Training (4x H100)**:
-```bash
-WANDB_KEY=$(grep WANDB_API_KEY .env | cut -d= -f2)
-
-ssh ubuntu@$INSTANCE_IP "sudo docker run --gpus all -d \
-    --name cellsam3-4gpu-training \
-    --shm-size=64g \
-    -v /home/ubuntu/cellsam3:/workspace \
-    -v /home/ubuntu/CellSAM3/compiled_v5:/data1/cellsam/compiled_v5:ro \
-    -v /home/ubuntu/.cache/huggingface:/root/.cache/huggingface:ro \
-    -e WANDB_API_KEY=$WANDB_KEY \
-    cellsam3 \
-    torchrun --nproc_per_node=4 run_training.py --config configs/cellsam3_v5_frozen_cosine_multigpu.yaml"
-```
-
-#### Step 5: Monitor Training
-
-```bash
-# Check GPU utilization
-ssh ubuntu@$INSTANCE_IP "nvidia-smi"
-
-# View training logs
-ssh ubuntu@$INSTANCE_IP "sudo docker logs -f cellsam3-training"
-
-# Check container status
-ssh ubuntu@$INSTANCE_IP "sudo docker ps"
-```
-
-### Multi-GPU Config Differences
-
-When creating a multi-GPU config, adjust:
-```yaml
-# Batch size per GPU (not total)
-train_batch_size: 2
-val_batch_size: 2
-
-# No gradient accumulation (GPUs handle parallelism)
-gradient_accumulation_steps: 1
-
-# Number of GPUs
-launcher:
-  gpus_per_node: 4
-```
-
-**Effective batch size**: `batch_size × num_gpus` (e.g., 2 × 4 = 8)
-
-### Common Issues and Solutions
-
-| Issue | Solution |
-|-------|----------|
-| `ModuleNotFoundError: wandb_logger` | Sync latest code: `rsync -avz cellsam3/ ubuntu@IP:/home/ubuntu/cellsam3/` |
-| HuggingFace `GatedRepoError` | Sync HF cache instead of using token: mount `-v ~/.cache/huggingface:/root/.cache/huggingface:ro` |
-| Wandb `401 Unauthorized` | Read correct key from `.env`: `$(grep WANDB_API_KEY .env | cut -d= -f2)` |
-| Instance stuck in "booting" | Terminate and try different region (us-south-3 if us-south-2 fails) |
-| Filesystem not available | `CellSAM3` filesystem only exists in us-south-2; use rsync for other regions |
-
-### Lambda Cloud Regions
-
-- **us-south-2**: Has `CellSAM3` persistent filesystem (preferred when available)
-- **us-south-3**: Alternative region, requires data transfer via rsync
-- **us-west-3**: Another alternative
-
-### Filesystem vs Rsync
-
-**Persistent Filesystem** (us-south-2 only):
-- Attach via Lambda API `file_system_names` parameter
-- Data persists between instances
-- No transfer time for subsequent launches
-
-**Rsync Transfer** (any region):
-- Transfer ~275GB takes ~30 minutes at ~150MB/s
-- Required for regions without filesystem
-- Data lost when instance terminates
-
-### Terminating Instances
-
-```bash
-LAMBDA_API_KEY=$(grep LAMBDA_API_KEY .lambda.env | cut -d= -f2) python -c "
-import sys; sys.path.insert(0, 'lambda')
-from lambda_api import LambdaCloudAPI
-api = LambdaCloudAPI()
-result = api.terminate_instances(['INSTANCE_ID_HERE'])
-print(result)
-"
-```
-
-### Cost Awareness
-
+**Quick Cost Reference**:
 - 1x H100: ~$2.50/hour
-- 4x H100: ~$10/hour
-- Always terminate instances when training completes
-- Use `api.list_instances()` to check for running instances
+- 4x H100: ~$10.00/hour
+- 8x H100: ~$20.00/hour
+
+**Always terminate instances when training completes!**

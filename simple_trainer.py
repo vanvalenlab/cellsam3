@@ -32,7 +32,7 @@ from sam3.train.loss.loss_fns import CORE_LOSS_KEY
 from sam3.model.utils.misc import copy_data_to_device
 
 # Local imports
-from cellsam3_dataset import CellSAM3Dataset
+from dataset import CellSAM3Dataset
 
 logging.basicConfig(
     level=logging.INFO,

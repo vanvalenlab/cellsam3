@@ -20,7 +20,7 @@ sys.path.insert(0, '/workspace/sam3')
 sys.path.insert(0, '/workspace')
 
 from sam3.model_builder import build_sam3_image_model
-from cellsam3_dataset import CellSAM3Dataset
+from dataset import CellSAM3Dataset
 
 print(f"PyTorch version: {torch.__version__}")
 print(f"CUDA available: {torch.cuda.is_available()}")
