@@ -64,32 +64,6 @@ def init_distributed():
     logger.info("Initialized single-process distributed backend for SAM3 loss compatibility")
 
 
-def apply_patches():
-    """Apply necessary patches to SAM3 code before importing.
-
-    These patches fix numerical stability issues in the loss computation.
-    Must be applied before any SAM3 imports.
-    """
-    # Add debug directory to path for patch files
-    debug_dir = os.path.join(os.path.dirname(__file__), 'debug')
-    if debug_dir not in sys.path:
-        sys.path.insert(0, debug_dir)
-
-    try:
-        from box_ops_patch import apply_patch as apply_box_ops_patch
-        apply_box_ops_patch()
-        logger.info("Applied box_ops_patch")
-    except ImportError as e:
-        logger.warning(f"Could not apply box_ops_patch: {e}")
-
-    try:
-        from matcher_patch import apply_patch as apply_matcher_patch
-        apply_matcher_patch()
-        logger.info("Applied matcher_patch")
-    except ImportError as e:
-        logger.warning(f"Could not apply matcher_patch: {e}")
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="CellSAM3 training with HuggingFace Accelerate",
@@ -117,10 +91,6 @@ def main():
     # Initialize distributed backend (required by SAM3 loss functions)
     init_distributed()
 
-    # Apply patches before importing SAM3 code
-    apply_patches()
-
-    # Now import the trainer (after patches are applied)
     from accelerate_trainer import AccelerateTrainer, TrainingConfig
 
     # Load config
