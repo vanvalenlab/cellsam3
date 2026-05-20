@@ -115,6 +115,9 @@ class TrainingConfig:
     use_clamped_loss: bool = True  # Use custom loss with logit clamping (recommended)
     logit_clamp_value: float = 10.0  # Clamp logits to ±this value
 
+    # SAM 3.1 perf knobs
+    compile_model: bool = False  # Pass compile=True to build_sam3_image_model (torch.compile vision backbone + segmentation head)
+
     # Validation metrics settings
     compute_val_metrics: bool = True  # Compute instance segmentation metrics during validation
     metrics_score_threshold: float = 0.5  # Score threshold for predictions
@@ -313,6 +316,7 @@ class AccelerateTrainer:
             eval_mode=False,
             load_from_HF=True,
             enable_segmentation=True,
+            compile=self.config.compile_model,
         )
 
         # Expand query embeddings if needed (e.g., 200 -> 384)

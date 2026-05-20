@@ -77,13 +77,21 @@ Phase 2 has a **new small task**: patch the vendored builder to expose `use_fa3`
 
 **Verification helpers** (`_verify_*.py` in repo root) are ad-hoc and should either be moved under a `tests/` directory or deleted before this branch is merged. Decision deferred to the user.
 
+## Local hardware caveat (discovered 2026-05-20)
+
+Local dev box is 2× **NVIDIA RTX 6000 Ada Generation** (sm_89). Two implications for Phase 2:
+
+1. **FA3 is hardware-incompatible locally.** SAM3's FA3 wrapper (`sam3/sam3/perflib/fa3.py`) casts q/k/v to `torch.float8_e4m3fn` before calling `flash_attn_func`. FP8 is Hopper-only on NVIDIA (sm_90+). On sm_89 the first attention call would crash on the dtype cast. `fa3_patch.py` is hardware-gated to skip cleanly on sm < 90.
+2. **`torch.compile` benchmark blocked by the container's torch/triton pairing.** The image installs a triton 3.7.0 nightly (from Microsoft's PublicPackages index) to add B200 sm_100 support, but torch 2.7.0+cu126's inductor expects `triton_key` which the nightly doesn't export. Dynamo fails with `ImportError: cannot import name 'triton_key' from 'triton.compiler.compiler'`. Compile=True wiring is shipped; benchmark deferred to a Hopper/Blackwell instance with matching torch/triton.
+
 ## Phase 2 — Enable FA3 + torch.compile (separate commits each)
 
 - [x] **FA3 monkey-patch written: `fa3_patch.py`** (2026-05-20). Defensive — detects whether the vendored SAM3 exposes `use_fa3` on the image helpers and no-ops with a warning otherwise. Surgical — only affects `build_sam3_image_model` callers; legacy SAM3 video paths unchanged. Requires explicit `fa3_patch.apply()` (does not auto-apply on import). Syntax-checked; defensive ImportError path verified on the current 2d1cbae checkout. **Full version-check path needs verification inside Docker against either pin.**
-- [ ] Add FlashAttention 3 to `requirements.txt` (pin a version that matches 3.1's expectations). Verify install in the Docker image. Note: B200 may still need `triton_patch.py`; do not delete it without testing.
-- [ ] Call `fa3_patch.apply()` from `run_accelerate_training.py` (next to `triton_patch` auto-import). Benchmark a single H100 training step before/after.
-- [ ] Enable `compile=True` (existing kwarg, not new in 3.1). Verify gradient flow, checkpointing, and that `accelerator.prepare(...)` plays nicely with the compiled graph.
-- [ ] Rebuild Docker image; rerun the Phase 1 smoke test with FA3 + compile.
+- [ ] **(deferred to H100)** Add FlashAttention 3 to `requirements.txt` and Dockerfile (FA3 install needs `flash_attn_interface` from facebookresearch/flash-attention; pin to a version compatible with the container's torch). Verify install. `triton_patch.py` may still be needed on B200.
+- [x] **Hardware-gated FA3 wiring landed** (`86ed8a6`): `fa3_patch.apply()` called between `init_distributed()` and the trainer import in `run_accelerate_training.py`. Skips automatically on sm < 90 and when `flash_attn_interface` isn't installed; activates on H100/B200 deploys. No-op on local Ada.
+- [x] **`compile_model` knob added to `TrainingConfig`** with `compile_model: bool = False` default. Forwarded to `build_sam3_image_model(compile=...)` at `accelerate_trainer.py:318`. Existing configs that don't set the flag get eager mode (no behavior change). Verified the clamp-anchor smoke test still passes in eager mode (`tests/verify_clamp_anchor.py`).
+- [ ] **(deferred)** Run `tests/benchmark_compile.py` end-to-end on Hopper/Blackwell to quantify the compile speedup. Locally blocked by torch/triton ABI mismatch (see caveat above).
+- [ ] **(deferred)** Verify compile + DDP + Accelerate gradient flow on multi-GPU H100. Locally we have multi-GPU but compile path doesn't even reach inductor cleanly.
 
 ## Phase 3 — Smoke + parity tests
 
