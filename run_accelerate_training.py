@@ -91,6 +91,13 @@ def main():
     # Initialize distributed backend (required by SAM3 loss functions)
     init_distributed()
 
+    # Enable FA3 on Hopper/Blackwell GPUs. Self-gates on hardware + library
+    # availability, so this is a no-op on Ada / Ampere and on images that
+    # don't ship flash_attn_interface. MUST run before importing the trainer,
+    # since the trainer imports build_sam3_image_model at module top.
+    import fa3_patch
+    fa3_patch.apply()
+
     from accelerate_trainer import AccelerateTrainer, TrainingConfig
 
     # Load config

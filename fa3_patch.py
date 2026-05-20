@@ -30,6 +30,20 @@ Version requirement:
     current 2d1cbae), the helpers do not accept `use_fa3` — apply() detects
     this and skips with a warning rather than breaking imports.
 
+Hardware requirement:
+    SAM3's FA3 wrapper (sam3.perflib.fa3) casts q/k/v to torch.float8_e4m3fn
+    before calling flash_attn_func. FP8 is NVIDIA Hopper (sm_90) or newer.
+    On sm < 90 (Ada / Ampere / Turing), enabling FA3 would crash the first
+    forward pass with a dtype error. apply() detects compute capability and
+    skips with a clear warning rather than producing a broken model.
+
+    The `flash_attn_interface` package (FA3) is also probed; if it's not
+    importable, apply() skips even if the GPU is Hopper+ (e.g., when the
+    container image hasn't installed it yet).
+
+    Pass force=True to override both gates — useful only for very
+    deliberate testing.
+
 Usage (explicit; does not auto-apply on import):
 
     import fa3_patch
@@ -73,6 +87,38 @@ def _supports_fa3(model_builder_module) -> bool:
     return True
 
 
+def _hardware_supports_fa3() -> tuple[bool, str]:
+    """Check whether the local CUDA hardware can actually run FA3.
+
+    Returns (ok, reason). FA3 in SAM3 uses FP8 which requires sm_90+
+    (Hopper or newer). On sm < 90 the forward pass would crash, so apply()
+    skips rather than ship a broken model.
+    """
+    try:
+        import torch
+    except ImportError:
+        return False, "torch not importable"
+    if not torch.cuda.is_available():
+        return False, "no CUDA device visible"
+    props = torch.cuda.get_device_properties(0)
+    cc_major = props.major
+    if cc_major < 9:
+        return False, (
+            f"GPU 0 is {props.name} (sm_{cc_major}{props.minor}); "
+            "SAM3's FA3 wrapper uses FP8 which requires sm_90 (Hopper) or newer"
+        )
+    return True, f"{props.name} (sm_{cc_major}{props.minor})"
+
+
+def _fa3_library_available() -> tuple[bool, str]:
+    """Check whether the flash_attn_interface (FA3) package is importable."""
+    try:
+        import flash_attn_interface  # noqa: F401
+        return True, "flash_attn_interface importable"
+    except ImportError as e:
+        return False, f"flash_attn_interface not installed ({e})"
+
+
 def _make_use_fa3_default_wrapper(original):
     @functools.wraps(original)
     def wrapper(*args, **kwargs):
@@ -82,8 +128,16 @@ def _make_use_fa3_default_wrapper(original):
     return wrapper
 
 
-def apply():
-    """Enable FA3 for `build_sam3_image_model`. Idempotent. No-op on older SAM3."""
+def apply(force: bool = False):
+    """Enable FA3 for `build_sam3_image_model`. Idempotent.
+
+    Skips with a warning when:
+      - The vendored SAM3 doesn't expose `use_fa3` (pre-9f22cb9).
+      - The local GPU lacks sm_90 (FP8 support).
+      - `flash_attn_interface` (FA3) isn't installed.
+
+    Pass force=True to bypass the hardware and library gates.
+    """
     global _applied
     if _applied:
         return
@@ -100,6 +154,19 @@ def apply():
             "helpers — needs SAM 3.1 (commit 9f22cb9+). Skipping."
         )
         return
+
+    if not force:
+        hw_ok, hw_reason = _hardware_supports_fa3()
+        if not hw_ok:
+            logger.warning(f"[fa3_patch] Skipping FA3: {hw_reason}. "
+                           "Pass force=True to override.")
+            return
+
+        lib_ok, lib_reason = _fa3_library_available()
+        if not lib_ok:
+            logger.warning(f"[fa3_patch] Skipping FA3: {lib_reason}. "
+                           "Install flash_attn_interface to enable, or pass force=True.")
+            return
 
     original_build = mb.build_sam3_image_model
 
