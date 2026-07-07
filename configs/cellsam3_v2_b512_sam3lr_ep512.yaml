@@ -1,0 +1,112 @@
+# CellSAM3 — v2 recipe, 512 epochs.  8x B300.
+#
+# Identical to cellsam3_v2_b512_sam3lr.yaml (the run whose results looked good)
+# EXCEPT num_epochs 1024 -> 512. Effective batch stays 512 (bs16 x 8 x accum4).
+#   ~65 steps/epoch (33226/512) x 512 ep ~= 33,280 optimizer steps
+#   (half the ~65,536-step v2 horizon). Wall-clock ~ 512 x ~13 min ~= 4.6 days
+#   (fits the 7-day allocation).
+# NOTE: the SAM3 LR schedule (warmup/timescale 2000, cooldown 6500) is unchanged.
+#   Over the shorter ~33k-step horizon the fixed 6500-step cooldown is now ~19%
+#   of the run (was ~10%) and the 1/sqrt body ends at a somewhat higher LR before
+#   cooldown. Acceptable for a half-length run; kept as-is for a clean comparison.
+# Writes to its own experiment_dir so the 1024-ep v2 checkpoints are untouched.
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_zarr_256_v2
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v2_b512_sam3lr_ep512
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v2_b512_sam3lr_ep512/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — compact zarr pipeline
+# ----------------------------------------------------------------------------
+use_zarr: true
+zarr_prefix: combined
+segment_format: instance_map
+zarr_prefetch_factor: 4
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple        # UNCHANGED from v1 (not a confound)
+
+# Per-dataset weighting — sqrt-tempered, so tissuenet's ~55% cell share is
+# damped toward ~20% without extreme oversampling of tiny datasets.
+# weight_per_image ∝ (1 / dataset_total)^temperature, normalized.
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5
+dataset_weighting_basis: cell_count
+
+# ----------------------------------------------------------------------------
+# Training — 8x B300, effective batch 16 x 8 x 4 = 512
+# ----------------------------------------------------------------------------
+num_epochs: 512
+batch_size: 16
+gradient_accumulation_steps: 4
+num_workers: 8
+
+# Learning rates — SAM3 fine-tune recipe (unchanged from v2).
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — SAM3-style InverseSquareRootParamScheduler (unchanged from v2).
+use_scheduler: true
+scheduler_type: inverse_sqrt
+warmup_steps: 2000
+scheduler_timescale: 2000
+scheduler_cooldown_steps: 6500
+
+# Mixed precision
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing frozen
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+# Stability — clamped losses on
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+compute_val_metrics: true
+log_visualizations: true
+vis_all_datasets: true
+vis_resolution: 384
+vis_num_samples: 8
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null
+
+log_freq: 10
+val_freq: 10
+save_freq: 4
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v2_b512_sam3lr_ep512
+
+# Seed
+seed: 123

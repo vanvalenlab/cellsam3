@@ -1,0 +1,118 @@
+# CellSAM3 — v2 RECIPE on v3 SCALE-INVARIANT DATA.  8x B300.  [DRAFT — review before launch]
+#
+# Purpose: run the v2 recipe that looked good (effective batch 512, SAM3 LRs,
+# inverse-sqrt schedule, sqrt-tempered weighting) on the v3 scale-invariant
+# dataset (native npz + on-the-fly count-aware crop/resize) instead of the v2
+# zarr corpus. = v3 data/loader block (from cellsam3_b300_v3.yaml)
+#     + v2 training block (from cellsam3_v2_b512_sam3lr_ep512.yaml).
+#
+# EPOCH / SCHEDULE RE-SIZING (the important part — please sanity-check):
+#   v3 train = 9,426 samples. At eff batch 512 -> 9426/512 = ~18.4 optimizer
+#   steps/epoch (v2 was ~53). To match the v2-512 run's optimizer-step horizon
+#   (~27,068 steps), v3 needs ~1,470 epochs (27068 / 18.4). Set below.
+#   Wall-clock: ~74 microbatch-iters/epoch; est. ~3.5-4 min/epoch (advanced aug +
+#   on-the-fly crop) -> ~1470 ep ~= 3.5-4 days (UNVERIFIED — v3 per-step time not
+#   yet measured; watch the first-epoch [timing] line and adjust num_epochs).
+#   LR schedule params kept IDENTICAL to the v2-512 config for recipe fidelity;
+#   at ~27k steps the fixed 6500-step cooldown is ~24% of the run (shrink to
+#   ~2700 for the v2-style ~10% if preferred).
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_v3_scaleinv
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v3_b512_sam3lr
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v3_b512_sam3lr/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — v3 scale-invariant, count-aware crop  (from cellsam3_b300_v3.yaml)
+# ----------------------------------------------------------------------------
+use_zarr: false
+use_v3: true
+v3_data_dir: /data1/cellsam/compiled_v3_scaleinv   # manifest_{split}.csv + {split}/*.npz
+v3_cap: 256
+v3_z_min: 0.25
+v3_z_max: 4.0
+v3_min_cells_per_crop: 1
+v3_nuclear_dropout_p: 0.1
+v3_nuclear_channel: 1
+zarr_prefetch_factor: 4
+
+# Dataset
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: advanced        # v3 default (full geometric+photometric)
+
+# Per-dataset weighting — sqrt-tempered (same in both v2 and v3)
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5
+dataset_weighting_basis: cell_count
+
+# ----------------------------------------------------------------------------
+# Training — v2 recipe: 8x B300, effective batch 16 x 8 x 4 = 512
+# ----------------------------------------------------------------------------
+num_epochs: 1470                   # ~27,068 optimizer steps on v3 (matches v2-512 horizon); see header
+batch_size: 16
+gradient_accumulation_steps: 4
+num_workers: 8
+
+# Learning rates — SAM3 fine-tune recipe (from v2)
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — SAM3-style inverse_sqrt (from v2; see header re: cooldown fraction)
+use_scheduler: true
+scheduler_type: inverse_sqrt
+warmup_steps: 2000
+scheduler_timescale: 2000
+scheduler_cooldown_steps: 6500
+
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing frozen (from v2)
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+compute_val_metrics: true
+log_visualizations: true
+vis_num_samples: 8
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null
+
+log_freq: 10
+# val_freq NOTE: v3 epochs are ~3x smaller than v2's. val_freq 30 here gives
+# ~49 validations over 1470 ep -- the same cadence as val_freq 10 gave on the
+# v2-512 run (51 passes). Set to 10 if you want ~3x more frequent val curves.
+val_freq: 30
+save_freq: 12                      # ~= v2 save_freq 4 in step terms (v3 epochs ~3x smaller)
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v3_b512_sam3lr
+
+seed: 123

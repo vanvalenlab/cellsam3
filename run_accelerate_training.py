@@ -29,6 +29,11 @@ import sys
 import argparse
 import logging
 
+# B300 (sm_103a) Triton ptxas fix must be set before torch/Triton initialize.
+# (The rest of the B300 patches are applied in main(), before the model is built.)
+import b300_patch
+b300_patch.configure_triton_ptxas()
+
 import torch
 import torch.distributed as dist
 
@@ -82,6 +87,10 @@ def main():
         "--resume", type=str, default=None,
         help="Path to checkpoint to resume training from"
     )
+    parser.add_argument(
+        "--max-steps", type=int, default=None,
+        help="Stop after this many optimizer steps (debug/smoke; overrides config)"
+    )
     args = parser.parse_args()
 
     # Validate arguments
@@ -99,6 +108,11 @@ def main():
     fa3_patch.apply()
 
     from accelerate_trainer import AccelerateTrainer, TrainingConfig
+
+    # B300 compatibility: differentiable addmm_act + checkpoint download fallback.
+    # Must run before trainer.setup() builds the SAM3 model. (ptxas was already
+    # configured at import, above.)
+    b300_patch.apply()
 
     # Load config
     if args.hydra_config:
@@ -120,6 +134,11 @@ def main():
         logger.info(f"Loading config from {args.config}")
         config = TrainingConfig.from_yaml(args.config)
         loss_config = None
+
+    # Optional step cap (debug/smoke) overrides the config value.
+    if args.max_steps is not None:
+        config.max_train_steps = args.max_steps
+        logger.info(f"max_train_steps overridden via CLI: {args.max_steps}")
 
     # Create trainer
     trainer = AccelerateTrainer(config, loss_config=loss_config)

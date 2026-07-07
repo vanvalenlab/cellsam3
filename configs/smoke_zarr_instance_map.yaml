@@ -1,0 +1,63 @@
+# Smoke test: zarr dataloader + instance_map (GPU one-hot) mask path.
+# Drives a few real forward+loss+backward steps to verify the pipeline e2e.
+
+# Paths — zarr lives at the mounted compiled_zarr dir; no .npy here, so val
+# metrics / visualizations auto-disable (and are turned off below anyway).
+data_dir: /data1/cellsam/compiled_zarr
+experiment_dir: /tmp/cellsam3_smoke/exp
+checkpoint_dir: /tmp/cellsam3_smoke/ckpt
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Zarr dataloader (the thing under test)
+use_zarr: true
+zarr_prefix: combined
+segment_format: instance_map
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# Training — tiny
+num_epochs: 1
+batch_size: 2
+gradient_accumulation_steps: 1
+num_workers: 2
+
+# Learning rates
+lr_transformer: 2.0e-5
+lr_sam3_neck: 2.0e-5
+lr_vision_backbone: 2.0e-5
+lr_language_backbone: 2.0e-6
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+use_scheduler: false
+mixed_precision: bf16
+
+# Freezing — freeze the ViT trunk to keep the smoke light
+freeze_vision_backbone: true
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: true
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# Keep the smoke quiet / self-contained
+compute_val_metrics: false
+log_visualizations: false
+use_wandb: false
+
+log_freq: 1
+val_freq: 1
+save_freq: 999
+
+seed: 123

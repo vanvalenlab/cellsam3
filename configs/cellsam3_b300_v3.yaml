@@ -1,0 +1,125 @@
+# CellSAM3 — 8x B300, v3 scale-invariant dataloader (native npz + on-the-fly
+# count-aware crop/resize, 256-cap enforced per crop). See V3_BUILD_PLAN.md.
+#
+# Cloned from cellsam3_b300_zarr_512ep.yaml; the only data-path change is
+# use_zarr -> use_v3 (+ v3_* knobs). The object/mask path is identical
+# (instance_map -> GPU one-hot), so model/loss/schedule are unchanged.
+#
+# Launch (8x B300) — same binds as the zarr config; the v3 dataset lives under
+# the same /data1/cellsam mount:
+#   set -a; . ./.env; set +a
+#   apptainer exec --nv \
+#     --bind /resnick/scratch/vanvalen/data/cellsam:/data1/cellsam \
+#     --bind /resnick/scratch/vanvalen/hf_cache:/hf_cache \
+#     --bind /resnick/scratch/vanvalen/experiments:/resnick/scratch/vanvalen/experiments \
+#     --bind $PWD:$PWD \
+#     --env PYTHONPATH=$PWD/.devdeps:$PWD \
+#     --env HF_TOKEN=$HF_TOKEN --env WANDB_API_KEY=$WANDB_API_KEY \
+#     --env HF_HOME=/hf_cache --env MPLCONFIGDIR=/tmp/mpl \
+#     --env TRITON_CACHE_DIR=/tmp/triton --env XDG_CACHE_HOME=/tmp/xdg \
+#     cellsam3_b300.sif accelerate launch --num_processes=8 \
+#       run_accelerate_training.py --config configs/cellsam3_b300_v3.yaml
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_v3_scaleinv
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v3
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v3/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — v3 scale-invariant, count-aware crop
+# ----------------------------------------------------------------------------
+use_zarr: false
+use_v3: true
+v3_data_dir: /data1/cellsam/compiled_v3_scaleinv   # holds manifest_{split}.csv + {split}/*.npz
+v3_cap: 256                        # per-crop cell cap (num_queries 384 -> 256 safe)
+v3_z_min: 0.25                     # most zoomed-out; per-sample clamp = max(z_min, 8/thick)
+v3_z_max: 4.0                      # most zoomed-in from augmentation
+v3_min_cells_per_crop: 1           # empty-crop guard: resample a train crop until it holds >= this many cells
+v3_nuclear_dropout_p: 0.1          # light asymmetric nuclear-channel dropout, wholecell tasks only (nuclear tasks never drop it)
+v3_nuclear_channel: 1              # layout: [reserved, nuclear, wholecell]
+zarr_prefetch_factor: 4            # reused for the v3 loader's per-worker prefetch
+
+# Dataset
+use_label_types: true              # per-sample label_type ("wholecell"/"nuclear") as query text
+text_prompt: wholecell             # fallback query when use_label_types=false
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]           # model input; v3 always resizes each crop to this
+train_augmentation: true
+augmentation_type: advanced        # full geometric+photometric stack (v3 default)
+
+# Per-dataset sampling reweighting — sqrt-tempered class balancing ON. TissueNet
+# is ~54% of the corpus (V3_BUILD_PLAN open decision #4); sqrt-tempering pulls the
+# per-dataset sampling fractions toward equal (q_d ∝ natural_frac^0.5) so
+# sparse/large-cell anchors (bbbc030, MSK_macrophage, mCellSeg) aren't drowned,
+# without fully flattening to uniform. Basis = share of total cells.
+# NOTE: bbbc020 was dropped from the corpus (partial source annotations →
+# false-negative background); no config change needed, the manifest drives the mix.
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5      # 1=natural, 0=fully equalized, 0.5=sqrt
+dataset_weighting_basis: cell_count
+
+# ----------------------------------------------------------------------------
+# Training — 8x B300, effective batch 16 x 8 x 1 = 128
+# ----------------------------------------------------------------------------
+num_epochs: 256                    # starting point for the fresh scale-inv strategy
+batch_size: 16
+gradient_accumulation_steps: 1
+num_workers: 8
+
+lr_transformer: 2.0e-5
+lr_sam3_neck: 2.0e-5
+lr_vision_backbone: 2.0e-5
+lr_language_backbone: 2.0e-6
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+use_scheduler: true
+scheduler_type: step_decay
+warmup_steps: 0
+step_milestones: [196]             # 77%-of-run decay point (196/256)
+step_gammas: [0.5]
+
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+# v3 val is a deterministic centered zoom=1 crop (cap-enforced); metrics +
+# visualizations score the model against exactly that post-crop GT (reproduced
+# by V3ValMaskView / V3ValImageView), bucketed per source dataset via the
+# manifest label column.
+compute_val_metrics: true
+log_visualizations: true
+vis_num_samples: 8
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null
+
+log_freq: 10
+val_freq: 20
+save_freq: 4
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v3
+
+seed: 123

@@ -89,7 +89,10 @@ from sam3.train.loss.loss_fns import (
     IABCEMdetr,
     Masks,
     Boxes,
+    sigmoid_focal_loss,
+    dice_loss,
 )
+from sam3.model.data_misc import interpolate
 
 logger = logging.getLogger(__name__)
 
@@ -223,10 +226,92 @@ class CellSAM3Masks(Masks):
         super().__init__(*args, **kwargs)
         self.logit_clamp_min = logit_clamp_min
         self.logit_clamp_max = logit_clamp_max
+        # Max (objects x H x W) elements per dense focal/dice call. The fused
+        # Triton focal-loss kernel overflows int32 grid indexing past ~2.1e9
+        # elements; cap well below so big, instance-dense batches don't crash.
+        self.mask_chunk_max_elements = 1_000_000_000
         logger.info(
             f"CellSAM3Masks: clamping logits to "
             f"[{logit_clamp_min}, {logit_clamp_max}]"
         )
+
+    def get_loss(self, outputs, targets, indices, num_boxes):
+        """Dense mask loss computed in object-chunks (exact, full resolution).
+
+        Identical to SAM3's ``Masks.get_loss`` dense branch, except the focal/dice
+        computation is split into chunks of objects so no single fused-kernel
+        launch exceeds the int32 grid limit. Both losses are per-object reductions
+        normalized by the *global* ``num_boxes`` (focal additionally by the
+        constant H*W), so summing the per-chunk results is numerically exact.
+
+        Defers to the parent for the cases this does not need to touch:
+        point-sampled loss, video grounding, and missing targets.
+        """
+        if self.num_sample_points is not None or outputs.get(
+            "is_video_grounding_batch", False
+        ):
+            return super().get_loss(outputs, targets, indices, num_boxes)
+
+        assert "pred_masks" in outputs
+        assert "is_valid_mask" in targets
+        src_masks = outputs["pred_masks"]
+
+        if targets["masks"] is None:
+            return {
+                "loss_mask": src_masks.new_tensor(0.0),
+                "loss_dice": src_masks.new_tensor(0.0),
+            }
+
+        # Mirror Masks.get_loss target/keep selection.
+        target_masks = (
+            targets["masks"] if indices[2] is None else targets["masks"][indices[2]]
+        )
+        target_masks = target_masks.to(src_masks)
+        keep = (
+            targets["is_valid_mask"]
+            if indices[2] is None
+            else targets["is_valid_mask"][indices[2]]
+        )
+        src_masks = src_masks[(indices[0], indices[1])]
+        src_masks = src_masks[keep]
+        target_masks = target_masks[keep]
+
+        N = src_masks.shape[0]
+        if N == 0:
+            # Empty: mirror SAM3's degenerate-shape handling.
+            src = src_masks.flatten(1)
+            tgt = target_masks.reshape(src.shape)
+            return {
+                "loss_mask": sigmoid_focal_loss(
+                    src, tgt, num_boxes, alpha=self.focal_alpha, gamma=self.focal_gamma
+                ),
+                "loss_dice": dice_loss(src, tgt, num_boxes),
+            }
+
+        H, W = target_masks.shape[-2:]
+        per_obj = max(1, H * W)
+        chunk = max(1, self.mask_chunk_max_elements // per_obj)
+
+        loss_mask = src_masks.new_tensor(0.0)
+        loss_dice = src_masks.new_tensor(0.0)
+        for i in range(0, N, chunk):
+            s = src_masks[i : i + chunk]
+            t = target_masks[i : i + chunk]
+            # Upsample predictions to the GT (target) resolution -- full res, no
+            # downsampling -- exactly as SAM3's dense branch does.
+            if s.dim() == 3:
+                s = s[:, None]
+            if s.dtype == torch.bfloat16:
+                s = s.to(dtype=torch.float32)
+            s = interpolate(s, size=(H, W), mode="bilinear", align_corners=False)
+            s = s[:, 0].flatten(1)
+            t = t.flatten(1)
+            loss_mask = loss_mask + sigmoid_focal_loss(
+                s, t, num_boxes, alpha=self.focal_alpha, gamma=self.focal_gamma
+            )
+            loss_dice = loss_dice + dice_loss(s, t, num_boxes)
+
+        return {"loss_mask": loss_mask, "loss_dice": loss_dice}
 
     def forward(
         self,
@@ -254,11 +339,14 @@ class CellSAM3Masks(Masks):
         # Create shallow copy to avoid modifying original tensors
         outputs = {**outputs}
 
-        # Clamp pred_masks (mask logits before sigmoid)
+        # Clamp pred_masks (mask logits before sigmoid). Cast to float32: the
+        # mask loss runs outside autocast, and the point-sampling branch feeds
+        # pred_masks to F.grid_sample, which requires the input dtype to match the
+        # float32 sample grid (the dense branch already upcasts internally).
         if 'pred_masks' in outputs and outputs['pred_masks'] is not None:
             outputs['pred_masks'] = outputs['pred_masks'].clamp(
                 self.logit_clamp_min, self.logit_clamp_max
-            )
+            ).float()
 
         # Also clamp auxiliary outputs
         if 'aux_outputs' in outputs and outputs['aux_outputs'] is not None:

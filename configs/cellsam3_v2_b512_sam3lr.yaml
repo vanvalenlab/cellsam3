@@ -1,0 +1,130 @@
+# CellSAM3 v2 — 8x B300. DRAFT, NOT YET LAUNCHABLE.
+#
+# Bundled changes vs the v1 baseline (cellsam3_512ep_256data):
+#   1. Effective batch 128 -> 512  (bs16 x 8 GPUs x accum4)
+#   2. LR schedule step_decay -> SAM3-style inverse-sqrt (warmup -> 1/sqrt decay
+#      -> cooldown), SAM3 fine-tune LRs, + layer-wise decay on the ViT.
+#   3. Per-dataset sqrt-tempered sampling weighting (de-emphasize tissuenet).
+# Augmentation stays "simple" (unchanged), so it is NOT a confound here.
+#
+# Items marked  # [NEEDS CODE]  require trainer changes before this will run
+# (see the spec handed over with this draft). Held — do not launch yet; the v1
+# baseline keeps running for comparison.
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_zarr_256_v2
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v2_b512_sam3lr
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v2_b512_sam3lr/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — compact zarr pipeline
+# ----------------------------------------------------------------------------
+use_zarr: true
+zarr_prefix: combined
+segment_format: instance_map
+zarr_prefetch_factor: 4
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple        # UNCHANGED from v1 (not a confound)
+
+# Per-dataset weighting — sqrt-tempered, so tissuenet's ~55% cell share is
+# damped toward ~20% without extreme oversampling of tiny datasets.   # [NEEDS CODE]
+# weight_per_image ∝ (1 / dataset_total)^temperature, normalized.
+# basis=cell_count: "dataset_total" = that dataset's summed cell_counts (the
+#   truer control, since the mask loss is per-object). basis=image_count uses
+#   #images instead.
+use_dataset_weighting: true              # [NEEDS CODE] -> WeightedRandomSampler (DDP-sharded)
+dataset_weighting_scheme: sqrt_tempered  # [NEEDS CODE]
+dataset_weighting_temperature: 0.5       # [NEEDS CODE] 0=uniform(v1), 1=full equalize
+dataset_weighting_basis: cell_count      # [NEEDS CODE] cell_count | image_count
+
+# ----------------------------------------------------------------------------
+# Training — 8x B300, effective batch 16 x 8 x 4 = 512
+# ----------------------------------------------------------------------------
+# accum4 keeps the bs16 microbatch (memory unchanged, ~83% peak). Steps/epoch
+# drop to ~64 (33226 / 512). num_epochs raised to 1024 to recover update count:
+# 64 x 1024 = ~65,536 optimizer steps (~1/2 of v1's 132,608, vs ~1/4 at 512ep).
+# Wall-clock ~ unchanged per epoch (~13 min) -> ~1024 x 13 min ≈ ~9.5 days train.
+# The SAM3 schedule below is sized to this ~65,536-step horizon.
+num_epochs: 1024
+batch_size: 16
+gradient_accumulation_steps: 4
+num_workers: 8
+
+# Learning rates — SAM3 fine-tune recipe (its base x lr_scale 0.1):
+#   transformer/class head 8e-5, vision backbone (ViT) 2.5e-5, language 5e-6.
+# NOTE: transformer LR is 4x the v1 value (was 2e-5 across the board). sam3_neck
+# is set to the head LR (it's the task-adapted detection neck); flip to 2.5e-5
+# to treat it as backbone if preferred.
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9          # [NEEDS CODE] per-ViT-block LR *= 0.9^(depth-i)
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — SAM3-style InverseSquareRootParamScheduler.   # [NEEDS CODE]
+#   warmup: linear ramp 0 -> base_lr over warmup_steps
+#   body:   base_lr / sqrt((step + (timescale - warmup)) / timescale)  (1/sqrt decay)
+#   cooldown: linear ramp base_lr -> 0 over the final cooldown_steps
+# Defaults below target the ~65,536-step horizon (warmup ~3%, cooldown ~10%,
+# timescale = warmup, SAM3-style). Per-param-group (each LR above decays on its
+# own copy of this schedule).
+use_scheduler: true
+scheduler_type: inverse_sqrt     # [NEEDS CODE] (port sam3 InverseSquareRootParamScheduler)
+warmup_steps: 2000
+scheduler_timescale: 2000        # [NEEDS CODE] = warmup -> peak at end of warmup
+scheduler_cooldown_steps: 6500   # [NEEDS CODE] final ~10% linear cooldown to 0
+
+# Mixed precision
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing frozen
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+# Stability — clamped losses on
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+compute_val_metrics: true
+log_visualizations: true
+vis_all_datasets: true    # log ONE example per source dataset (full coverage), not first-N
+vis_resolution: 384       # downsampled HxW for the per-dataset viz gallery
+vis_num_samples: 8        # (ignored when vis_all_datasets=true)
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null
+
+log_freq: 10
+val_freq: 20
+save_freq: 4
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v2_b512_sam3lr
+
+# Seed
+seed: 123

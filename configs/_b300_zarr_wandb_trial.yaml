@@ -1,0 +1,62 @@
+# Single-GPU wandb trial: a few train steps + a capped validation that logs
+# instance-seg metrics AND GT/pred mask-overlay images to wandb.
+#   python run_accelerate_training.py --config configs/_b300_zarr_wandb_trial.yaml --max-steps 3
+
+data_dir: /data1/cellsam/compiled_zarr
+experiment_dir: /tmp/cellsam3_wandb/exp
+checkpoint_dir: /tmp/cellsam3_wandb/ckpt
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+use_zarr: true
+zarr_prefix: combined
+segment_format: instance_map
+
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+num_epochs: 1
+batch_size: 4
+gradient_accumulation_steps: 1
+num_workers: 2
+
+lr_transformer: 2.0e-5
+lr_sam3_neck: 2.0e-5
+lr_vision_backbone: 2.0e-5
+lr_language_backbone: 2.0e-6
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+use_scheduler: false
+mixed_precision: bf16
+
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+
+# Validation + visuals + wandb ON.
+compute_val_metrics: true
+log_visualizations: true
+vis_num_samples: 6
+vis_score_threshold: 0.5
+max_val_samples_for_metrics: 8     # quick validation pass
+
+log_freq: 1
+val_freq: 1
+save_freq: 999
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: wandb_overlay_trial
+
+seed: 123

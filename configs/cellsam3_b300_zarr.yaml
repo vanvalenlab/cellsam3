@@ -1,0 +1,135 @@
+# CellSAM3 — 8x B300, zarr dataloader + instance_map (GPU one-hot) mask path.
+#
+# This is the production config for the compact dataloader. Defaults are filled
+# in for the cellsam3_b300.sif / apptainer setup so a launch needs no extra flags
+# beyond the binds. Hyperparameters follow the tissuenet_256ep_b200 recipe.
+#
+# Launch (8x B300):
+#   set -a; . ./.env; set +a   # HF_TOKEN, WANDB_API_KEY
+#   apptainer exec --nv \
+#     --bind /resnick/scratch/vanvalen/data/cellsam:/data1/cellsam \
+#     --bind /resnick/scratch/vanvalen/hf_cache:/hf_cache \
+#     --bind /resnick/scratch/vanvalen/experiments:/resnick/scratch/vanvalen/experiments \
+#     --bind $PWD:$PWD \
+#     --env PYTHONPATH=$PWD/.devdeps:$PWD \
+#     --env HF_TOKEN=$HF_TOKEN --env WANDB_API_KEY=$WANDB_API_KEY \
+#     --env HF_HOME=/hf_cache --env MPLCONFIGDIR=/tmp/mpl \
+#     --env TRITON_CACHE_DIR=/tmp/triton --env XDG_CACHE_HOME=/tmp/xdg \
+#     cellsam3_b300.sif accelerate launch --num_processes=8 \
+#       run_accelerate_training.py --config configs/cellsam3_b300_zarr.yaml
+#
+# B300 (sm_103a) / image fixes (Triton ptxas, addmm_act, hf_hub download) are
+# applied automatically by run_accelerate_training.py via b300_patch.
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+# Zarr group dir (mounted from /resnick/scratch/vanvalen/data/cellsam). Contains
+# combined_{train,val,test}.zarr.
+data_dir: /data1/cellsam/compiled_zarr
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_b300_zarr
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_b300_zarr/checkpoints
+# Tokenizer ships inside the container image (always present).
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — compact zarr pipeline
+# ----------------------------------------------------------------------------
+use_zarr: true
+zarr_prefix: combined            # -> combined_{split}.zarr
+segment_format: instance_map     # GPU one-hot from the instance map (fastest)
+zarr_prefetch_factor: 4
+
+# Dataset
+data_prefix: combined
+use_label_types: true            # per-sample label_types as the query text
+text_prompt: wholecell           # fallback query when use_label_types=false
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]         # source size — no resize
+train_augmentation: true
+augmentation_type: simple
+
+# ----------------------------------------------------------------------------
+# Training — 8x B300, effective batch 16 x 8 x 1 = 128
+# ----------------------------------------------------------------------------
+# bs16 is the safe single-GPU max: ~90 GB / 288 GB peak with ample margin for
+# dense batches (peak tracks per-batch object count). bs24 runs (~198 GB) but is
+# the risky edge; bs32 OOMs. See memory/single-gpu-batch-ceiling.
+num_epochs: 256
+batch_size: 16
+gradient_accumulation_steps: 1
+num_workers: 8
+
+# Learning rates (starting values; decayed by the step scheduler below)
+lr_transformer: 2.0e-5
+lr_sam3_neck: 2.0e-5
+lr_vision_backbone: 2.0e-5
+lr_language_backbone: 2.0e-6
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — single late step decay at epoch 196 (2e-5 -> 1e-5)
+use_scheduler: true
+scheduler_type: step_decay
+warmup_steps: 0
+step_milestones: [196]
+step_gammas: [0.5]
+
+# Mixed precision
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing frozen (addmm_act dispatch trains the ViT correctly)
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+# Stability — clamped losses on
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# Mask loss point sampling (PointRend-style). Off by default (dense focal+dice
+# over the full target resolution). Uncomment to compute the mask loss on sampled
+# points instead -> ~28% lower peak GPU memory at bs2 (32.8 -> 23.7 GB; scales
+# with batch size), at the cost of a sampled (vs exact) mask loss. Does NOT
+# reduce the trainer-side one-hot densification (GT is still densified once for
+# sampling). 12544 = 112^2 is the Mask2Former default.
+# mask_num_sample_points: 12544
+# mask_oversample_ratio: 3.0
+# mask_importance_sample_ratio: 0.75
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+# Metrics + visualizations read the raw (un-augmented, source-res) val arrays
+# straight from combined_val.zarr (masks for metrics, images for viz). Emits
+# instance-seg metrics (mask F1/precision/recall at IoU 0.5-0.95 + mean IoU/Dice)
+# three ways: Metrics/mask/* (micro, sample-weighted aggregate),
+# Metrics/macro/mask/* (mean over datasets, equal weight each), and
+# Metrics/by_dataset/<dataset>/mask/* (per source dataset, via combined_val.zarr
+# dataset_labels).
+compute_val_metrics: true
+log_visualizations: true            # log GT+pred mask overlays to wandb each validation
+vis_num_samples: 8                  # number of overlay images per validation
+vis_score_threshold: 0.5            # min pred score to draw a predicted mask
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null   # null = all val samples; set an int to cap
+
+log_freq: 10
+val_freq: 10                     # validate (metrics + visuals) every 10 epochs
+save_freq: 8                     # checkpoint every 8 epochs
+
+# Wandb — metrics + visuals logged here. Pass --env WANDB_API_KEY=$WANDB_API_KEY
+# at launch; if unset, wandb.init fails and training continues without logging.
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_b300_zarr_instance_map
+
+# Seed
+seed: 123

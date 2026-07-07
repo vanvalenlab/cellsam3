@@ -1,0 +1,125 @@
+# CellSAM3 — v2 RECIPE on v4 SCALE-INVARIANT DATA.  8x B300.  [DRAFT — review before launch]
+#
+# v4 = v3 corpus + the new `microglia_wholecell` dataset (+500 train / +125 val).
+# Same scale-invariant format (manifest + npz), so this is the drafted v3 config
+# pointed at compiled_v4_scaleinv. = v4 data/loader (use_v3 loader, unchanged)
+#     + v2 training block (eff batch 512, SAM3 LRs, inverse_sqrt, sqrt weighting).
+# SCALE (V4_LOADER_CHANGES.md): scale-normalize-then-jitter. Per-sample zoom =
+# scale48 (=48/diam, from manifest) * LogUniform(0.5, 2.0). Cells normalized to an
+# 80px target diameter (v3_target_diam; apparent range ~40-160px), then
+# jittered for scale-invariance. Val uses zoom=scale48 (no jitter) so train/val
+# align on the 80px target. Count-aware crop is the sole source of zoom AND translation
+# (affine scale & shift disabled in dataset_v3.py).
+#
+# EPOCH / SCHEDULE RE-SIZING:
+#   v4 train = 9,926 samples. At eff batch 512 -> ~19.4 optimizer steps/epoch.
+#   ~1,400 epochs -> ~27,150 optimizer steps == the v2-512 run's horizon.
+#   Wall-clock: ~78 microbatch-iters/epoch; est. ~3.5-4 days (UNVERIFIED — watch
+#   the first-epoch [timing] line and adjust num_epochs).
+#   LR schedule kept IDENTICAL to the v2-512 config for recipe fidelity (at ~27k
+#   steps the fixed 6500-step cooldown is ~24% of the run; shrink to ~2700 for a
+#   v2-style ~10% if preferred).
+
+# ----------------------------------------------------------------------------
+# Paths
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_v4_scaleinv
+experiment_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v4_b512_sam3lr_diam80
+checkpoint_dir: /resnick/scratch/vanvalen/experiments/cellsam3_v4_b512_sam3lr_diam80/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — v3/v4 scale-invariant, count-aware crop
+# ----------------------------------------------------------------------------
+use_zarr: false
+use_v3: true
+v3_data_dir: /data1/cellsam/compiled_v4_scaleinv   # manifest_{split}.csv + {split}/*.npz
+v3_cap: 256
+v3_z_min: 0.5              # jitter multiplier on scale48 baseline
+v3_z_max: 2.0              # jitter multiplier on scale48 baseline
+v3_target_diam: 80         # scale-normalization target cell diameter (px); was 48. SAM segments larger cells better.
+v3_min_cells_per_crop: 1
+v3_nuclear_dropout_p: 0.4  # asymmetric aux-nuclear dropout (V4 spec §3: p~0.3-0.5)
+v3_nuclear_channel: 1
+zarr_prefetch_factor: 4
+
+# Dataset
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: advanced        # scale_limit=0.0 applied in dataset_v3.py (v4 owns scale via zoom)
+
+# Per-dataset weighting — sqrt-tempered
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5
+dataset_weighting_basis: cell_count
+
+# ----------------------------------------------------------------------------
+# Training — v2 recipe: 8x B300, effective batch 16 x 8 x 4 = 512
+# ----------------------------------------------------------------------------
+num_epochs: 1400                   # ~27,150 optimizer steps on v4 (matches v2-512 horizon); see header
+batch_size: 16
+gradient_accumulation_steps: 4
+num_workers: 8
+
+# Learning rates — SAM3 fine-tune recipe (from v2)
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — SAM3-style inverse_sqrt, RESCALED to v4's ~27k-step horizon.
+# v2's verbatim 2000/2000/6500 was sized for a 65k-step run -> on ~27k steps
+# warmup was 7.4% (peak not reached until ~ep 103) and cooldown 24%. Rescaled
+# to keep the v2 SHAPE: warmup ~3% (peak by ~ep 41), cooldown ~10%, timescale=
+# warmup so end-of-run anneal depth (~1.45e-5) matches the v2 65k plan.
+use_scheduler: true
+scheduler_type: inverse_sqrt
+warmup_steps: 800
+scheduler_timescale: 800
+scheduler_cooldown_steps: 2700
+
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing frozen (from v2)
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging
+# ----------------------------------------------------------------------------
+compute_val_metrics: true
+log_visualizations: true
+vis_all_datasets: true             # log ONE example per source dataset (full coverage), not first-8
+vis_resolution: 384                # downsampled HxW for the per-dataset viz gallery
+vis_num_samples: 8                 # (ignored when vis_all_datasets=true)
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null
+
+log_freq: 10
+val_freq: 30                       # ~47 validations over 1400 ep (v2-512 cadence)
+save_freq: 12
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v4_b512_sam3lr_diam80
+
+seed: 123
