@@ -1,0 +1,79 @@
+# CellSAM3 Tissuenet - 256 Epochs from Epoch 195 with Constant LR
+#
+# Configuration:
+# - Starting weights: epoch_195.pt from tissuenet_256ep (last checkpoint before LR decay)
+# - ViT backbone: UNFROZEN (trainable)
+# - SAM3 neck: UNFROZEN (trainable)
+# - LR Schedule: CONSTANT 2e-5 (no decay)
+# - Mixed precision: bf16
+#
+# Usage:
+#   accelerate launch --num_processes=8 accelerate_trainer.py \
+#     --config configs/tissuenet_256ep_from195_constantlr.yaml \
+#     --pretrained-weights /lambda/nfs/CellSAM3/checkpoints/tissuenet_256ep/epoch_195.pt
+
+# Paths (Lambda persistent filesystem)
+data_dir: /lambda/nfs/CellSAM3/tissuenet_only
+experiment_dir: /workspace/experiments/tissuenet_256ep_from195_constantlr
+checkpoint_dir: /lambda/nfs/CellSAM3/checkpoints/tissuenet_256ep_from195_constantlr
+bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# Training - 8 GPUs, 16 grad accumulation = effective batch size 256
+num_epochs: 256
+batch_size: 2
+gradient_accumulation_steps: 16
+num_workers: 8
+
+# Learning rates - CONSTANT throughout training (no decay)
+lr_transformer: 2.0e-5        # Transformer encoder/decoder
+lr_sam3_neck: 2.0e-5          # SAM3 neck (convs)
+lr_vision_backbone: 2.0e-5    # ViT trunk
+lr_language_backbone: 2.0e-6  # Text encoder (10x lower)
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# Learning rate scheduler - DISABLED (constant LR)
+use_scheduler: false
+
+# bf16 mixed precision
+mixed_precision: bf16
+
+# Model freezing - NOTHING FROZEN
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+# Stability - CLAMPED LOSSES ON
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# Validation metrics
+compute_val_metrics: true
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+
+# Logging
+log_freq: 10
+val_freq: 1
+save_freq: 4  # Save every 4 epochs (64 checkpoints total)
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: tissuenet_256ep_from195_constantlr
+
+# Seed
+seed: 123

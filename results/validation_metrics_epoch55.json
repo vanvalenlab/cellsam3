@@ -1,0 +1,30 @@
+{
+  "box_model/mAP": 7.428965305966149e-05,
+  "box_model/precision@0.5": 0.00036761890173853107,
+  "box_model/recall@0.5": 0.0004036632439387441,
+  "box_model/f1@0.5": 0.00038479884239681577,
+  "box_mask/mAP": 0.4137887723060428,
+  "box_mask/precision@0.5": 0.6265451481963697,
+  "box_mask/recall@0.5": 0.6879767220862661,
+  "box_mask/f1@0.5": 0.655825493724973,
+  "mask/mAP": 0.453099103928927,
+  "mask/precision@0.5": 0.692226391973654,
+  "mask/recall@0.5": 0.7600978883366551,
+  "mask/f1@0.5": 0.7245762202332041,
+  "mask/mean_matched_iou": 0.8018140120332874,
+  "mask/mean_matched_dice": 0.8849741659219792,
+  "num_samples": 1969,
+  "metadata": {
+    "checkpoint": "/workspace/checkpoints/tissuenet_unfrozen/tissuenet_unfrozen_epoch55.pt",
+    "checkpoint_epoch": 51,
+    "checkpoint_step": 3328,
+    "data_dir": "/data1/cellsam/tissuenet_only",
+    "num_samples": 1969,
+    "score_threshold": 0.5,
+    "downsample_size": 288,
+    "total_predictions": 261140,
+    "total_gt_objects": 237822,
+    "num_gpus": 2,
+    "computed_at": "2025-12-04T23:37:29.682460"
+  }
+}

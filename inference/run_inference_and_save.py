@@ -24,24 +24,46 @@ if torch.cuda.is_available():
     print(f"CUDA device: {torch.cuda.get_device_name(0)}")
 
 # Configuration
-CHECKPOINT_DIR = "/home/vanvalen/libraries/cellsam3/experiments/a549_toy/checkpoints"
+CHECKPOINT_PATH = "/workspace/checkpoints/tissuenet_unfrozen/best.pt"
 BPE_PATH = "/workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz"
-DATA_DIR = "/data1/cellsam/compiled_a549"
+DATA_DIR = "/data1/cellsam/tissuenet_only"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-OUTPUT_DIR = "/home/vanvalen/libraries/cellsam3/inference_results"
-TEXT_PROMPT = "a549"
+OUTPUT_DIR = "/workspace/inference_results"
+TEXT_PROMPT = "wholecell"  # Default, will use per-sample label_types if available
+NUM_QUERIES = 384  # Match training config
 
 # Create output directory
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Find the latest checkpoint
-checkpoint_files = sorted(Path(CHECKPOINT_DIR).glob("*.pth"))
-if checkpoint_files:
-    latest_checkpoint = checkpoint_files[-1]
-    print(f"Loading checkpoint: {latest_checkpoint}")
-else:
-    print("No checkpoint found! Using pretrained SAM3.")
-    latest_checkpoint = None
+import torch.nn as nn
+
+def expand_query_embeddings(model, num_queries: int, device):
+    """Expand query embeddings from default 200 to num_queries."""
+    if num_queries <= 200:
+        return
+
+    decoder = model.transformer.decoder
+    old_embed = decoder.query_embed.weight.data.clone()
+    d_model = old_embed.shape[1]
+
+    decoder.query_embed = nn.Embedding(num_queries, d_model).to(device)
+    decoder.query_embed.weight.data[:200] = old_embed
+    torch.manual_seed(42)
+    sample_indices = torch.randint(0, 200, (num_queries - 200,))
+    decoder.query_embed.weight.data[200:] = old_embed[sample_indices]
+    decoder.query_embed.weight.data[200:] += torch.randn_like(
+        decoder.query_embed.weight.data[200:]
+    ) * 0.01
+
+    old_ref = decoder.reference_points.weight.data.clone()
+    decoder.reference_points = nn.Embedding(num_queries, 4).to(device)
+    decoder.reference_points.weight.data[:200] = old_ref
+    decoder.reference_points.weight.data[200:] = old_ref[sample_indices]
+    decoder.reference_points.weight.data[200:] += torch.randn_like(
+        decoder.reference_points.weight.data[200:]
+    ) * 0.01
+
+    decoder.num_queries = num_queries
 
 # Build model
 print("Building SAM3 model...")
@@ -49,29 +71,36 @@ model = build_sam3_image_model(
     bpe_path=BPE_PATH,
     device=DEVICE,
     eval_mode=True,
-    load_from_HF=True,
+    load_from_HF=False,  # Don't load HF weights, we'll load our checkpoint
     enable_segmentation=True
 )
 
-# Load trained weights if available
-if latest_checkpoint:
-    print(f"Loading trained weights from {latest_checkpoint.name}...")
-    checkpoint = torch.load(latest_checkpoint, map_location=DEVICE)
+# Expand query embeddings to match training config
+expand_query_embeddings(model, NUM_QUERIES, DEVICE)
 
-    # Extract model state dict (checkpoint might have extra keys)
-    if 'model' in checkpoint:
-        state_dict = checkpoint['model']
-    elif 'state_dict' in checkpoint:
-        state_dict = checkpoint['state_dict']
-    else:
-        state_dict = checkpoint
+# Load trained weights
+print(f"Loading checkpoint: {CHECKPOINT_PATH}")
+checkpoint = torch.load(CHECKPOINT_PATH, map_location=DEVICE, weights_only=False)
 
-    # Remove 'module.' prefix if present (from DDP training)
-    if any(k.startswith('module.') for k in state_dict.keys()):
-        state_dict = {k.replace('module.', ''): v for k, v in state_dict.items()}
+# Extract model state dict
+if 'model_state_dict' in checkpoint:
+    state_dict = checkpoint['model_state_dict']
+    epoch = checkpoint.get('epoch', 'unknown')
+    step = checkpoint.get('global_step', 'unknown')
+    print(f"  Epoch: {epoch}, Step: {step}")
+elif 'model' in checkpoint:
+    state_dict = checkpoint['model']
+elif 'state_dict' in checkpoint:
+    state_dict = checkpoint['state_dict']
+else:
+    state_dict = checkpoint
 
-    model.load_state_dict(state_dict, strict=False)
-    print("✓ Weights loaded successfully")
+# Remove 'module.' prefix if present (from DDP training)
+if any(k.startswith('module.') for k in state_dict.keys()):
+    state_dict = {k.replace('module.', ''): v for k, v in state_dict.items()}
+
+model.load_state_dict(state_dict, strict=False)
+print("✓ Weights loaded successfully")
 
 model.eval()
 print(f"Model on device: {next(model.parameters()).device}")
@@ -82,12 +111,14 @@ from dataset import CellSAM3Dataset
 
 dataset = CellSAM3Dataset(
     data_dir=DATA_DIR,
-    split='train',
+    split='val',  # Use validation set for inference
     text_prompt=TEXT_PROMPT,
-    max_objects_per_image=50,
+    max_objects_per_image=256,  # Match training config
     min_mask_area=100,
     image_size=[1008, 1008],
-    apply_augmentation=False
+    apply_augmentation=False,
+    data_prefix='combined',  # TissueNet uses combined_ prefix
+    use_label_types=True  # Use per-sample text prompts
 )
 
 print(f"✓ Loaded {len(dataset)} samples")
@@ -167,22 +198,11 @@ def denormalize_image(image):
     return (image + 1.0) / 2.0
 
 
-def box_cxcywh_to_xyxy(boxes):
-    """Convert boxes from [cx, cy, w, h] to [x1, y1, x2, y2]"""
-    if len(boxes) == 0:
-        return boxes
-    cx, cy, w, h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
-    x1 = cx - w / 2
-    y1 = cy - h / 2
-    x2 = cx + w / 2
-    y2 = cy + h / 2
-    return np.stack([x1, y1, x2, y2], axis=1)
-
-
 def create_instance_mask_from_boxes(boxes, image_shape, scores=None):
     """Create instance segmentation mask from bounding boxes"""
     mask = np.zeros(image_shape[:2], dtype=np.int32)
-    boxes_xyxy = box_cxcywh_to_xyxy(boxes)
+    # Model boxes are already in xyxy format
+    boxes_xyxy = boxes
 
     # Sort by score (if provided) to draw higher confidence boxes on top
     if scores is not None:

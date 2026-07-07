@@ -1,0 +1,87 @@
+# CellSAM3 Tissuenet - 256 Epochs on 8xB200
+#
+# Configuration optimized for B200 GPUs (180GB VRAM):
+# - Batch size: 4 per GPU (2x vs H100)
+# - Gradient accumulation: 8 (half vs H100)
+# - Effective batch size: 4 × 8 GPUs × 8 accum = 256 (same)
+#
+# LR Schedule: Late step decay
+#   - Epochs 0-195:   2e-5 (196 epochs at full LR)
+#   - Epochs 196-255: 1e-5 (60 epochs, 0.5x drop)
+#
+# Usage:
+#   accelerate launch --num_processes=8 run_accelerate_training.py \
+#     --config configs/tissuenet_256ep_b200.yaml
+
+# Paths (local storage - no NFS on this instance)
+data_dir: /home/ubuntu/data/tissuenet_only
+experiment_dir: /home/ubuntu/experiments/tissuenet_256ep
+checkpoint_dir: /home/ubuntu/checkpoints/tissuenet_256ep
+bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# Training - 8xB200, larger batch, less accumulation
+# Effective batch: 4 × 8 × 8 = 256
+num_epochs: 256
+batch_size: 4              # 2x vs H100 (B200 has 180GB vs 80GB)
+gradient_accumulation_steps: 8   # Half vs H100 (fewer steps needed)
+num_workers: 8
+
+# Learning rates - starting values (will be decayed by step scheduler)
+lr_transformer: 2.0e-5        # Transformer encoder/decoder
+lr_sam3_neck: 2.0e-5          # SAM3 neck (convs)
+lr_vision_backbone: 2.0e-5    # ViT trunk
+lr_language_backbone: 2.0e-6  # Text encoder (10x lower)
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# Learning rate scheduler - Step Decay
+use_scheduler: true
+scheduler_type: step_decay
+warmup_steps: 0               # No warmup - start at full LR immediately
+# Step decay schedule: single drop at epoch 196
+# LR goes from 2e-5 to 1e-5 (0.5x)
+step_milestones: [196]        # Epoch at which to decay LR
+step_gammas: [0.5]            # Multiply LR by 0.5 at epoch 196
+
+# bf16 mixed precision
+mixed_precision: bf16
+
+# Model freezing - NOTHING FROZEN
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+# Stability - CLAMPED LOSSES ON
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# Validation metrics
+compute_val_metrics: true
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+
+# Logging
+log_freq: 10
+val_freq: 1
+save_freq: 8  # Save every 8 epochs (32 checkpoints total)
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: tissuenet_256ep_b200
+
+# Seed
+seed: 123

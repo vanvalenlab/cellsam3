@@ -7,7 +7,10 @@ scipy>=1.11.0
 scikit-image>=0.24.0
 
 # Computer vision
-opencv-python>=4.12.0
+# Headless + <4.10 to stay compatible with the pinned numpy==1.26 (SAM3 requirement).
+# opencv-python 4.12+ requires numpy>=2, which conflicts with numpy 1.26 and makes
+# the whole `pip install -r requirements.txt` resolution impossible.
+opencv-python-headless<4.10
 
 # Visualization and utilities
 matplotlib>=3.9.0
@@ -19,8 +22,17 @@ Pillow>=10.0.0
 tifffile>=2024.0.0
 imageio>=2.33.0
 
+# Chunked array storage (zarr v3) + codecs.
+# Ceiling at <3.1.6: zarr 3.1.6 bumped its floor to numpy>=2, which conflicts with the
+# numpy==1.26 SAM3 pin. 3.1.5 is the latest zarr-3 that still allows numpy>=1.26.
+# numcodecs (all versions) only needs numpy>=1.24, so it is unconstrained here; the
+# [crc32c] extra pulls the checksum codec zarr v3 uses by default.
+zarr>=3.1,<3.1.6
+numcodecs[crc32c]
+
 # Interactive development
 jupyterlab>=4.0.0
+ipywidgets>=8.0.0
 
 # Experiment tracking
 wandb>=0.16.0
@@ -31,13 +43,18 @@ albumentations>=1.3.0
 # COCO format handling
 pycocotools>=2.0.7
 
-# SAM3 training dependencies (already installed via sam3[train])
-# hydra-core
-# submitit
-# tensorboard
-# torchmetrics
-# fvcore
-# fairscale
+# Distributed training
+accelerate>=0.25.0
+
+# Configuration management
+omegaconf>=2.3.0
+hydra-core>=1.3.0
+
+# HTTP requests (for Lambda API)
+requests>=2.31.0
+
+# PyYAML for config files
+pyyaml>=6.0
 
 # Note: PyTorch 2.7.0, torchvision, and SAM3 core dependencies
 # are installed directly in the Dockerfile

@@ -20,10 +20,10 @@ cellsam_config:
     use_o2m_matcher_on_o2m_aux: false
 
     loss_fns_find:
-      # Bbox losses (original - boxes are bounded 0-1)
+      # Bbox losses (L1 increased 50% for better box-mask alignment, GIoU unchanged)
       - _target_: sam3.train.loss.loss_fns.Boxes
         weight_dict:
-          loss_bbox: 5.0
+          loss_bbox: 7.5
           loss_giou: 2.0
 
       # Classification + Presence loss - CLAMPED VERSION

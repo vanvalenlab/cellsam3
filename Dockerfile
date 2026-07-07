@@ -59,9 +59,20 @@ RUN pip install --no-cache-dir \
     accelerate \
     && pip install --no-cache-dir "numpy==1.26" --force-reinstall
 
-# Install additional dependencies for cell segmentation
+# Install additional dependencies for cell segmentation.
+# Strip any bare `opencv-python` pin (4.12+ needs numpy>=2, conflicting with the
+# pinned numpy==1.26); the headless build above provides cv2. No `|| true` so a real
+# dependency failure aborts the build instead of being silently swallowed.
 COPY requirements.txt /workspace/requirements.txt
-RUN pip install --no-cache-dir -r /workspace/requirements.txt || true
+RUN grep -viE '^opencv-python([<>=!]|$)' /workspace/requirements.txt > /workspace/requirements.filtered.txt && \
+    pip install --no-cache-dir -r /workspace/requirements.filtered.txt
+
+# Install Triton nightly for Blackwell GPU (sm_120) support. MUST be the last pip
+# step: accelerate->torch pins triton==3.3.0, so installing requirements after this
+# would clobber the Blackwell nightly back to stable and break sm_120.
+# See: https://github.com/sanjyotshenoy/boltz-gb10-spark
+RUN pip uninstall -y triton || true && \
+    pip install --no-cache-dir --index-url https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/Triton-Nightly/pypi/simple/ triton
 
 # Copy the CellSAM3 library files (will be added later during development)
 # These are commented out for initial build since files don't exist yet

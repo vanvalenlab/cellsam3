@@ -1,0 +1,82 @@
+# CellSAM3 Tissuenet - Fully Unfrozen Training (Lower LR)
+#
+# Configuration:
+# - ViT backbone: UNFROZEN (trainable)
+# - SAM3 neck: UNFROZEN (trainable)
+# - Clamped losses: ON (prevents NaN in bf16)
+# - Mixed precision: bf16
+# - Learning rates: From fp32 run (4x lower than unfrozen)
+#
+# Usage:
+#   accelerate launch --num_processes=8 run_accelerate_training.py \
+#     --config configs/tissuenet_unfrozen_lowlr.yaml
+
+# Paths (Lambda persistent filesystem)
+data_dir: /lambda/nfs/CellSAM3/tissuenet_only
+experiment_dir: /workspace/experiments/tissuenet_unfrozen_lowlr
+checkpoint_dir: /lambda/nfs/CellSAM3/checkpoints/tissuenet_unfrozen_lowlr
+bpe_path: /workspace/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Dataset
+data_prefix: combined
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: simple
+
+# Training - 8 GPUs, 16 grad accumulation = effective batch size 256
+num_epochs: 64
+batch_size: 2
+gradient_accumulation_steps: 16
+num_workers: 8  # 1 worker per GPU to reduce data loading bottleneck
+
+# Learning rates - FROM fp32 RUN (lower than unfrozen)
+lr_transformer: 2.0e-5        # Transformer encoder/decoder (was 8e-5)
+lr_sam3_neck: 2.0e-5          # SAM3 neck (convs)
+lr_vision_backbone: 2.0e-5    # ViT trunk
+lr_language_backbone: 1.0e-6  # Text encoder (was 5e-6)
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# Learning rate scheduler
+# Total steps calculation: 16324 samples / 8 GPUs / 2 batch / 16 accum * 64 epochs ≈ 4032 steps
+use_scheduler: true
+scheduler_type: cosine_with_warmup
+warmup_steps: 400           # 10% of total steps (~400)
+min_lr_ratio: 0.01          # Decay to 1% of initial LR
+
+# bf16 mixed precision
+mixed_precision: bf16
+
+# Model freezing - NOTHING FROZEN
+freeze_vision_backbone: false   # Train ViT trunk
+freeze_sam3_neck: false         # Train SAM3 neck
+freeze_sam2_neck: true          # Keep SAM2 neck frozen (not used)
+freeze_position_encoding: false # Train positional encodings
+num_queries: 384
+
+# Stability - CLAMPED LOSSES ON
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# Validation metrics
+compute_val_metrics: true
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+
+# Logging
+log_freq: 10
+val_freq: 1
+save_freq: 4
+
+# Wandb
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: tissuenet_unfrozen_lowlr
+
+# Seed
+seed: 123

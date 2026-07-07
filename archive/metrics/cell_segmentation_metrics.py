@@ -6,6 +6,10 @@ Computes instance segmentation metrics using bounding boxes:
 - Precision @ IoU 0.5
 - Recall @ IoU 0.5
 - F1 Score @ IoU 0.5
+
+Supports two modes for predicted boxes:
+- Model-predicted boxes (default)
+- Boxes extracted from predicted masks (more accurate if masks are better calibrated)
 """
 
 import logging
@@ -17,6 +21,62 @@ from sam3.train.utils.distributed import (
     is_main_process,
     get_rank,
 )
+
+
+def extract_boxes_from_masks(masks, image_size=None, normalized=True):
+    """
+    Extract bounding boxes from binary masks.
+
+    Args:
+        masks: Binary masks of shape (N, H, W) as numpy array or torch tensor
+        image_size: Optional (H, W) tuple for normalization. If None, uses mask shape.
+        normalized: If True, return boxes in [0, 1] range. If False, return pixel coords.
+
+    Returns:
+        boxes: Array of shape (N, 4) in [x1, y1, x2, y2] format
+    """
+    if masks is None or len(masks) == 0:
+        return np.array([]).reshape(0, 4)
+
+    # Convert to numpy if needed
+    if torch.is_tensor(masks):
+        masks = masks.detach().cpu().numpy()
+
+    # Ensure binary
+    masks = (masks > 0.5).astype(np.uint8)
+
+    h, w = masks.shape[1], masks.shape[2]
+    if image_size is None:
+        image_size = (h, w)
+
+    boxes = []
+    for mask in masks:
+        # Find non-zero pixels
+        rows = np.any(mask, axis=1)
+        cols = np.any(mask, axis=0)
+
+        if not rows.any() or not cols.any():
+            # Empty mask - use zero box
+            boxes.append([0, 0, 0, 0])
+            continue
+
+        y1, y2 = np.where(rows)[0][[0, -1]]
+        x1, x2 = np.where(cols)[0][[0, -1]]
+
+        # Convert to x1, y1, x2, y2 format (add 1 to x2, y2 for exclusive bound)
+        x2 += 1
+        y2 += 1
+
+        if normalized:
+            # Normalize to [0, 1]
+            x1 = x1 / w
+            y1 = y1 / h
+            x2 = x2 / w
+            y2 = y2 / h
+
+        boxes.append([x1, y1, x2, y2])
+
+    return np.array(boxes, dtype=np.float32)
 
 
 def compute_box_iou(box1, box2):
@@ -126,12 +186,18 @@ class CellSegmentationMetrics:
     Meter for computing instance segmentation metrics for cell segmentation.
 
     Compatible with SAM3 trainer's meter interface.
+
+    Supports two modes for predicted boxes:
+    - use_boxes_from_masks=False (default): Use model-predicted boxes directly
+    - use_boxes_from_masks=True: Extract boxes from predicted masks (recommended
+      if mask predictions are better calibrated than box predictions)
     """
 
     def __init__(
         self,
         iou_thresholds: Optional[List[float]] = None,
         confidence_threshold: float = 0.5,
+        use_boxes_from_masks: bool = False,
     ):
         """
         Initialize metrics meter.
@@ -139,6 +205,9 @@ class CellSegmentationMetrics:
         Args:
             iou_thresholds: IoU thresholds for mAP computation (default: 0.5:0.95:0.05)
             confidence_threshold: Confidence threshold for predictions
+            use_boxes_from_masks: If True, extract boxes from pred_masks instead of
+                using pred_boxes. This can give more accurate metrics if the mask
+                predictions are better calibrated than box predictions.
         """
         if iou_thresholds is None:
             # COCO standard: 0.5, 0.55, 0.6, ..., 0.95
@@ -147,6 +216,7 @@ class CellSegmentationMetrics:
             self.iou_thresholds = np.array(iou_thresholds)
 
         self.confidence_threshold = confidence_threshold
+        self.use_boxes_from_masks = use_boxes_from_masks
         self.reset()
 
     def reset(self):
@@ -185,6 +255,14 @@ class CellSegmentationMetrics:
         pred_logits = last_stage['pred_logits']  # (B, N_pred, num_classes)
         pred_boxes = last_stage['pred_boxes']  # (B, N_pred, 4) in format [cx, cy, w, h]
 
+        # Get masks if using boxes from masks
+        pred_masks = None
+        if self.use_boxes_from_masks:
+            if 'pred_masks' in last_stage and last_stage['pred_masks'] is not None:
+                pred_masks = last_stage['pred_masks']  # (B, N_pred, H, W)
+            else:
+                logging.warning("use_boxes_from_masks=True but pred_masks not found, falling back to pred_boxes")
+
         # Compute scores from logits (SAM3 uses sigmoid for binary classification)
         pred_scores = pred_logits.sigmoid().max(dim=-1)[0]  # (B, N_pred)
 
@@ -204,28 +282,48 @@ class CellSegmentationMetrics:
 
         for i in range(batch_size):
             # Get predictions for this image
-            img_pred_boxes = pred_boxes[i] if torch.is_tensor(pred_boxes) else pred_boxes
             img_pred_scores = pred_scores[i] if torch.is_tensor(pred_scores) else pred_scores
 
-            # Convert to numpy (handle BFloat16 by converting to float32 first)
-            if torch.is_tensor(img_pred_boxes):
-                img_pred_boxes = img_pred_boxes.detach().float().cpu().numpy()
+            # Convert scores to numpy (handle BFloat16 by converting to float32 first)
             if torch.is_tensor(img_pred_scores):
                 img_pred_scores = img_pred_scores.detach().float().cpu().numpy()
 
             # Filter by confidence threshold
             valid_idx = img_pred_scores >= self.confidence_threshold
-            img_pred_boxes = img_pred_boxes[valid_idx]
-            img_pred_scores = img_pred_scores[valid_idx]
 
-            # Convert boxes from [cx, cy, w, h] to [x1, y1, x2, y2]
-            if len(img_pred_boxes) > 0:
-                cx, cy, w, h = img_pred_boxes[:, 0], img_pred_boxes[:, 1], img_pred_boxes[:, 2], img_pred_boxes[:, 3]
-                x1 = cx - w / 2
-                y1 = cy - h / 2
-                x2 = cx + w / 2
-                y2 = cy + h / 2
-                img_pred_boxes = np.stack([x1, y1, x2, y2], axis=1)
+            # Get boxes - either from masks or from model predictions
+            if pred_masks is not None:
+                # Extract boxes from masks
+                img_pred_masks = pred_masks[i] if pred_masks.dim() == 4 else pred_masks
+                if torch.is_tensor(img_pred_masks):
+                    # Apply sigmoid and threshold to get binary masks
+                    img_pred_masks = (img_pred_masks.sigmoid() > 0.5).detach().cpu().numpy()
+
+                # Filter masks by confidence
+                img_pred_masks = img_pred_masks[valid_idx]
+
+                # Extract boxes from masks (already in [x1, y1, x2, y2] normalized format)
+                img_pred_boxes = extract_boxes_from_masks(img_pred_masks, normalized=True)
+            else:
+                # Use model-predicted boxes
+                img_pred_boxes = pred_boxes[i] if torch.is_tensor(pred_boxes) else pred_boxes
+                if torch.is_tensor(img_pred_boxes):
+                    img_pred_boxes = img_pred_boxes.detach().float().cpu().numpy()
+
+                # Filter by confidence
+                img_pred_boxes = img_pred_boxes[valid_idx]
+
+                # Convert boxes from [cx, cy, w, h] to [x1, y1, x2, y2]
+                if len(img_pred_boxes) > 0:
+                    cx, cy, w, h = img_pred_boxes[:, 0], img_pred_boxes[:, 1], img_pred_boxes[:, 2], img_pred_boxes[:, 3]
+                    x1 = cx - w / 2
+                    y1 = cy - h / 2
+                    x2 = cx + w / 2
+                    y2 = cy + h / 2
+                    img_pred_boxes = np.stack([x1, y1, x2, y2], axis=1)
+
+            # Filter scores
+            img_pred_scores = img_pred_scores[valid_idx]
 
             # Get GT boxes for this image
             if i < len(gt_boxes_list):

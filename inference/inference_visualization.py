@@ -195,21 +195,11 @@ def denormalize_image(image):
     """Denormalize image from [-1, 1] to [0, 1]"""
     return (image + 1.0) / 2.0
 
-def box_cxcywh_to_xyxy(boxes):
-    """Convert boxes from [cx, cy, w, h] to [x1, y1, x2, y2]"""
-    if len(boxes) == 0:
-        return boxes
-    cx, cy, w, h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
-    x1 = cx - w / 2
-    y1 = cy - h / 2
-    x2 = cx + w / 2
-    y2 = cy + h / 2
-    return np.stack([x1, y1, x2, y2], axis=1)
-
 def create_instance_mask_from_boxes(boxes, image_shape, scores=None):
     """Create instance segmentation mask from bounding boxes"""
     mask = np.zeros(image_shape[:2], dtype=np.int32)
-    boxes_xyxy = box_cxcywh_to_xyxy(boxes)
+    # Model boxes are already in xyxy format
+    boxes_xyxy = boxes
 
     # Sort by score (if provided) to draw higher confidence boxes on top
     if scores is not None:

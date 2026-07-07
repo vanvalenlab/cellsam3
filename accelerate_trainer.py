@@ -16,6 +16,7 @@ import os
 import sys
 import yaml
 import math
+import random
 import logging
 import contextlib
 from pathlib import Path
@@ -30,6 +31,7 @@ from torch.utils.data.distributed import DistributedSampler
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed, gather_object
 import numpy as np
+import cv2
 from omegaconf import OmegaConf, DictConfig
 from hydra.utils import instantiate
 from tqdm import tqdm
@@ -42,11 +44,7 @@ from sam3.model.utils.misc import copy_data_to_device
 
 # Local imports
 from dataset import CellSAM3Dataset
-from metrics import (
-    InstanceSegmentationMetrics,
-    extract_instance_masks,
-    extract_gt_instance_masks,
-)
+from metrics import CellMetrics
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,9 +93,12 @@ class TrainingConfig:
 
     # Learning rate scheduler
     use_scheduler: bool = False  # Enable LR scheduler
-    scheduler_type: str = "cosine_with_warmup"  # "cosine", "cosine_with_warmup", "linear"
-    warmup_steps: int = 500  # Linear warmup steps (only for cosine_with_warmup)
+    scheduler_type: str = "cosine_with_warmup"  # "cosine", "cosine_with_warmup", "linear", "step_decay"
+    warmup_steps: int = 500  # Linear warmup steps (only for cosine_with_warmup and step_decay)
     min_lr_ratio: float = 0.01  # Minimum LR as ratio of initial (e.g., 0.01 = 1%)
+    # Step decay scheduler settings
+    step_milestones: list = None  # Epochs at which to decay LR, e.g., [32, 48]
+    step_gammas: list = None  # Multiply LR by this at each milestone, e.g., [0.5, 0.1]
 
     # Mixed precision (handled by Accelerate)
     mixed_precision: str = "bf16"  # "no", "fp16", "bf16"
@@ -128,12 +129,18 @@ class TrainingConfig:
     log_freq: int = 10
     val_freq: int = 1
     save_freq: int = 1
+    save_steps_freq: Optional[int] = None  # Save mid-epoch checkpoint every N optimizer steps (None = disabled)
 
     # Wandb (optional)
     wandb_project: str = "cellsam3"
     wandb_name: str = "accelerate_v1"
     wandb_tags: List[str] = field(default_factory=lambda: ["accelerate"])
     use_wandb: bool = True
+
+    # Visualization logging
+    log_visualizations: bool = True  # Log prediction visualizations to wandb
+    vis_num_samples: int = 4  # Number of samples to visualize per validation
+    vis_score_threshold: float = 0.5  # Score threshold for visualization
 
     # Seed
     seed: int = 123
@@ -267,6 +274,7 @@ class AccelerateTrainer:
         self.epoch = 0
         self.global_step = 0
         self.best_metric = float('inf')
+        self.resume_batch_idx = None  # For mid-epoch resumption
 
         # Will be initialized in setup()
         self.model = None
@@ -288,8 +296,8 @@ class AccelerateTrainer:
         self._setup_loss()
         self._setup_optimizer()
         self._setup_data()
-        self._setup_scheduler()  # After data setup (needs train_loader length)
-        self._prepare_for_accelerate()
+        self._prepare_for_accelerate()  # BEFORE scheduler - so we use sharded loader length
+        self._setup_scheduler()  # AFTER prepare - uses correct len(train_loader) per GPU
         self._clear_decoder_cache()  # CRITICAL: After prepare(), before training
         self._setup_logging()
 
@@ -618,10 +626,15 @@ class AccelerateTrainer:
     def _setup_scheduler(self):
         """Setup learning rate scheduler.
 
+        IMPORTANT: Must be called AFTER _prepare_for_accelerate() so that
+        len(self.train_loader) returns the correct per-GPU sharded length,
+        not the full dataset length.
+
         Supports:
         - cosine: Cosine annealing to min_lr_ratio * initial_lr
         - cosine_with_warmup: Linear warmup then cosine decay
         - linear: Linear decay to min_lr_ratio * initial_lr
+        - step_decay: DETR-style step decay with optional warmup
         """
         if not self.config.use_scheduler:
             if self.accelerator.is_main_process:
@@ -629,12 +642,16 @@ class AccelerateTrainer:
             return
 
         # Calculate total training steps
-        steps_per_epoch = len(self.train_loader) // self.config.gradient_accumulation_steps
+        # NOTE: len(self.train_loader) returns per-GPU batch count after accelerator.prepare()
+        batches_per_epoch = len(self.train_loader)
+        steps_per_epoch = batches_per_epoch // self.config.gradient_accumulation_steps
         total_steps = steps_per_epoch * self.config.num_epochs
 
         if self.accelerator.is_main_process:
+            logger.info(f"Scheduler setup: batches/epoch/GPU={batches_per_epoch}, "
+                       f"optimizer_steps/epoch={steps_per_epoch}, total_steps={total_steps}")
             logger.info(f"Setting up {self.config.scheduler_type} scheduler "
-                       f"(total_steps={total_steps}, warmup={self.config.warmup_steps})")
+                       f"(warmup={self.config.warmup_steps}, min_lr_ratio={self.config.min_lr_ratio})")
 
         if self.config.scheduler_type == "cosine":
             self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -666,6 +683,44 @@ class AccelerateTrainer:
                 start_factor=1.0,
                 end_factor=self.config.min_lr_ratio,
                 total_iters=total_steps,
+            )
+        elif self.config.scheduler_type == "step_decay":
+            # Step decay with optional warmup
+            # Milestones are in epochs, we convert to steps
+            warmup_steps = self.config.warmup_steps
+            milestones = self.config.step_milestones or [32, 48]
+            gammas = self.config.step_gammas or [0.5, 0.1]
+
+            # Convert epoch milestones to step milestones
+            step_milestones = [m * steps_per_epoch for m in milestones]
+
+            if self.accelerator.is_main_process:
+                logger.info(f"Step decay: milestones (epochs)={milestones}, gammas={gammas}")
+                logger.info(f"Step decay: milestones (steps)={step_milestones}")
+
+            # Build cumulative gamma for each milestone
+            cumulative_gammas = []
+            cum = 1.0
+            for g in gammas:
+                cum *= g
+                cumulative_gammas.append(cum)
+
+            def lr_lambda(current_step):
+                # Warmup phase
+                if current_step < warmup_steps:
+                    return float(current_step) / float(max(1, warmup_steps))
+
+                # Find which milestone we're past
+                multiplier = 1.0
+                for i, milestone in enumerate(step_milestones):
+                    if current_step >= milestone:
+                        multiplier = cumulative_gammas[i]
+
+                return multiplier
+
+            self.scheduler = torch.optim.lr_scheduler.LambdaLR(
+                self.optimizer,
+                lr_lambda=lr_lambda,
             )
         else:
             raise ValueError(f"Unknown scheduler type: {self.config.scheduler_type}")
@@ -747,6 +802,19 @@ class AccelerateTrainer:
                 if self.accelerator.is_main_process:
                     logger.warning(f"Raw val masks not found at {masks_path}, metrics disabled")
                 self.config.compute_val_metrics = False
+
+        # Load raw validation images for visualization (memory-mapped)
+        self.raw_val_images = None
+        if self.config.log_visualizations:
+            images_path = Path(self.config.data_dir) / f"{self.config.data_prefix}_val_images.npy"
+            if images_path.exists():
+                self.raw_val_images = np.load(images_path, mmap_mode='r')
+                if self.accelerator.is_main_process:
+                    logger.info(f"Loaded raw val images for visualization: {self.raw_val_images.shape}")
+            else:
+                if self.accelerator.is_main_process:
+                    logger.warning(f"Raw val images not found at {images_path}, visualization disabled")
+                self.config.log_visualizations = False
 
         if self.accelerator.is_main_process:
             logger.info(f"Training samples: {len(train_dataset)}")
@@ -1103,16 +1171,30 @@ class AccelerateTrainer:
         """Run one training epoch."""
         self.model.train()
 
+        # Set sampler epoch for deterministic shuffling (critical for reproducibility)
+        # This ensures the same sample order when resuming from a checkpoint
+        if hasattr(self.train_loader, 'sampler') and hasattr(self.train_loader.sampler, 'set_epoch'):
+            self.train_loader.sampler.set_epoch(self.epoch)
+
         total_loss = 0.0
         num_batches = 0
 
+        # Determine starting batch for mid-epoch resumption
+        start_batch_idx = getattr(self, 'resume_batch_idx', None) or 0
+        if start_batch_idx > 0 and self.accelerator.is_main_process:
+            logger.info(f"Resuming epoch {self.epoch} from batch {start_batch_idx}")
+
         pbar = tqdm(
-            self.train_loader,
+            enumerate(self.train_loader),
+            total=len(self.train_loader),
             desc=f"Epoch {self.epoch}",
             disable=not self.accelerator.is_main_process,
         )
 
-        for batch_idx, batch in enumerate(pbar):
+        for batch_idx, batch in pbar:
+            # Skip batches before resume point (for mid-epoch resumption)
+            if batch_idx < start_batch_idx:
+                continue
             # Extract BatchedDatapoint from collate_fn_api output
             if isinstance(batch, dict):
                 batch = batch["all"]
@@ -1176,12 +1258,21 @@ class AccelerateTrainer:
 
                 # Optimizer step
                 self.optimizer.step()
+                self.optimizer.zero_grad()
 
-                # Scheduler step (per optimizer step, not per epoch)
-                if self.scheduler is not None:
+                # Scheduler step - ONLY on actual optimizer updates (sync steps)
+                # Must be after optimizer.step() and outside accumulation for correct behavior
+                if self.accelerator.sync_gradients and self.scheduler is not None:
                     self.scheduler.step()
 
-                self.optimizer.zero_grad()
+                # Mid-epoch checkpoint saving (for long epochs)
+                if (self.accelerator.sync_gradients and
+                    self.config.save_steps_freq is not None and
+                    self.global_step > 0 and
+                    self.global_step % self.config.save_steps_freq == 0):
+                    # Save checkpoint with current batch position
+                    mid_epoch_metrics = {'loss': loss.item()}
+                    self.save_checkpoint(mid_epoch_metrics, batch_idx=batch_idx)
 
             total_loss += loss.item()
             num_batches += 1
@@ -1215,6 +1306,9 @@ class AccelerateTrainer:
 
         avg_loss = total_loss / max(num_batches, 1)
 
+        # Clear resume position after epoch completes (prevents double-skipping)
+        self.resume_batch_idx = None
+
         # Log gradient norm distribution at end of epoch
         grad_stats = self._log_gradient_distribution()
 
@@ -1238,8 +1332,8 @@ class AccelerateTrainer:
         outputs,
         batch_idx: int,
         upsample: bool = False,
-    ) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
-        """Extract prediction masks and scores from SAM3 output.
+    ) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
+        """Extract prediction masks, boxes, and scores from SAM3 output.
 
         Args:
             outputs: SAM3 model output
@@ -1248,9 +1342,11 @@ class AccelerateTrainer:
 
         Returns:
             pred_masks: [num_queries, H, W] tensor or None
+            pred_boxes: [num_queries, 4] tensor in [x1, y1, x2, y2] normalized format or None
             pred_scores: [num_queries] tensor or None
         """
         pred_masks = None
+        pred_boxes = None
         pred_scores = None
 
         # SAM3 output is nested: outputs.output[batch][stage] -> dict
@@ -1275,6 +1371,13 @@ class AccelerateTrainer:
                                     align_corners=False,
                                 ).squeeze(0)
 
+                        if 'pred_boxes' in stage_output:
+                            boxes = stage_output['pred_boxes']  # [1, num_queries, 4] already in xyxy format
+                            if boxes.dim() == 3 and boxes.shape[0] == 1:
+                                boxes = boxes.squeeze(0)  # [num_queries, 4]
+                            # Model boxes are already in xyxy format
+                            pred_boxes = boxes
+
                         if 'pred_logits' in stage_output:
                             logits = stage_output['pred_logits']  # [1, num_queries, 1]
                             if logits.dim() == 3:
@@ -1285,7 +1388,7 @@ class AccelerateTrainer:
         if pred_masks is not None and pred_scores is None:
             pred_scores = torch.ones(len(pred_masks), device=pred_masks.device)
 
-        return pred_masks, pred_scores
+        return pred_masks, pred_boxes, pred_scores
 
     @torch.no_grad()
     def validate(self) -> Dict[str, float]:
@@ -1294,12 +1397,14 @@ class AccelerateTrainer:
 
         total_loss = 0.0
         num_batches = 0
+        val_images = []  # Collect visualization images
 
         # Initialize metrics computer if enabled
         metrics_computer = None
         if self.config.compute_val_metrics and self.raw_val_masks is not None:
-            metrics_computer = InstanceSegmentationMetrics(
-                downsample_size=self.config.metrics_downsample_size
+            metrics_computer = CellMetrics(
+                score_threshold=self.config.metrics_score_threshold,
+                downsample_size=self.config.metrics_downsample_size,
             )
 
         # Limit samples for faster metrics if configured
@@ -1348,23 +1453,103 @@ class AccelerateTrainer:
 
                 if should_compute:
                     # Extract predictions (use native 288x288 resolution, no upsampling)
-                    pred_masks, pred_scores = self._extract_predictions(outputs, 0, upsample=False)
-                    pred_instances = extract_instance_masks(
-                        pred_masks, pred_scores,
-                        score_threshold=self.config.metrics_score_threshold
-                    )
+                    pred_masks, pred_boxes, pred_scores = self._extract_predictions(outputs, 0, upsample=False)
 
                     # Get GT from raw masks using sample index
                     sample_idx = self._get_sample_index(batch, 0)
                     if 0 <= sample_idx < len(self.raw_val_masks):
                         gt_mask = np.array(self.raw_val_masks[sample_idx])
-                        gt_instances = extract_gt_instance_masks(gt_mask)
                     else:
-                        gt_instances = []
+                        gt_mask = None
+
+                    # Convert predictions to format expected by CellMetrics
+                    if pred_masks is not None and pred_scores is not None:
+                        # Filter by score threshold and convert to numpy
+                        score_threshold = self.config.metrics_score_threshold
+                        pred_scores_np = pred_scores.float().cpu().numpy()
+                        valid_mask = pred_scores_np >= score_threshold
+
+                        # Convert masks to list of binary numpy arrays
+                        pred_masks_np = pred_masks.sigmoid().float().cpu().numpy()  # [N, H, W]
+                        pred_masks_list = [
+                            (pred_masks_np[i] > 0.5).astype(np.float32)
+                            for i in range(len(pred_masks_np)) if valid_mask[i]
+                        ]
+                        pred_scores_filtered = pred_scores_np[valid_mask]
+
+                        # Get boxes for valid predictions
+                        if pred_boxes is not None:
+                            pred_boxes_np = pred_boxes.float().cpu().numpy()
+                            pred_boxes_filtered = pred_boxes_np[valid_mask]
+                        else:
+                            pred_boxes_filtered = np.array([]).reshape(0, 4)
+                    else:
+                        pred_masks_list = []
+                        pred_boxes_filtered = np.array([]).reshape(0, 4)
+                        pred_scores_filtered = np.array([])
+
+                    # Convert GT instance mask to list of binary masks
+                    if gt_mask is not None:
+                        gt_masks_list = self._instance_mask_to_binary_list(gt_mask)
+                    else:
+                        gt_masks_list = []
 
                     # Update metrics
-                    metrics_computer.update(pred_instances, gt_instances)
+                    metrics_computer.update(
+                        pred_masks=pred_masks_list,
+                        pred_boxes=pred_boxes_filtered,
+                        pred_scores=pred_scores_filtered,
+                        gt_masks=gt_masks_list,
+                    )
                     samples_processed += 1
+
+                    # Collect visualization images (only on main process, limited samples)
+                    if (self.use_wandb and
+                        self.config.log_visualizations and
+                        self.accelerator.is_main_process and
+                        len(val_images) < self.config.vis_num_samples and
+                        self.raw_val_images is not None and
+                        gt_mask is not None):
+
+                        try:
+                            import wandb
+
+                            # Get original image
+                            image_np = self._get_image_from_batch(batch, 0)
+
+                            # Create prediction instance mask
+                            pred_instance_mask = self._create_pred_instance_mask(
+                                pred_masks, pred_scores,
+                                self.config.vis_score_threshold,
+                                image_np.shape[:2]
+                            )
+
+                            # GT mask - resize to match image if needed
+                            gt_instance_mask = gt_mask
+                            if gt_instance_mask.shape != image_np.shape[:2]:
+                                gt_instance_mask = cv2.resize(
+                                    gt_instance_mask.astype(np.float32),
+                                    (image_np.shape[1], image_np.shape[0]),
+                                    interpolation=cv2.INTER_NEAREST
+                                ).astype(np.int32)
+
+                            # Create wandb Image with interactive mask overlays
+                            val_images.append(wandb.Image(
+                                image_np,
+                                masks={
+                                    "ground_truth": {
+                                        "mask_data": gt_instance_mask,
+                                        "class_labels": {i: f"cell_{i}" for i in range(1, int(gt_instance_mask.max()) + 1)}
+                                    },
+                                    "predictions": {
+                                        "mask_data": pred_instance_mask,
+                                        "class_labels": {i: f"pred_{i}" for i in range(1, int(pred_instance_mask.max()) + 1)}
+                                    }
+                                },
+                                caption=f"Sample {sample_idx} | GT: {len(gt_masks_list)} | Pred: {len(pred_masks_list)}"
+                            ))
+                        except Exception as e:
+                            logger.warning(f"Failed to create visualization for sample {sample_idx}: {e}")
 
         # Sync loss across processes
         avg_loss = total_loss / max(num_batches, 1)
@@ -1383,22 +1568,171 @@ class AccelerateTrainer:
 
             if self.accelerator.is_main_process:
                 # Merge states and compute final metrics
-                merged = InstanceSegmentationMetrics.merge_states(all_states)
+                merged = CellMetrics.merge_states(
+                    all_states,
+                    score_threshold=self.config.metrics_score_threshold,
+                    downsample_size=self.config.metrics_downsample_size,
+                )
                 seg_metrics = merged.compute()
 
-                # Add to results with Metrics/ prefix
+                # Add all metrics to results (they already have prefix)
                 for k, v in seg_metrics.items():
-                    if not k.startswith(('num_', 'total_', 'avg_')):  # Skip dataset stats
+                    if k != 'num_samples':  # Skip dataset stats
                         results[f'Metrics/{k}'] = v
 
-                logger.info(f"Validation metrics: mAP={seg_metrics.get('mAP', 0):.4f}, "
-                           f"AP@0.50={seg_metrics.get('AP@0.50', 0):.4f}, "
-                           f"F1@0.5={seg_metrics.get('f1@0.5', 0):.4f}")
+                # Log summary
+                logger.info(
+                    f"Validation metrics: "
+                    f"box_model F1={seg_metrics.get('box_model/f1@0.5', 0):.3f}, "
+                    f"box_mask F1={seg_metrics.get('box_mask/f1@0.5', 0):.3f}, "
+                    f"mask F1={seg_metrics.get('mask/f1@0.5', 0):.3f}, "
+                    f"IoU={seg_metrics.get('mask/mean_matched_iou', 0):.3f}"
+                )
+
+        # Log visualization images to wandb
+        if self.use_wandb and self.accelerator.is_main_process and val_images:
+            import wandb
+            wandb.log({
+                'val/predictions': val_images,
+            }, step=self.global_step)
+            logger.info(f"Logged {len(val_images)} visualization images to wandb")
 
         return results
 
-    def save_checkpoint(self, metrics: Dict[str, float]):
-        """Save model checkpoint."""
+    def _instance_mask_to_binary_list(self, instance_mask: np.ndarray) -> List[np.ndarray]:
+        """Convert instance segmentation mask to list of binary masks.
+
+        Args:
+            instance_mask: (H, W) array where 0=background, 1,2,3...=instance IDs
+
+        Returns:
+            List of (H, W) binary masks, one per instance
+        """
+        instance_ids = np.unique(instance_mask)
+        instance_ids = instance_ids[instance_ids > 0]  # Remove background
+
+        binary_masks = []
+        for inst_id in instance_ids:
+            binary_mask = (instance_mask == inst_id).astype(np.float32)
+            binary_masks.append(binary_mask)
+
+        return binary_masks
+
+    def _get_image_from_batch(self, batch, idx: int = 0) -> np.ndarray:
+        """Extract and denormalize image from batch for visualization.
+
+        Args:
+            batch: BatchedDatapoint from collate_fn_api
+            idx: Batch index to extract
+
+        Returns:
+            Image as (H, W, 3) uint8 array in [0, 255] range
+        """
+        # Navigate to the image data in the batch structure
+        # batch.find_targets[idx] contains the target, but we need image from find_metadatas
+        # The image is in the original datapoint structure
+        try:
+            # Try to access through the batch's underlying structure
+            if hasattr(batch, 'images') and len(batch.images) > idx:
+                image_tensor = batch.images[idx].data  # (3, H, W)
+            else:
+                # Fallback: try to get from the validation dataset using sample index
+                sample_idx = self._get_sample_index(batch, idx)
+                if 0 <= sample_idx < len(self.raw_val_images):
+                    # Load from memory-mapped array
+                    image = np.array(self.raw_val_images[sample_idx])  # (3, H, W) float32 [0,1]
+                    # Convert to (H, W, 3) uint8
+                    image = (image.transpose(1, 2, 0) * 255).astype(np.uint8)
+                    return image
+                else:
+                    logger.warning(f"Could not find image for sample {sample_idx}")
+                    return np.zeros((288, 288, 3), dtype=np.uint8)
+
+            # Denormalize from [-1, 1] to [0, 1]
+            # Convert to float32 first (bf16 doesn't convert to numpy directly)
+            image = image_tensor.float().cpu().numpy()  # (3, H, W)
+            if image.min() < 0:
+                image = (image + 1.0) / 2.0
+            image = np.clip(image, 0, 1)
+
+            # Convert to (H, W, 3) uint8
+            image = (image.transpose(1, 2, 0) * 255).astype(np.uint8)
+            return image
+
+        except Exception as e:
+            logger.warning(f"Failed to extract image from batch: {e}")
+            return np.zeros((288, 288, 3), dtype=np.uint8)
+
+    def _create_pred_instance_mask(
+        self,
+        pred_masks: Optional[torch.Tensor],
+        pred_scores: Optional[torch.Tensor],
+        score_threshold: float,
+        target_size: Tuple[int, int]
+    ) -> np.ndarray:
+        """Combine predicted masks into single instance segmentation mask.
+
+        Args:
+            pred_masks: (num_queries, H, W) predicted masks (sigmoid applied)
+            pred_scores: (num_queries,) prediction scores
+            score_threshold: Minimum score to include
+            target_size: (H, W) output size
+
+        Returns:
+            Instance mask as (H, W) int32 array (0=bg, 1,2,3...=instances)
+        """
+        h, w = target_size
+        instance_mask = np.zeros((h, w), dtype=np.int32)
+
+        if pred_masks is None or pred_scores is None:
+            return instance_mask
+
+        # Convert to numpy
+        if isinstance(pred_masks, torch.Tensor):
+            pred_masks = pred_masks.cpu().numpy()
+        if isinstance(pred_scores, torch.Tensor):
+            pred_scores = pred_scores.cpu().numpy()
+
+        # Filter by score threshold
+        valid_idx = pred_scores >= score_threshold
+        if not valid_idx.any():
+            return instance_mask
+
+        valid_masks = pred_masks[valid_idx]
+        valid_scores = pred_scores[valid_idx]
+
+        # Sort by score (lower scores painted first, higher scores on top)
+        order = np.argsort(valid_scores)
+
+        instance_id = 1
+        for idx in order:
+            mask = valid_masks[idx]
+
+            # Resize if needed
+            if mask.shape != (h, w):
+                mask = cv2.resize(
+                    mask.astype(np.float32),
+                    (w, h),
+                    interpolation=cv2.INTER_LINEAR
+                )
+
+            # Threshold to binary
+            binary_mask = mask > 0.5
+
+            # Paint instance
+            instance_mask[binary_mask] = instance_id
+            instance_id += 1
+
+        return instance_mask
+
+    def save_checkpoint(self, metrics: Dict[str, float], batch_idx: Optional[int] = None):
+        """Save model checkpoint with complete training state for exact resumption.
+
+        Args:
+            metrics: Dictionary of metrics to save
+            batch_idx: Current batch index within epoch (for mid-epoch checkpoints).
+                      If None, indicates end-of-epoch checkpoint.
+        """
         self.accelerator.wait_for_everyone()
 
         if not self.accelerator.is_main_process:
@@ -1409,6 +1743,14 @@ class AccelerateTrainer:
         # Get unwrapped model state
         unwrapped_model = self.accelerator.unwrap_model(self.model)
 
+        # Capture RNG states for exact reproducibility
+        rng_state = {
+            'torch': torch.get_rng_state(),
+            'torch_cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            'numpy': np.random.get_state(),
+            'python': random.getstate(),
+        }
+
         checkpoint = {
             'epoch': self.epoch,
             'global_step': self.global_step,
@@ -1417,13 +1759,23 @@ class AccelerateTrainer:
             'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler else None,
             'metrics': metrics,
             'config': vars(self.config) if hasattr(self.config, '__dict__') else str(self.config),
+            # New fields for exact resumption
+            'best_metric': self.best_metric,
+            'rng_state': rng_state,
+            'batch_idx': batch_idx,  # None for end-of-epoch, int for mid-epoch
+            'sampler_epoch': self.epoch,  # For deterministic shuffling
         }
 
         # Save latest
         torch.save(checkpoint, checkpoint_dir / "latest.pt")
 
-        # Save epoch checkpoint
-        torch.save(checkpoint, checkpoint_dir / f"epoch_{self.epoch}.pt")
+        # Save epoch checkpoint (only for end-of-epoch saves)
+        if batch_idx is None:
+            torch.save(checkpoint, checkpoint_dir / f"epoch_{self.epoch}.pt")
+        else:
+            # Mid-epoch checkpoint with step info
+            torch.save(checkpoint, checkpoint_dir / f"step_{self.global_step}.pt")
+            logger.info(f"Mid-epoch checkpoint saved at step {self.global_step}, batch {batch_idx}")
 
         # Save best if improved
         val_loss = metrics.get('val_loss', float('inf'))
@@ -1433,7 +1785,10 @@ class AccelerateTrainer:
             logger.info(f"New best model saved (val_loss: {val_loss:.4f})")
 
     def load_checkpoint(self, checkpoint_path: str):
-        """Load checkpoint."""
+        """Load checkpoint with complete training state for exact resumption.
+
+        Restores model, optimizer, scheduler, RNG states, and resume position.
+        """
         if self.accelerator.is_main_process:
             logger.info(f"Loading checkpoint from {checkpoint_path}")
 
@@ -1446,15 +1801,37 @@ class AccelerateTrainer:
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
 
         # Load scheduler state if available
+        # NOTE: We check if scheduler state is corrupted (from old buggy code that stepped 16x too fast)
+        # If so, we reset the scheduler and advance to the correct position
         if self.scheduler:
+            target_step = checkpoint['global_step']
+
+            # Calculate expected total steps for sanity check
+            batches_per_epoch = len(self.train_loader)
+            steps_per_epoch = batches_per_epoch // self.config.gradient_accumulation_steps
+            expected_total_steps = steps_per_epoch * self.config.num_epochs
+
             if checkpoint.get('scheduler_state_dict'):
-                self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-                if self.accelerator.is_main_process:
-                    logger.info(f"Loaded scheduler state (last_epoch: {self.scheduler.last_epoch})")
+                saved_last_epoch = checkpoint['scheduler_state_dict'].get('last_epoch', 0)
+
+                # Check if scheduler state is corrupted (step count > 2x expected total)
+                if saved_last_epoch > expected_total_steps * 2:
+                    if self.accelerator.is_main_process:
+                        logger.warning(f"Scheduler state corrupted (last_epoch={saved_last_epoch} > 2*total_steps={expected_total_steps*2})")
+                        logger.warning(f"Resetting scheduler and advancing to step {target_step}")
+                    # Don't load corrupted state - advance fresh scheduler to correct position
+                    for _ in range(target_step):
+                        self.scheduler.step()
+                    if self.accelerator.is_main_process:
+                        current_lrs = [pg['lr'] for pg in self.optimizer.param_groups]
+                        logger.info(f"Scheduler reset to step {target_step}, current LRs: {current_lrs}")
+                else:
+                    # State looks valid, load it
+                    self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+                    if self.accelerator.is_main_process:
+                        logger.info(f"Loaded scheduler state (last_epoch: {self.scheduler.last_epoch})")
             else:
-                # Fallback: manually advance scheduler to correct position
-                # This handles old checkpoints that didn't save scheduler state
-                target_step = checkpoint['global_step']
+                # No scheduler state - manually advance to correct position
                 if self.accelerator.is_main_process:
                     logger.warning(f"No scheduler_state_dict in checkpoint, advancing to step {target_step}")
                 for _ in range(target_step):
@@ -1463,20 +1840,136 @@ class AccelerateTrainer:
                     current_lrs = [pg['lr'] for pg in self.optimizer.param_groups]
                     logger.info(f"Scheduler advanced to step {target_step}, current LRs: {current_lrs}")
 
+        # Restore training state
         self.epoch = checkpoint['epoch']
         self.global_step = checkpoint['global_step']
-        self.best_metric = checkpoint.get('metrics', {}).get('val_loss', float('inf'))
+
+        # Restore best_metric (prefer explicit field, fallback to metrics dict)
+        if 'best_metric' in checkpoint:
+            self.best_metric = checkpoint['best_metric']
+        else:
+            self.best_metric = checkpoint.get('metrics', {}).get('val_loss', float('inf'))
+
+        # Restore RNG states for exact reproducibility
+        if 'rng_state' in checkpoint:
+            rng_state = checkpoint['rng_state']
+
+            if rng_state.get('torch') is not None:
+                torch.set_rng_state(rng_state['torch'])
+
+            if rng_state.get('torch_cuda') is not None and torch.cuda.is_available():
+                torch.cuda.set_rng_state_all(rng_state['torch_cuda'])
+
+            if rng_state.get('numpy') is not None:
+                np.random.set_state(rng_state['numpy'])
+
+            if rng_state.get('python') is not None:
+                random.setstate(rng_state['python'])
+
+            if self.accelerator.is_main_process:
+                logger.info("Restored RNG states from checkpoint")
+        else:
+            if self.accelerator.is_main_process:
+                logger.warning("No RNG state in checkpoint - augmentation may differ on resume")
+
+        # Store batch_idx for mid-epoch resumption (None = start of next epoch)
+        self.resume_batch_idx = checkpoint.get('batch_idx', None)
 
         if self.accelerator.is_main_process:
-            logger.info(f"Resumed from epoch {self.epoch}, step {self.global_step}")
+            if self.resume_batch_idx is not None:
+                logger.info(f"Resumed from epoch {self.epoch}, step {self.global_step}, batch {self.resume_batch_idx}")
+            else:
+                # End-of-epoch checkpoint: advance to next epoch
+                self.epoch += 1
+                logger.info(f"Resumed from end of epoch {checkpoint['epoch']}, will start epoch {self.epoch}")
+
+    def load_pretrained_weights(self, checkpoint_path: str):
+        """Load model weights only from a checkpoint (not optimizer/scheduler/epoch).
+
+        This is useful for fine-tuning from a pre-trained model while starting
+        fresh optimizer state and training from epoch 0.
+        """
+        if self.accelerator.is_main_process:
+            print(f"=" * 60, flush=True)
+            print(f"Loading pretrained weights from: {checkpoint_path}", flush=True)
+            print(f"=" * 60, flush=True)
+
+        # Wait for all processes
+        self.accelerator.wait_for_everyone()
+
+        try:
+            checkpoint = torch.load(checkpoint_path, map_location=self.accelerator.device)
+
+            # Load model state only
+            unwrapped_model = self.accelerator.unwrap_model(self.model)
+            unwrapped_model.load_state_dict(checkpoint['model_state_dict'])
+
+            if self.accelerator.is_main_process:
+                source_epoch = checkpoint.get('epoch', 'unknown')
+                source_loss = checkpoint.get('best_val_loss', checkpoint.get('loss', 'unknown'))
+                print(f"✓ Loaded model weights successfully!", flush=True)
+                print(f"  Source checkpoint epoch: {source_epoch}", flush=True)
+                print(f"  Source checkpoint loss: {source_loss}", flush=True)
+                print(f"  Starting fresh training from epoch 0 with new optimizer/scheduler", flush=True)
+                print(f"=" * 60, flush=True)
+        except Exception as e:
+            print(f"ERROR loading pretrained weights: {e}", flush=True)
+            raise
+
+        # Sync all processes after loading
+        self.accelerator.wait_for_everyone()
+
+    def load_model_and_optimizer(self, checkpoint_path: str):
+        """Load model weights AND optimizer state from a checkpoint, but start fresh epoch/scheduler.
+
+        This is useful for continuing training with the optimizer's momentum/Adam state preserved,
+        but without restoring the epoch counter or learning rate schedule. Ideal for:
+        - Branching from a checkpoint to try a different LR schedule
+        - Continuing training with a modified config
+        """
+        if self.accelerator.is_main_process:
+            print(f"=" * 60, flush=True)
+            print(f"Loading model + optimizer from: {checkpoint_path}", flush=True)
+            print(f"=" * 60, flush=True)
+
+        # Wait for all processes
+        self.accelerator.wait_for_everyone()
+
+        try:
+            checkpoint = torch.load(checkpoint_path, map_location=self.accelerator.device)
+
+            # Load model state
+            unwrapped_model = self.accelerator.unwrap_model(self.model)
+            unwrapped_model.load_state_dict(checkpoint['model_state_dict'])
+
+            # Load optimizer state
+            self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+
+            if self.accelerator.is_main_process:
+                source_epoch = checkpoint.get('epoch', 'unknown')
+                source_loss = checkpoint.get('best_val_loss', checkpoint.get('loss', 'unknown'))
+                print(f"✓ Loaded model weights successfully!", flush=True)
+                print(f"✓ Loaded optimizer state (Adam momentum preserved)!", flush=True)
+                print(f"  Source checkpoint epoch: {source_epoch}", flush=True)
+                print(f"  Source checkpoint loss: {source_loss}", flush=True)
+                print(f"  Starting training from epoch 0 with FRESH scheduler", flush=True)
+                print(f"=" * 60, flush=True)
+        except Exception as e:
+            print(f"ERROR loading model+optimizer: {e}", flush=True)
+            raise
+
+        # Sync all processes after loading
+        self.accelerator.wait_for_everyone()
 
     def train(self):
-        # Enable anomaly detection to find NaN source
-        torch.autograd.set_detect_anomaly(False)  # Disabled after finding issue
-        logger.info("Anomaly detection enabled - will identify NaN source")
         """Main training loop."""
         if self.accelerator.is_main_process:
             logger.info(f"Starting training for {self.config.num_epochs} epochs")
+            # Log resume position if applicable
+            if hasattr(self, 'resume_batch_idx') and self.resume_batch_idx is not None:
+                logger.info(f"Resuming from epoch {self.epoch}, batch {self.resume_batch_idx}")
+            elif self.epoch > 0:
+                logger.info(f"Resuming from epoch {self.epoch}")
 
         for epoch in range(self.epoch, self.config.num_epochs):
             self.epoch = epoch
@@ -1527,7 +2020,9 @@ def main():
 
     parser = argparse.ArgumentParser(description="CellSAM3 training with Accelerate")
     parser.add_argument("--config", type=str, required=True, help="Path to config YAML")
-    parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint to resume")
+    parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint to resume (loads model, optimizer, scheduler state)")
+    parser.add_argument("--pretrained-weights", type=str, default=None, help="Path to checkpoint to load model weights only (fresh optimizer/scheduler)")
+    parser.add_argument("--resume-optimizer", type=str, default=None, help="Path to checkpoint to load model+optimizer (fresh scheduler, epoch=0)")
     args = parser.parse_args()
 
     # Load config
@@ -1537,9 +2032,13 @@ def main():
     trainer = AccelerateTrainer(config)
     trainer.setup()
 
-    # Resume if specified
+    # Load weights: resume (full state), resume-optimizer (model+optimizer), or pretrained (weights only)
     if args.resume:
         trainer.load_checkpoint(args.resume)
+    elif args.resume_optimizer:
+        trainer.load_model_and_optimizer(args.resume_optimizer)
+    elif args.pretrained_weights:
+        trainer.load_pretrained_weights(args.pretrained_weights)
 
     # Train
     trainer.train()
