@@ -37,12 +37,16 @@ license = { file = "LICENSE" }
 
 [project.optional-dependencies]
 # Training is cluster/container-bound (SLURM + Apptainer + B300). See docs/training.md.
+# It also requires Meta's SAM3 on PYTHONPATH (installed from GitHub, not on PyPI).
 train = [
     "accelerate",
     "wandb",
+    "torchao",              # MXFP8 (mxfp8 patch)
+    "opencv-python-headless<4.10",
     "zarr<3.1.6",
     "tifffile",
     "pandas",
+    "scikit-image>=0.20",
 ]
 dev = [
     "pytest",
@@ -54,10 +58,23 @@ dev = [
 "Issue Tracker" = "https://github.com/vanvalenlab/cellsam3-public/issues"
 
 [tool.setuptools]
-packages = ["cellsam3", "cellsam3.tiling"]
+packages = [
+    "cellsam3",
+    "cellsam3.tiling",
+    "cellsam3.training",
+    "cellsam3.training.data",
+    "cellsam3.training.patches",
+]
+
+[tool.setuptools.package-data]
+"cellsam3.training" = ["configs/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+# The training subpackage is research code with deliberately lazy/ordered imports
+# (e.g. patches/b300_patch configures ptxas BEFORE torch is imported — E402 there is
+# load-bearing, not a lint miss). Keep strict linting on the public inference API only.
+extend-exclude = ["cellsam3/training"]

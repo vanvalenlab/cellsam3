@@ -1,0 +1,75 @@
+# CellSAM3 Loss Configuration with Clamped Logits
+# This config uses custom loss functions that clamp logits to prevent NaN
+#
+# The clamping prevents numerical instability in bf16 training where
+# large logits can cause overflow in sigmoid_focal_loss
+
+cellsam_config:
+  loss:
+    _target_: sam3.train.loss.sam3_loss.Sam3LossWrapper
+    matcher:
+      _target_: sam3.train.matcher.BinaryHungarianMatcherV2
+      focal: true
+      cost_class: 2.0
+    o2m_weight: 2.0
+    o2m_matcher:
+      _target_: sam3.train.matcher.BinaryOneToManyMatcher
+      alpha: 0.3
+      threshold: 0.4
+      topk: 4
+    use_o2m_matcher_on_o2m_aux: false
+
+    loss_fns_find:
+      # Bbox losses (L1 increased 50% for better box-mask alignment, GIoU unchanged)
+      - _target_: sam3.train.loss.loss_fns.Boxes
+        weight_dict:
+          loss_bbox: 7.5
+          loss_giou: 2.0
+
+      # Classification + Presence loss.
+      # ONLY presence_logit_dec is clamped, and it is load-bearing: presence_gamma is
+      # unset here and defaults to 0.0, so SAM3's focal backward computes
+      # pow(1 - p_t, gamma - 1) = pow(1 - p_t, -1) -- a DIVISION. sigmoid() saturates to
+      # exactly 1.0 in fp32 near |logit| ~ 17, the denominator reaches 0, and the gradient
+      # becomes -0 * inf = NaN. That is the epoch 8-9 NaN in CLAUDE.md. DO NOT REMOVE.
+      - _target_: loss.CellSAM3IABCEMdetr
+        logit_clamp_min: -10.0
+        logit_clamp_max: 10.0
+        # pred_logits is NOT clamped (changed 2026-07-12). loss_ce is plain BCE-with-logits
+        # (pos_focal: false) and cannot NaN, and its real logits span only [-4.0, +3.0] --
+        # the clamp never fired. Set true to reproduce pre-2026-07-12 behavior for an A/B.
+        clamp_pred_logits: false
+        weak_loss: False
+        weight_dict:
+          loss_ce: 20.0
+          presence_loss: 20.0
+        pos_weight: 10.0
+        alpha: 0.25
+        gamma: 2
+        use_presence: True
+        pos_focal: false
+        pad_n_queries: 512
+        pad_scale_pos: 1.0
+
+      # Mask losses.
+      # pred_masks is NOT clamped (changed 2026-07-12). focal_gamma=2 => the focal backward
+      # is pow(1 - p_t, 1): no division, nothing to overflow (verified finite loss AND
+      # gradient at a logit of 100). The clamp bought ZERO NaN protection here -- and it
+      # cost real signal: torch.clamp has exactly zero gradient outside its range, so every
+      # GT-foreground pixel below -10 (a cell the model is confidently MISSING) contributed
+      # NOTHING to loss_mask (weight 200) or loss_dice. Measured on the E0.1 anchor: 8.9% of
+      # GT-foreground pixels, and 31-38% of the foreground mask gradient on the hardest
+      # images. Set clamp_pred_masks: true to restore the old behavior for an A/B.
+      - _target_: loss.CellSAM3Masks
+        logit_clamp_min: -10.0
+        logit_clamp_max: 10.0
+        clamp_pred_masks: false
+        focal_alpha: 0.25
+        focal_gamma: 2.0
+        weight_dict:
+          loss_mask: 200.0
+          loss_dice: 10.0
+        compute_aux: false
+
+    loss_fn_semantic_seg: null
+    scale_by_find_batch_size: false

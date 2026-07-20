@@ -1,0 +1,130 @@
+# CellSAM3 v4 — SHORT BASELINE for technique/parameter comparison.
+#
+# This is configs/cellsam3_v4_b512_sam3lr.yaml (the full v4 run) with ONLY the
+# run HORIZON, the LR-schedule window, the validation/checkpoint cadence, and the
+# output paths changed. Everything that defines the model and recipe — 8x B300,
+# effective batch 512, all four SAM3 fine-tune LRs, layer decay, freezing (nothing
+# effectively frozen), num_queries 384, bf16 + clamped loss, sqrt-tempered
+# weighting, scale-normalize-to-80px loader — is IDENTICAL to the full run so this
+# is a faithful miniature, not a different experiment.
+#
+# HOW TO USE AS A BASELINE
+#   1. Run this once (optionally with 2-3 seeds) -> that W&B run is your baseline.
+#   2. For each experiment, COPY this file and change EXACTLY ONE thing (a flag or
+#      hyperparameter) + the wandb_name. Keep num_epochs / schedule / seed / batch
+#      identical so the delta is attributable to the one change.
+#   3. Compare on macro metrics (Metrics/macro/mask/f1@0.5, .../mAP) at the same
+#      step count. Macro (equal-weight per dataset) avoids TissueNet's ~52% share
+#      dominating the number.
+#
+# HORIZON = ~150 epochs ~= 2,900 optimizer steps ~= 11% of the full 27,150-step run.
+#   9,926 train / eff-batch 512 = 19.4 opt-steps/epoch. Est. ~10 h on 8x B300
+#   (UNVERIFIED — watch the first-epoch [timing] line, per the repo's own caution).
+#
+# TO PICK A DIFFERENT HORIZON, change these 4 numbers together (keep v2 schedule
+# SHAPE: warmup ~3%, cooldown ~10%, timescale = warmup):
+#   ~30 ep  (~580 steps,  ~2 h, SMOKE only):  num_epochs 30  | warmup 20 | timescale 20 | cooldown 60
+#   ~100 ep (~1,940 steps, ~6 h):             num_epochs 100 | warmup 60 | timescale 60 | cooldown 200
+#   ~150 ep (~2,900 steps, ~10 h) [DEFAULT]:  num_epochs 150 | warmup 90 | timescale 90 | cooldown 290
+# NOTE: you MUST rescale warmup/cooldown with the horizon. Leaving the full-run
+# values (800/800/2700) on a short run makes cooldown start almost immediately and
+# breaks the LR curve.
+
+# ----------------------------------------------------------------------------
+# Paths  (data via the group store; outputs to YOUR home — all writable by etsou)
+# ----------------------------------------------------------------------------
+data_dir: /data1/cellsam/compiled_v4_scaleinv          # in-container; DATA bind -> group store
+experiment_dir: /resnick/groups/vanvalenlab/etsou/experiments/cellsam3_v4_baseline_s150
+checkpoint_dir: /resnick/groups/vanvalenlab/etsou/experiments/cellsam3_v4_baseline_s150/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# ----------------------------------------------------------------------------
+# Dataloader — v3/v4 scale-invariant, count-aware crop   (IDENTICAL to full v4)
+# ----------------------------------------------------------------------------
+use_zarr: false
+use_v3: true
+v3_data_dir: /data1/cellsam/compiled_v4_scaleinv
+v3_cap: 256
+v3_z_min: 0.5
+v3_z_max: 2.0
+v3_target_diam: 80
+v3_min_cells_per_crop: 1
+v3_nuclear_dropout_p: 0.4
+v3_nuclear_channel: 1
+zarr_prefetch_factor: 4
+
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: advanced
+
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5
+dataset_weighting_basis: cell_count
+
+# ----------------------------------------------------------------------------
+# Training — v2 recipe: 8x B300, effective batch 16 x 8 x 4 = 512  (IDENTICAL)
+# ----------------------------------------------------------------------------
+num_epochs: 150                    # <-- HORIZON knob (see header)
+batch_size: 16
+gradient_accumulation_steps: 4
+num_workers: 8
+
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+# LR schedule — inverse_sqrt, RESCALED to the ~2,900-step baseline horizon.
+use_scheduler: true
+scheduler_type: inverse_sqrt
+warmup_steps: 90                   # ~3% of ~2,900   (<-- rescale with horizon)
+scheduler_timescale: 90            # = warmup_steps  (<-- rescale with horizon)
+scheduler_cooldown_steps: 290      # ~10% of ~2,900  (<-- rescale with horizon)
+
+mixed_precision: bf16
+
+# ----------------------------------------------------------------------------
+# Model — nothing effectively frozen (from v2)          (IDENTICAL to full v4)
+# ----------------------------------------------------------------------------
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+skip_prediction_sanitization: false
+
+# ----------------------------------------------------------------------------
+# Validation / logging — denser cadence so the short run yields a usable curve
+# ----------------------------------------------------------------------------
+compute_val_metrics: true
+log_visualizations: true
+vis_all_datasets: true
+vis_resolution: 384
+vis_num_samples: 8
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+max_val_samples_for_metrics: null   # full 1,290-sample val. For faster iteration,
+                                    # set e.g. 640 (deterministic first-N) — but then
+                                    # use the SAME cap on every experiment.
+
+log_freq: 10
+val_freq: 10                        # ~15 validations over 150 epochs
+save_freq: 50                       # + best.pt (val_loss) + latest.pt
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: cellsam3_v4_baseline_s150_seed123
+
+seed: 123

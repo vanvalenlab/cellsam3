@@ -97,9 +97,18 @@ The shipped flagship model, evaluated with the training protocol
 
 ## Training
 
-Training is cluster-bound (SLURM + Apptainer, multi-GPU) and lives in the
-lab's internal training repository. See [docs/training.md](docs/training.md)
-for an overview and pointers.
+The training code ships under [`cellsam3/training/`](cellsam3/training) and
+installs with the `[train]` extra, but reproducing the flagship is cluster- and
+container-bound (multi-GPU + Meta's SAM3 + the compiled dataset):
+
+```bash
+accelerate launch --num_processes=8 -m cellsam3.training.train \
+    --config cellsam3/training/configs/cellsam3_v4_baseline_short.yaml \
+    --patches mxfp8,mask_chunk
+```
+
+See [docs/training.md](docs/training.md) for the layout, the flagship recipe,
+and the runtime constraints.
 
 ## Citation
 

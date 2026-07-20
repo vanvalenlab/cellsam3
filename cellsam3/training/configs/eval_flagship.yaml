@@ -1,0 +1,131 @@
+# CellSAM3 v4 — MXFP8 BASELINE ANCHOR (100 ep, seed 123) — campaign noise-floor reference.
+#
+# Byte-identical recipe to configs/cellsam3_v4_baseline_smoke.yaml (the exact 30-ep
+# template: schedule rescaled to ~580 steps, warmup 20 / timescale 20 / cooldown 60)
+# EXCEPT the output paths + wandb_name. This is one half of the E0.0 A/B; its bf16
+# twin is configs/cellsam3_v4_bf16ref_30ep_seed123.yaml (same seed, same everything).
+#
+# PRECISION IS NOT SET HERE. mixed_precision stays bf16; the MXFP8 linear swap is
+# applied by mxfp8_patch.py, gated on the MXFP8_ENABLE=1 env that
+# apptainer/train_mxfp8.slurm sets. Do NOT add a use_mxfp8 / precision key —
+# TrainingConfig.from_yaml does cls(**cfg_dict) with no key filter, so an unknown key
+# crashes the launch.
+#
+# LAUNCH:  sbatch apptainer/train_mxfp8.slurm configs/cellsam3_v4_baseline_mxfp8_100ep_seed123.yaml
+
+# Paths (separate MXFP8 dir; group store — home is 60 GB)
+data_dir: /data1/cellsam/compiled_v4_scaleinv
+experiment_dir: /resnick/groups/vanvalenlab/etsou/experiments/_eval_flagship
+checkpoint_dir: /resnick/groups/vanvalenlab/etsou/experiments/_eval_flagship/checkpoints
+bpe_path: /opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz
+
+# Dataloader — IDENTICAL to the baseline
+use_zarr: false
+use_v3: true
+v3_data_dir: /data1/cellsam/compiled_v4_scaleinv
+v3_cap: 256
+v3_z_min: 0.5
+v3_z_max: 2.0
+v3_target_diam: 80
+# Halo-tiled val with centroid ownership (2026-07-13). The old single centred crop
+# scored 28.4% of val cells and left 30/1290 frames with ZERO GT. Pinned explicitly:
+# this is the anchor, and every arm compared to it must match.
+v3_val_tiling: true
+v3_min_cells_per_crop: 1
+v3_nuclear_dropout_p: 0.4
+v3_nuclear_channel: 1
+zarr_prefetch_factor: 4
+
+use_label_types: true
+text_prompt: wholecell
+max_objects_per_image: 256
+min_mask_area: 100
+image_size: [1008, 1008]
+train_augmentation: true
+augmentation_type: advanced
+
+use_dataset_weighting: true
+dataset_weighting_scheme: sqrt_tempered
+dataset_weighting_temperature: 0.5
+dataset_weighting_basis: cell_count
+
+# Training — short horizon. NOTE: batch_size 32 / grad_accum 2 (was 16 / 4) is REQUIRED
+# for MXFP8: torchao (all versions) needs every quantized GEMM dim — incl. the runtime
+# M = batch*tokens in the weight-grad GEMM — divisible by 32, and it does not pad. With
+# per-GPU batch 32, M is always 32*(...) → %32==0, so MXFP8 no longer crashes on backward.
+# Effective batch (32*2*8 = 512), optimizer-steps/epoch (~19), and total_steps (~570) are
+# UNCHANGED vs the 16/4 recipe — only the micro-batching differs. The bf16 reference is
+# matched to 32/2 so the E0.0 A/B stays clean.
+num_epochs: 100
+batch_size: 32
+gradient_accumulation_steps: 2
+num_workers: 8
+
+lr_transformer: 8.0e-5
+lr_sam3_neck: 8.0e-5
+lr_vision_backbone: 2.5e-5
+lr_language_backbone: 5.0e-6
+layer_decay_vision: 0.9
+weight_decay: 0.1
+max_grad_norm: 0.1
+
+use_scheduler: true
+scheduler_type: inverse_sqrt
+warmup_steps: 60
+scheduler_timescale: 60
+scheduler_cooldown_steps: 200
+
+mixed_precision: bf16          # MXFP8 GEMMs are applied on top of bf16 autocast by mxfp8_patch
+
+# Model — IDENTICAL
+freeze_vision_backbone: false
+freeze_sam3_neck: false
+freeze_sam2_neck: true
+freeze_position_encoding: false
+num_queries: 384
+compile_model: true            # torch.compile vision backbone + segmentation head (also cuts peak activation memory)
+
+use_clamped_loss: true
+logit_clamp_value: 10.0
+# OFF as of 2026-07-13. _sanitize_predictions has never once caught what it exists to catch:
+# across all 6,051 logged firings in this repo's history, NaN=0 and Inf=0. Its only measured
+# effect is clamping ~63 boxes/step to MIN_BOX_DIM=0.01, and clamp() has zero gradient outside
+# its range -> every query predicting a box <1% of the image (~10px at 1008^2) gets NO L1
+# gradient on w/h. That is the small-cell regime this fine-tune exists for. It also only writes
+# back `pred_boxes`, never `pred_boxes_xyxy` -- which is what SAM3's loss_giou reads -- so
+# loss_bbox and loss_giou were supervising different tensors on every step. NaN protection is
+# unaffected: it lives in the loss (+/-10 logit clamp) and in the non-finite-grad step skip.
+# THE MASK LOSS IS POINT-SAMPLED. Pinned identical in the anchor and in EVERY arm (2026-07-13).
+# It was neither before: the anchor set nothing -- and `None` does not mean "the default", it
+# means "do not override the loss YAML", which itself sets nothing, so SAM3's Masks fell through
+# to its DENSE branch. Meanwhile 13 arm configs set 12544 and commented it "(matches the anchor)".
+# It did not. Every Tier-1/Tier-2 arm was a two-flag diff from the baseline it is judged against.
+mask_num_sample_points: 12544
+
+skip_prediction_sanitization: true
+
+# Validation / logging — pinned identical across BOTH E0.0 arms so deltas are attributable
+compute_val_metrics: true
+log_visualizations: true    # ABLATION: render predicted vs GT masks to W&B
+vis_all_datasets: true      # one render per source dataset -> full coverage
+vis_resolution: 384
+vis_num_samples: 16
+vis_score_threshold: 0.5
+metrics_score_threshold: 0.5
+metrics_downsample_size: 288
+# null = score the FULL val set. This was ALREADY the behaviour: the old cap was applied
+# PER RANK, and each rank's shard (~162 of 1,290) is smaller than any cap we set, so the
+# cap never bound. Now that the cap is a real GLOBAL budget, leaving 256 here would have
+# silently shrunk validation 5x -- and every historical number (0.7579, 0.7480) was
+# measured on the full set. Explicit null keeps them comparable.
+max_val_samples_for_metrics: null
+
+log_freq: 5
+val_freq: 10
+save_freq: 25
+
+use_wandb: true
+wandb_project: cellsam3
+wandb_name: EVAL_flagship
+
+seed: 123

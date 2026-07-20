@@ -1,3 +1,8 @@
+# NOTE: install this at .github/workflows/ci.yml to activate CI.
+# It lives here (not under .github/workflows/) only because the token used to open
+# the release PR lacked the `workflow` scope. Move it with a workflow-scoped token or
+# via the GitHub web UI.
+#
 name: CI
 
 on:
