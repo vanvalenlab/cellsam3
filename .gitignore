@@ -1,116 +1,49 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
 *.so
 .Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
 env/
 venv/
 ENV/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+.venv/
 
-# Jupyter Notebook
-.ipynb_checkpoints/
-*.ipynb
-
-# Environment variables
+# Environment variables / secrets
 .env
 .env.local
-.lambda.env
 
-# =============================================================================
-# Training Artifacts (excluded from git)
-# =============================================================================
-
-# Training logs
-logs/
-!logs/.gitkeep
-*.log
-
-# Experiment outputs
-experiments/
-output/
-outputs/
-
-# Debug/temporary scripts
-debug/
-
-# Wandb
-wandb/
-wandb_runs/
-
-# Model checkpoints and weights
-checkpoints/
-models/
+# Model checkpoints and weights (hosted externally, not versioned)
 *.pt
 *.pth
 *.safetensors
 *.ckpt
 
-# Inference results
-inference_results/
-
-# =============================================================================
-# Data Files
-# =============================================================================
-data/
+# Data / images
 *.npy
 *.tif
 *.tiff
-*.png
-*.jpg
-*.jpeg
+*.zarr/
 
-# =============================================================================
-# IDE and Editor
-# =============================================================================
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
+# Notebook checkpoints
+.ipynb_checkpoints/
 
-# =============================================================================
-# Testing
-# =============================================================================
+# Testing / tooling
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 
-# =============================================================================
-# Documentation
-# =============================================================================
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Docs build
 docs/_build/
-
-# =============================================================================
-# Apptainer / Singularity images
-# =============================================================================
-*.sif
-
-# =============================================================================
-# External Dependencies
-# =============================================================================
-# SAM3 repo (cloned from Meta, installed as editable)
-sam3/
-
-# =============================================================================
-# Misc
-# =============================================================================
-# Pip artifacts
-=*

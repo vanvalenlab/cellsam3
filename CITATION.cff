@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use CellSAM3, please cite it as below."
+title: "CellSAM3: SAM3 fine-tuned for cell segmentation in microscopy"
+authors:
+  - family-names: Tsou
+    given-names: Edmund
+  - name: "The Van Valen Lab, California Institute of Technology"
+version: 0.1.0
+date-released: 2026-07-20
+url: "https://github.com/vanvalenlab/cellsam3-public"
+repository-code: "https://github.com/vanvalenlab/cellsam3-public"
+license: Apache-2.0  # TODO: reconcile with the finalized LICENSE (see LICENSE)
+keywords:
+  - cell segmentation
+  - microscopy
+  - SAM3
+  - deep learning
+  - instance segmentation

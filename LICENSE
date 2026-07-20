@@ -1,0 +1,19 @@
+PLACEHOLDER — DO NOT SHIP AS-IS.
+
+The public license for this repository has not yet been finalized. Before making
+the repository public, replace this file with the lab's canonical LICENSE text.
+
+Two constraints must be reconciled:
+
+  1. The sibling project `vanvalenlab/deepcell-types` ships under a *Modified*
+     Apache License 2.0 with non-commercial / academic-only carve-outs
+     (commercial use -> vanvalenlab@gmail.com). CellSAM3 should almost certainly
+     use the SAME license. Copy that project's exact LICENSE file rather than
+     re-deriving the carve-out language.
+
+  2. The CellSAM3 weights are a fine-tune of Meta's SAM 3. Meta's SAM 3 license
+     terms flow through to the derived weights and must be honored regardless of
+     the license chosen for this code. See the NOTICE file.
+
+Until this file is replaced with real terms, treat the repository as
+all-rights-reserved and do not distribute.

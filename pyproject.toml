@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cellsam3"
+version = "0.1.0"
+authors = [
+    { name = "Van Valen Lab", email = "vanvalenlab@gmail.com" },
+    { name = "Edmund Tsou" },
+]
+description = "SAM3 fine-tuned for cell segmentation in microscopy"
+readme = "README.md"
+requires-python = ">=3.11"
+# NOTE: numpy is pinned <2 because SAM3 requires it (cascades to opencv<4.10).
+# torch/torchvision are expected from the environment (Blackwell sm_100 kernels
+# come from the CUDA base image); do not let pip resolve a different build.
+dependencies = [
+    "numpy<2",
+    "scipy>=1.9",
+    "scikit-image>=0.20",
+    "tqdm>=4.60",
+    "pyyaml>=6.0",
+    "torch>=2.8",
+]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+license = { file = "LICENSE" }
+
+[project.optional-dependencies]
+# Training is cluster/container-bound (SLURM + Apptainer + B300). See docs/training.md.
+train = [
+    "accelerate",
+    "wandb",
+    "zarr<3.1.6",
+    "tifffile",
+    "pandas",
+]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[project.urls]
+"Source Code" = "https://github.com/vanvalenlab/cellsam3-public"
+"Issue Tracker" = "https://github.com/vanvalenlab/cellsam3-public/issues"
+
+[tool.setuptools]
+packages = ["cellsam3", "cellsam3.tiling"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,19 @@
+CellSAM3
+Copyright 2026 The Van Valen Lab at the California Institute of Technology (Caltech)
+
+This product fine-tunes and builds upon the following third-party work:
+
+--------------------------------------------------------------------------------
+Segment Anything Model 3 (SAM 3)
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+The CellSAM3 model is a fine-tune of Meta's SAM 3. SAM 3 model code and
+checkpoints are distributed by Meta under their own license terms. Use of the
+CellSAM3 weights is subject to those upstream terms in addition to the license
+in this repository. See https://github.com/facebookresearch/ for the canonical
+SAM 3 release and its license.
+--------------------------------------------------------------------------------
+
+This repository is a public inference release derived from the internal
+`vanvalenlab/cellsam3` training tree. The training code, experiment campaign
+log, and cluster-specific configuration remain in the lab's internal repository.
