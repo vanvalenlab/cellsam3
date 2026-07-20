@@ -117,7 +117,7 @@ If you use CellSAM3, please cite it (see [CITATION.cff](CITATION.cff)):
 ```bibtex
 @software{cellsam3,
   title  = {CellSAM3: SAM3 fine-tuned for cell segmentation in microscopy},
-  author = {Tsou, Edmund and {The Van Valen Lab}},
+  author = {{The Van Valen Lab}},
   year   = {2026},
   url    = {https://github.com/vanvalenlab/cellsam3-public}
 }
