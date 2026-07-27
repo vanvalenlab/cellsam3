@@ -149,6 +149,16 @@ def _to_three_channel(image: np.ndarray) -> np.ndarray:
 
 
 def _to_uint8(image: np.ndarray) -> np.ndarray:
+    """LEGACY global min-max. Kept only for `preprocess=False`; see _preprocess_like_training.
+
+    Three ways this differs from what the model was trained on, all of which matter:
+      * min/max are taken over ALL CHANNELS AT ONCE, so a dim nuclear channel beside a bright
+        whole-cell channel stays crushed near zero -- training stretched each channel to full
+        range independently.
+      * it is a NO-OP on uint8 input, so a uint8 TIFF is fed with whatever range it happened
+        to have.
+      * no CLAHE.
+    """
     if image.dtype == np.uint8:
         return image
     im = image.astype(np.float32)
@@ -156,6 +166,69 @@ def _to_uint8(image: np.ndarray) -> np.ndarray:
     if hi > lo:
         im = (im - lo) / (hi - lo) * 255.0
     return im.astype(np.uint8)
+
+
+# --- Training-matched preprocessing ------------------------------------------------------
+# The corpus this model was fine-tuned on is not raw microscopy: cellsam-data-utils applied
+# per-channel min-max + CLAHE and stored uint8 (`_normalize_and_process_image`, data_utils.py:355,
+# called at NATIVE resolution by build_dataset_v3_scaleinv.py:192). CLAHE was on for 49 of 52
+# dataset entries -- off only for tissuenet_{nuclear,wholecell}, which were already CLAHE'd
+# upstream, and akoya_microglia.
+#
+# Inference did none of it, so every served image was off-distribution in a way no amount of
+# score-threshold tuning can fix. These two functions reproduce the training operator exactly;
+# the constants are copied from data_utils.py and MUST NOT be "tuned" independently of it.
+_CLAHE_CLIP_LIMIT = 2.0
+_CLAHE_TILE_GRID = (64, 64)
+
+
+def _clahe_channels_hwc(img_hwc_f32: np.ndarray) -> np.ndarray:
+    """CLAHE each NON-EMPTY channel of an (H,W,3) float32 [0,1] image.
+
+    Mirrors data_utils._apply_clahe_to_channels + apply_clahe. The empty-channel guard is
+    load-bearing: channel 0 of this layout is all zeros, and equalising a constant channel
+    amplifies nothing but is wasted work -- more importantly, matching the training branch
+    exactly is the entire point of this function.
+
+    NOTE `tileGridSize` is a GRID COUNT, not a tile size, so the tile is image_dim/64 px and
+    therefore depends on the input's resolution. That is a quirk of the training pipeline, not
+    a choice made here; it is reproduced deliberately because the model learned on it.
+    """
+    import cv2
+
+    out = img_hwc_f32.copy()
+    clahe = cv2.createCLAHE(clipLimit=_CLAHE_CLIP_LIMIT, tileGridSize=_CLAHE_TILE_GRID)
+    for c in range(out.shape[-1]):
+        ch = out[..., c]
+        if np.any(ch > 0):                                    # data_utils: skip empty channels
+            u8 = (ch * 255).astype(np.uint8)                  # apply_clahe: float [0,1] -> uint8
+            out[..., c] = clahe.apply(u8).astype(np.float32) / 255.0
+    return out
+
+
+def _preprocess_like_training(image_hwc: np.ndarray, apply_clahe: bool = True) -> np.ndarray:
+    """(H,W,3) any dtype -> (H,W,3) uint8, matching data_utils._normalize_and_process_image.
+
+    Per-channel min-max to [0,1] -> optional CLAHE -> *255 -> uint8. Run at NATIVE resolution,
+    before any diameter zoom, because that is the order the corpus was built in.
+
+    Set ``apply_clahe=False`` for input that is already locally equalised (the TissueNet case).
+    """
+    img = image_hwc.astype(np.float32)
+    out = np.zeros_like(img, dtype=np.float32)
+    # PER-CHANNEL, independently -- the difference from _to_uint8 that most affects two-channel
+    # data. data_utils leaves an all-zero channel untouched rather than dividing by zero.
+    for c in range(img.shape[-1]):
+        ch = img[..., c]
+        hi = float(ch.max())
+        if hi > 0:
+            lo = float(ch.min())
+            out[..., c] = (ch - lo) / (hi - lo) if hi > lo else ch
+        else:
+            out[..., c] = ch
+    if apply_clahe:
+        out = _clahe_channels_hwc(out)
+    return (out * 255).astype(np.uint8)
 
 
 def _resize(image_hwc_u8: np.ndarray, out_hw: Tuple[int, int]) -> np.ndarray:
@@ -305,15 +378,29 @@ def segment(
     cell_diameter: Optional[float] = None,
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
     nms_iou: float = DEFAULT_NMS_IOU,
+    preprocess: bool = True,
+    apply_clahe: bool = True,
 ) -> np.ndarray:
     """Segment a single image (resized to fit one 1008x1008 tile).
 
     ``cell_diameter`` (px, optional): approximate mean cell diameter, used to
     scale-normalize like training (cells -> ~80px). Leave None for native scale.
+
+    ``preprocess`` (default True): reproduce the training corpus's per-channel min-max +
+    CLAHE. The model was fine-tuned exclusively on images that had been through it
+    (cellsam-data-utils), so leaving it off feeds off-distribution input. Set False only if
+    the caller has already applied an equivalent normalisation.
+    ``apply_clahe``: set False for input that is already locally equalised (TissueNet).
+
     Returns an (H, W) int32 instance-label map at the ORIGINAL image resolution.
     """
     orig_h, orig_w = image.shape[:2]
-    u8 = _scale_for_diameter(_to_uint8(_to_three_channel(image)), cell_diameter)
+    hwc = _to_three_channel(image)
+    # Preprocess at NATIVE resolution, BEFORE the diameter zoom -- the corpus was built in
+    # that order (native-res CLAHE, then the loader resamples), so any other order presents
+    # the model with CLAHE artefacts at a scale it never saw.
+    hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
+    u8 = _scale_for_diameter(hwc, cell_diameter)
     u8 = _resize(u8, (MODEL_INPUT, MODEL_INPUT))
     chw = _normalize_chw(u8)
 
@@ -360,16 +447,26 @@ def segment_large(
     halo: int = DEFAULT_HALO,
     batch_size: int = 4,
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
+    preprocess: bool = True,
+    apply_clahe: bool = True,
 ) -> np.ndarray:
     """Segment an image larger than one tile via halo tiling + stitching.
 
     Wires the fine-tuned model into ``HaloTiledPredictor`` so callers never build
     a predict_fn by hand. Returns an (H, W) int32 instance-label map.
+
+    ``preprocess`` / ``apply_clahe``: see ``segment``. Applied ONCE to the whole image here,
+    deliberately NOT per tile -- CellSAM v1's per-tile renormalisation is what makes a
+    background-only tile stretch sensor noise to full dynamic range and manufacture false
+    positives (see the harness note on `cellsam_pipeline`). Whole-image preprocessing also
+    matches the corpus, which was normalised per FRAME before tiling.
     """
     from cellsam3.tiling import HaloTiledPredictor
 
     device = _device_of(model)
-    u8 = _scale_for_diameter(_to_uint8(_to_three_channel(image)), cell_diameter)
+    hwc = _to_three_channel(image)
+    hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
+    u8 = _scale_for_diameter(hwc, cell_diameter)
     predict_fn = _make_predict_fn(model, device, score_threshold)
     predictor = HaloTiledPredictor(
         predict_fn, model_input=MODEL_INPUT, halo=halo,
