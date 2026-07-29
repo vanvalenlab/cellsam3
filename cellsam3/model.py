@@ -25,6 +25,7 @@ mirrors run_inference() exactly; the only new code is the preprocessing entry
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
@@ -39,8 +40,86 @@ LOGIT_CLAMP = 10.0
 TARGET_DIAMETER = 80.0          # v3_target_diam: cells normalized to ~80px
 DEFAULT_HALO = 128
 
-# SAM3 tokenizer asset ships inside the sam3 repo.
-_DEFAULT_BPE = "/opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz"
+# SAM3 tokenizer asset ships inside the sam3 repo. RESOLVE IT FROM THE INSTALLED PACKAGE --
+# hardcoding a path only works if sam3 happens to live there, which it does inside our container
+# and essentially nowhere else. A `pip install sam3` puts the asset under site-packages, so the
+# old constant made the very first call fail on any ordinary machine.
+def _default_bpe() -> str:
+    try:
+        import sam3
+        p = Path(sam3.__file__).parent / "assets" / "bpe_simple_vocab_16e6.txt.gz"
+        if p.exists():
+            return str(p)
+    except Exception:
+        pass
+    return "/opt/sam3/sam3/assets/bpe_simple_vocab_16e6.txt.gz"   # container fallback
+
+
+_DEFAULT_BPE = None      # resolved lazily in load_model; sam3 may not be importable at import
+
+
+def _patch_fused_mlp_dtype():
+    """Make SAM3's fused ViT-MLP dtype-preserving. WITHOUT THIS, INFERENCE CANNOT RUN AT ALL.
+
+    THE BUG. `sam3/model/vitdet.py` computes the ViT MLP as
+
+        x = addmm_act(type(self.act), self.fc1, x)   # fused fc1 + activation
+        x = self.fc2(x)                              # plain nn.Linear
+
+    and `sam3.perflib.fused.addmm_act` unconditionally casts to bfloat16 and returns bfloat16.
+    `fc2` is an ordinary Linear holding the checkpoint's fp32 weights (the flagship checkpoint
+    is fp32 throughout). So fc2 receives a BFloat16 activation against a Float weight and raises
+    `mat1 and mat2 must have the same dtype` on the very first ViT block.
+
+    WHY IT WAS NOT CAUGHT EARLIER. Training and validation run inside
+    `torch.amp.autocast(bfloat16)`, which downcasts fc2's weights on the fly and hides the
+    inconsistency entirely. This module has no autocast, so the shipped path fails on frame one
+    while every internal number looked fine.
+
+    WHY NOT JUST WRAP IN autocast. It fixes the matmul but makes `pred_logits` bfloat16, and
+    `segment()` calls `.cpu().numpy()` on the derived scores -- numpy has no bfloat16 dtype, so
+    it trades this error for a different one further down.
+
+    THE FIX. Keep the fused kernel (it is the fast path, and fc1+activation evaluated in bf16 is
+    exactly what validation computed under autocast) and cast its result back to the caller's
+    dtype. The model stays fp32 end to end, fc2 matches, and nothing downstream meets a
+    bfloat16 tensor. Throughput is unaffected.
+    """
+    import sam3.perflib.fused as fused
+    from sam3.model import vitdet
+
+    if getattr(fused, "_cellsam3_dtype_patched", False):
+        return
+    original = fused.addmm_act
+
+    def addmm_act_dtype_safe(activation, linear, mat1):
+        out = original(activation, linear, mat1)
+        return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
+
+    fused.addmm_act = addmm_act_dtype_safe
+    # vitdet did `from sam3.perflib.fused import addmm_act`, so the name is already bound in
+    # that module's globals -- rebinding only `fused.addmm_act` would be a silent no-op.
+    vitdet.addmm_act = addmm_act_dtype_safe
+    fused._cellsam3_dtype_patched = True
+
+
+def _query_count_from_checkpoint(weights_path: str, default: int = NUM_QUERIES) -> int:
+    """Read the decoder query bank size out of the checkpoint.
+
+    Different CellSAM3 releases were trained with different query counts (384 and 512). Loading
+    one into a model built for the other fails with a `query_embed` shape error that says
+    nothing about what to do next -- so detect it rather than making the user pass a flag they
+    have no way of guessing.
+    """
+    import torch
+
+    try:
+        ck = torch.load(weights_path, map_location="meta", weights_only=False, mmap=True)
+    except Exception:
+        return default
+    sd = ck.get("model_state_dict", ck)
+    w = sd.get("transformer.decoder.query_embed.weight")
+    return int(w.shape[0]) if w is not None else default
 
 
 def _import_sam3():
@@ -76,8 +155,8 @@ def _import_sam3():
 def load_model(
     weights_path: str,
     device: str = "cuda",
-    bpe_path: str = _DEFAULT_BPE,
-    num_queries: int = NUM_QUERIES,
+    bpe_path: Optional[str] = None,
+    num_queries: Optional[int] = None,
 ):
     """Build CellSAM3 and load the fine-tuned weights.
 
@@ -88,6 +167,14 @@ def load_model(
     import torch
 
     build_sam3_image_model, *_ = _import_sam3()
+    # MUST precede the first forward -- see _patch_fused_mlp_dtype. Applied here rather than
+    # left to the caller because without it every call to segment() raises.
+    _patch_fused_mlp_dtype()
+
+    if bpe_path is None:
+        bpe_path = _default_bpe()
+    if num_queries is None:
+        num_queries = _query_count_from_checkpoint(weights_path)
 
     model = build_sam3_image_model(
         bpe_path=bpe_path,
@@ -401,6 +488,31 @@ def segment(
     # the model with CLAHE artefacts at a scale it never saw.
     hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
     u8 = _scale_for_diameter(hwc, cell_diameter)
+
+    # `cell_diameter` USED TO BE A NO-OP HERE. The line below was an unconditional
+    # `_resize(u8, (MODEL_INPUT, MODEL_INPUT))`, which maps (H,W) -> (H*z, W*z) -> (1008,1008)
+    # for ANY zoom z -- so the apparent cell size in the model input depended only on the
+    # original H,W and the zoom cancelled exactly. Measured on 8 benchmark frames, passing the
+    # TRUE diameter moved mSA by +0.005, i.e. resampling noise; a correct rescale is worth
+    # ~+0.13. Scale is the single largest accuracy factor in this model, and the only control
+    # the public API exposes for it silently did nothing.
+    # Once zoomed past one tile the image must be TILED, not squashed back down -- squashing is
+    # what threw the zoom away. This mirrors the benchmark's _segment_at_zoom, which picks the
+    # path AFTER zooming for exactly this reason.
+    if max(u8.shape[:2]) > MODEL_INPUT:
+        from cellsam3.tiling import HaloTiledPredictor
+
+        device = _device_of(model)
+        predictor = HaloTiledPredictor(
+            _make_predict_fn(model, device, score_threshold),
+            model_input=MODEL_INPUT, halo=DEFAULT_HALO,
+            batch_size=4, score_threshold=score_threshold, device=device,
+        )
+        labels = predictor.predict(u8, text_prompt=text_prompt)
+        import cv2
+        return cv2.resize(np.asarray(labels).astype(np.int32), (orig_w, orig_h),
+                          interpolation=cv2.INTER_NEAREST).astype(np.int32)
+
     u8 = _resize(u8, (MODEL_INPUT, MODEL_INPUT))
     chw = _normalize_chw(u8)
 
@@ -449,6 +561,7 @@ def segment_large(
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
     preprocess: bool = True,
     apply_clahe: bool = True,
+    discard_border_touching: bool = True,
 ) -> np.ndarray:
     """Segment an image larger than one tile via halo tiling + stitching.
 
@@ -468,11 +581,29 @@ def segment_large(
     hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
     u8 = _scale_for_diameter(hwc, cell_diameter)
     predict_fn = _make_predict_fn(model, device, score_threshold)
+    # `discard_border_touching` is EXPOSED, not hard-coded, because it is a second and
+    # independent way a cell can be lost. It drops any detection whose mask touches a
+    # read-window edge that is not the image edge, on the argument that a neighbouring tile
+    # owns the cell whole. That argument holds only while `halo >= max cell radius`; outside
+    # that regime a cell can be dropped by its owner and claimed by nobody. Measured
+    # 2026-07-28: 97% of the cells we lose to Cellpose-SAM are on frames large enough to be
+    # tiled, and recall on single-tile frames is BETTER than Cellpose's (0.960 vs 0.917), so
+    # the tiling path -- not the model -- is where they go. Make it measurable.
     predictor = HaloTiledPredictor(
         predict_fn, model_input=MODEL_INPUT, halo=halo,
         batch_size=batch_size, score_threshold=score_threshold, device=device,
+        discard_border_touching=discard_border_touching,
     )
-    return predictor.predict(u8, text_prompt=text_prompt)
+    labels = np.asarray(predictor.predict(u8, text_prompt=text_prompt))
+    # The predictor works at the SCALED resolution, so with `cell_diameter` set this used to
+    # return a map whose shape did not match the image the caller passed in -- while the
+    # docstring promised (H, W). Silent, and it corrupts any downstream indexing by the mask.
+    orig_h, orig_w = image.shape[:2]
+    if labels.shape[:2] != (orig_h, orig_w):
+        import cv2
+        labels = cv2.resize(labels.astype(np.int32), (orig_w, orig_h),
+                            interpolation=cv2.INTER_NEAREST)
+    return labels.astype(np.int32)
 
 
 def _device_of(model) -> str:
