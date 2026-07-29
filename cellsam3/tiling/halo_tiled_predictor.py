@@ -194,6 +194,7 @@ class HaloTiledPredictor:
         device: str = "cuda",
         score_threshold: float = 0.5,
         discard_border_touching: bool = True,
+        nms_iou: float = 1.01,
     ):
         self.predict_fn = predict_fn
         self.tile_generator = HaloTileGenerator(model_input, halo)
@@ -202,6 +203,19 @@ class HaloTiledPredictor:
         self.device = device
         self.score_threshold = score_threshold
         self.discard_border_touching = discard_border_touching
+        # WITHIN-TILE duplicate suppression. Centroid ownership dedups ACROSS tiles -- it says
+        # nothing about two queries firing on the SAME cell inside one tile, and until 2026-07-28
+        # nothing in this class did. The single-tile path (`segment`) has always run
+        # `_assemble(masks, scores, nms_iou)`; `segment_large` never passed an nms_iou at all, so
+        # the tiled path ran with NO mask NMS.
+        #
+        # That is why the mSA operating-point sweep measured `nms_iou` as inert: on `tuning` most
+        # frames exceed 1008px and go through THIS path, where the knob was not connected. It was
+        # a disconnected knob, not a useless one.
+        #
+        # Default 1.01 = OFF, preserving the historical behaviour of every number recorded before
+        # this parameter existed. Callers opt in.
+        self.nms_iou = float(nms_iou)
 
     def predict(
         self,
@@ -281,12 +295,44 @@ class HaloTiledPredictor:
             return True
         return False
 
+    def _nms_keep(self, masks, scores):
+        """Indices surviving greedy mask-IoU NMS within ONE tile, highest score first.
+
+        Mirrors `cellsam3.model._mask_nms` so the tiled and single-tile paths suppress
+        duplicates by the same rule. `nms_iou >= 1.0` disables it and returns every index in
+        the original order, which is exactly the pre-2026-07-28 behaviour.
+        """
+        n = len(masks)
+        if n == 0:
+            return []
+        if self.nms_iou >= 1.0 or scores is None:
+            return list(range(n))
+        flat = [np.asarray(m).astype(bool).ravel() for m in masks]
+        areas = np.array([m.sum() for m in flat], dtype=np.float64)
+        order = list(np.argsort(-np.asarray(scores)))
+        keep = []
+        while order:
+            i = order.pop(0)
+            keep.append(i)
+            if not order:
+                break
+            survivors = []
+            for j in order:
+                inter = float(np.logical_and(flat[i], flat[j]).sum())
+                union = areas[i] + areas[j] - inter
+                if union <= 0 or inter / union < self.nms_iou:
+                    survivors.append(j)
+            order = survivors
+        return keep
+
     def _claim_and_paint(self, tile: HaloTile, masks, scores, label_map, next_label, H, W):
         """Keep masks whose centroid is in `tile`'s core; paint into label_map."""
         if masks is None or len(masks) == 0:
             return next_label
 
-        for i in range(len(masks)):
+        keep_idx = self._nms_keep(masks, scores)
+
+        for i in keep_idx:
             if scores is not None and scores[i] < self.score_threshold:
                 continue
 
