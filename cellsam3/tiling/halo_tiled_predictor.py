@@ -300,26 +300,53 @@ class HaloTiledPredictor:
 
         Mirrors `cellsam3.model._mask_nms` so the tiled and single-tile paths suppress
         duplicates by the same rule. `nms_iou >= 1.0` disables it and returns every index in
-        the original order, which is exactly the pre-2026-07-28 behaviour.
+        the original order -- the pre-2026-07-28 behaviour.
+
+        SPARSE, AND BOX-PREFILTERED, BECAUSE THE DENSE VERSION IS UNUSABLE HERE. The obvious
+        implementation ANDs two full boolean rasters per pair. On a dense tile that is ~500
+        detections => ~125k pairs, each touching a 1008^2 array; measured, it did ONE frame in
+        26 minutes while sparse frames finished 13. Cells occupy a few hundred pixels of a
+        million, so:
+          * compare SORTED FLAT INDICES (np.intersect1d), cost O(area) not O(H*W);
+          * skip any pair whose bounding boxes miss, which is almost all of them.
+        Identical output to the dense form -- only the cost differs.
         """
         n = len(masks)
         if n == 0:
             return []
         if self.nms_iou >= 1.0 or scores is None:
             return list(range(n))
-        flat = [np.asarray(m).astype(bool).ravel() for m in masks]
-        areas = np.array([m.sum() for m in flat], dtype=np.float64)
-        order = list(np.argsort(-np.asarray(scores)))
+
+        idx, box, area = [], [], []
+        for m in masks:
+            m = np.asarray(m)
+            if m.dtype != bool:
+                m = m > 0
+            ys, xs = np.nonzero(m)
+            if ys.size == 0:
+                idx.append(np.empty(0, np.int64)); box.append((0, 0, -1, -1)); area.append(0.0)
+                continue
+            idx.append(np.flatnonzero(m.ravel()))
+            box.append((ys.min(), xs.min(), ys.max(), xs.max()))
+            area.append(float(ys.size))
+
+        order = list(np.argsort(-np.asarray(scores, dtype=np.float64)))
         keep = []
         while order:
             i = order.pop(0)
             keep.append(i)
             if not order:
                 break
+            y0, x0, y1, x1 = box[i]
             survivors = []
             for j in order:
-                inter = float(np.logical_and(flat[i], flat[j]).sum())
-                union = areas[i] + areas[j] - inter
+                if area[i] == 0 or area[j] == 0:
+                    survivors.append(j); continue
+                a0, b0, a1, b1 = box[j]
+                if a1 < y0 or a0 > y1 or b1 < x0 or b0 > x1:
+                    survivors.append(j); continue          # boxes miss -> IoU is 0
+                inter = float(np.intersect1d(idx[i], idx[j], assume_unique=True).size)
+                union = area[i] + area[j] - inter
                 if union <= 0 or inter / union < self.nms_iou:
                     survivors.append(j)
             order = survivors
