@@ -152,6 +152,52 @@ def _import_sam3():
 # ----------------------------------------------------------------------------
 # Loading
 # ----------------------------------------------------------------------------
+def _is_sam31_checkpoint(weights_path: str) -> bool:
+    """Was this checkpoint trained on SAM 3.1's Tri neck rather than SAM 3's Dual one?
+
+    Read from the weights, not from a flag. `interactive_convs` / `propagation_convs` exist
+    only in `Sam3TriViTDetNeck`; `sam2_convs` only in `Sam3DualViTDetNeck`. Mid-training
+    checkpoints, exported ones and the base weights all carry the distinction.
+    """
+    import torch
+
+    try:
+        ck = torch.load(weights_path, map_location="meta", weights_only=False, mmap=True)
+    except Exception:
+        return False
+    sd = ck.get("model_state_dict", ck)
+    if not isinstance(sd, dict):
+        return False
+    return any("propagation_convs" in k or "interactive_convs" in k for k in sd)
+
+
+def _build_tri_image_model(bpe_path: str, device: str):
+    """Image model on SAM 3.1's Tri neck (`SAM3VLBackboneTri`, scalp=0).
+
+    Upstream ships no image builder for the Tri neck -- `build_sam3_image_model` hardcodes the
+    Dual one, and the Tri neck is reachable only through the multiplex VIDEO builder. This
+    assembles the same components that builder uses, minus the tracker, so a SAM 3.1-trained
+    detector can be loaded and served. Mirrors experiments/E9.1_sam31/sam31_patch.py in the
+    training repo; keep the two in step.
+    """
+    import sam3.model_builder as mb
+    from sam3.model.vl_combiner import SAM3VLBackboneTri
+
+    tri_neck = mb._create_multiplex_tri_backbone(compile_mode=None)
+    text_encoder = mb._create_text_encoder(bpe_path)
+    backbone = SAM3VLBackboneTri(scalp=0, visual=tri_neck, text=text_encoder)
+    model = mb._create_sam3_model(
+        backbone,
+        mb._create_sam3_transformer(),
+        mb._create_geometry_encoder(),
+        mb._create_segmentation_head(compile_mode=None),
+        mb._create_dot_product_scoring(),
+        None,                     # no interactive predictor on the serving path
+        True,                     # eval_mode
+    )
+    return mb._setup_device_and_mode(model, device, True)
+
+
 def load_model(
     weights_path: str,
     device: str = "cuda",
@@ -176,13 +222,26 @@ def load_model(
     if num_queries is None:
         num_queries = _query_count_from_checkpoint(weights_path)
 
-    model = build_sam3_image_model(
-        bpe_path=bpe_path,
-        device=device,
-        eval_mode=True,          # eval path: outputs = list of per-stage dicts
-        load_from_HF=False,      # our fine-tuned weights fully overwrite the base
-        enable_segmentation=True,  # turn on the mask head (pred_masks)
-    )
+    # AUTO-DETECT THE NECK from the checkpoint, the same way num_queries is detected above:
+    # a knob the caller has no way to guess right is a knob that gets set wrong.
+    #
+    #   SAM 3    Sam3DualViTDetNeck   convs + sam2_convs            scale_factors [4,2,1,0.5]
+    #   SAM 3.1  Sam3TriViTDetNeck    convs + interactive_convs
+    #                                       + propagation_convs     scale_factors [4,2,1]
+    #
+    # These are different SHAPES, not just different names, so a 3.1 checkpoint loaded into the
+    # Dual model raises on the neck's size mismatches (load_state_dict validates sizes even
+    # under strict=False). Without this, no SAM 3.1 checkpoint can be scored or served at all.
+    if _is_sam31_checkpoint(weights_path):
+        model = _build_tri_image_model(bpe_path, device)
+    else:
+        model = build_sam3_image_model(
+            bpe_path=bpe_path,
+            device=device,
+            eval_mode=True,          # eval path: outputs = list of per-stage dicts
+            load_from_HF=False,      # our fine-tuned weights fully overwrite the base
+            enable_segmentation=True,  # turn on the mask head (pred_masks)
+        )
     _expand_query_embeddings(model, num_queries, device)  # before load_state_dict
 
     ckpt = torch.load(weights_path, map_location=device, weights_only=False)
