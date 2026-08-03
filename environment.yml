@@ -1,0 +1,71 @@
+# CellSAM3 inference environment -- NVIDIA GPU, CUDA 12.8 build.
+# On Apple Silicon use environment-macos.yml instead; there is no CUDA there and no MLX here.
+#
+#   cd cellsam3                         # the `-e .` below resolves against your shell's cwd
+#   conda env create -f environment.yml
+#   conda activate cellsam3
+#   cellsam3 info                       # torch sees the GPU, sam3 imports -- check before anything else
+#
+# Needs `git` on PATH: SAM 3 is not on PyPI and installs from GitHub.
+#
+# WHY THESE PINS
+#   python 3.12    SAM 3's README asks for >= 3.12. This package alone is fine on 3.11; SAM 3 is
+#                  the binding constraint, so match it rather than the looser `requires-python`.
+#   torch 2.10.0   the build SAM 3 is tested against. cellsam3 itself only needs >= 2.8.
+#   +cu128         SAM 3 asks for CUDA >= 12.6. The local-version suffix exists *only* on the
+#                  PyTorch index, so pip cannot quietly substitute a PyPI build underneath you --
+#                  which is the failure the README's "install torch first" warning is about.
+#   torchvision    arrives anyway as a timm (SAM 3) dependency. Pinned here so it comes from the
+#                  same cu128 index instead of PyPI dragging in its own CUDA payload.
+#   numpy < 2      deliberately absent -- cellsam3 and SAM 3 both pin it, and it cascades to
+#                  opencv < 4.10. Don't add a looser pin here; it is a hard requirement.
+#
+# DIFFERENT CUDA: change all three `cu128` strings together (https://pytorch.org has the
+# torch/torchvision pairing). Any driver >= 525 runs cu12x wheels regardless of the CUDA version
+# `nvidia-smi` reports, and the system `nvcc` is irrelevant -- these wheels bundle their runtime.
+#
+# NOT INCLUDED: flash-attn-3 from SAM 3's optional "faster inference" step. It is Hopper-only
+# (SM90) and will not build on Ampere (A6000 / A100) or earlier. Nothing here needs it.
+
+name: cellsam3
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+
+  # SAM 3's model_builder.py still does `import pkg_resources`, which setuptools removed in 82.
+  # Without this pin you get a bare `ModuleNotFoundError: No module named 'pkg_resources'` on
+  # `import sam3` -- and `cellsam3 info` reports it as the far more misleading "sam3 NOT INSTALLED",
+  # because it only catches ImportError. Drop the pin once SAM 3 moves to importlib.resources.
+  - setuptools<81
+
+  # Everything else via pip, in one resolve. Mixing conda-forge and pip for numpy/opencv is how
+  # this environment breaks.
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.10.0+cu128
+      - torchvision==0.25.0+cu128
+
+      # SAM 3. Declares no torch dependency of its own, so it accepts the pins above as-is.
+      - sam3 @ git+https://github.com/facebookresearch/sam3.git
+
+      # SAM 3 runtime deps it does NOT declare as such -- both sit in its `notebooks`/`dev`
+      # extras, but are imported unconditionally on `import sam3`:
+      #   einops       sam3/sam/rope.py:15
+      #   pycocotools  reached via sam3.train.data, which cellsam3 imports for the collator
+      # Without them `import sam3` dies, and `cellsam3 info` then reports the misleading
+      # "sam3 NOT INSTALLED" rather than the real ModuleNotFoundError.
+      - einops
+      - pycocotools
+
+      # This package, editable. `local` is the extra that carries torch, opencv and the numpy<2
+      # pin -- i.e. everything needed to run the model in-process, which is what this box does.
+      # On a headless server use `-e .[local,hf,server]`; the napari extra pulls Qt, which a box
+      # running only `cellsam3 serve` has no use for. Add `dev` for pytest + ruff.
+      #
+      # A LAPTOP driving this over the network wants none of it -- just `pip install cellsam3`,
+      # which is numpy + scipy + requests. See docs/server.md.
+      - -e .[local,napari,hf,server]

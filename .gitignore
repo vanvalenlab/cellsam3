@@ -18,11 +18,14 @@ ENV/
 .env
 .env.local
 
-# Model checkpoints and weights (hosted externally, not versioned)
+# Model checkpoints and weights. Never commit one: they live in ~/.deepcell/models/cellsam3/
+# (or wherever CELLSAM3_CACHE points), and a committed 5 GB blob needs a history rewrite to
+# remove. `*.part` is a partial download, which is safe to delete.
 *.pt
 *.pth
 *.safetensors
 *.ckpt
+*.part
 
 # Data / images
 *.npy

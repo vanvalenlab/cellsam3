@@ -1,0 +1,65 @@
+# CellSAM3 inference environment -- Apple Silicon (M-series), PyTorch MPS backend.
+#
+#   cd cellsam3                         # the `-e .` below resolves against your shell's cwd
+#   conda env create -f environment-macos.yml
+#   conda activate cellsam3
+#   cellsam3 info                       # expect: mps available True, device (default) mps
+#
+# Needs `git` on PATH: SAM 3 is not on PyPI and installs from GitHub.
+#
+# THE POINT OF THIS FILE. It is environment.yml minus the CUDA index. There is no separate
+# torch build for Apple Silicon -- the plain PyPI wheel carries the Metal backend -- so the
+# entire macOS story is "install the same package, pass device='mps'". The same fp32
+# checkpoint, the same code path, no conversion step and no second implementation to keep in
+# step with this one.
+#
+# WHAT IT COSTS. MPS is materially slower than an A6000 and the model is ~5 GB in fp32, so
+# plan on 16 GB of unified memory as the floor and 32 GB to be comfortable; a 1008x1008 tile
+# is seconds rather than the ~1s a discrete GPU takes. If a Mac is your only local machine
+# but a GPU box is reachable, `cellsam3 serve` over an SSH tunnel is faster than either --
+# see docs/server.md.
+#
+# NOT PINNED HERE: torch. macOS wheels track the OS and Xcode toolchain closely enough that
+# pinning a version from a Linux-authored file ages badly; >= 2.8 is the real requirement
+# (bfloat16 and the ops SAM 3 reaches), and the current release is the right choice.
+#
+# INTEL MACS ARE NOT SUPPORTED. MPS requires Apple Silicon; on an Intel Mac this environment
+# builds but `cellsam3 info` reports `mps available False` and everything runs on the CPU, at
+# minutes per tile. Use the server split instead.
+
+name: cellsam3
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+
+  # SAM 3's model_builder.py still does `import pkg_resources`, which setuptools removed in 82.
+  # Without this pin you get a bare `ModuleNotFoundError: No module named 'pkg_resources'` on
+  # `import sam3` -- and `cellsam3 info` reports it as the far more misleading "sam3 NOT INSTALLED",
+  # because it only catches ImportError. Drop the pin once SAM 3 moves to importlib.resources.
+  - setuptools<81
+
+  # Everything else via pip, in one resolve. Mixing conda-forge and pip for numpy/opencv is how
+  # this environment breaks.
+  - pip:
+      - torch>=2.8
+      - torchvision
+
+      # SAM 3. Declares no torch dependency of its own, so it accepts the pins above as-is.
+      - sam3 @ git+https://github.com/facebookresearch/sam3.git
+
+      # SAM 3 runtime deps it does NOT declare as such -- both sit in its `notebooks`/`dev`
+      # extras, but are imported unconditionally on `import sam3`:
+      #   einops       sam3/sam/rope.py:15
+      #   pycocotools  reached via sam3.train.data, which cellsam3 imports for the collator
+      # Without them `import sam3` dies, and `cellsam3 info` then reports the misleading
+      # "sam3 NOT INSTALLED" rather than the real ModuleNotFoundError.
+      - einops
+      - pycocotools
+
+      # This package, editable. Same extras as the CUDA file minus `server`: a Mac is normally
+      # the CLIENT of a server, not the host of one. Add `server` if you want to serve from it.
+      - -e .[local,napari,hf]

@@ -1,0 +1,11 @@
+name: cellsam3
+display_name: CellSAM3
+
+contributions:
+  commands:
+    - id: cellsam3.make_widget
+      title: CellSAM3 segmentation
+      python_name: cellsam3.napari_plugin._widget:CellSAM3Widget
+  widgets:
+    - command: cellsam3.make_widget
+      display_name: CellSAM3

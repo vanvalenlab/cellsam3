@@ -12,16 +12,18 @@ authors = [
 description = "SAM3 fine-tuned for cell segmentation in microscopy"
 readme = "README.md"
 requires-python = ">=3.11"
-# NOTE: numpy is pinned <2 because SAM3 requires it (cascades to opencv<4.10).
-# torch/torchvision are expected from the environment (Blackwell sm_100 kernels
-# come from the CUDA base image); do not let pip resolve a different build.
+# BASE = what a CLIENT needs: enough to import the package, drive the napari widget, and talk
+# to a `cellsam3 serve` process. Nothing here is large and nothing here is version-pinned, so
+# dropping this into an existing napari environment cannot disturb it.
+#
+# Running the model IN-PROCESS needs the `local` extra below. That is where torch and the
+# numpy<2 pin live, because both belong to SAM 3 rather than to this package -- and forcing
+# numpy<2 on a laptop that only ever calls a remote server would downgrade a working napari
+# for no reason.
 dependencies = [
-    "numpy<2",
+    "numpy",
     "scipy>=1.9",
-    "scikit-image>=0.20",
-    "tqdm>=4.60",
-    "pyyaml>=6.0",
-    "torch>=2.8",
+    "requests",
 ]
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -36,6 +38,36 @@ classifiers = [
 license = { file = "LICENSE" }
 
 [project.optional-dependencies]
+# Run the model in this process -- NVIDIA, Apple Silicon or CPU. Not needed by a napari
+# client that points at a server. numpy is pinned <2 because SAM 3 requires it, which
+# cascades to opencv<4.10. Install torch yourself first: on CUDA the floor here will not pick
+# the build that matches your card, and on macOS the default PyPI wheel is already the right
+# one (MPS ships in it -- there is no separate index and nothing to compile).
+local = [
+    "numpy<2",
+    "torch>=2.8",
+    "scikit-image>=0.20",
+    "opencv-python-headless<4.10",
+    "tifffile",
+    "tqdm>=4.60",
+    "pyyaml>=6.0",
+]
+napari = [
+    "napari",
+    "pyqt6",
+    "magicgui",
+    "qtpy",
+]
+# Weight download from HuggingFace. Not required if you use a local path or an https:// URL.
+hf = [
+    "huggingface_hub",
+]
+# The inference server (`cellsam3 serve`). GPU-box side only -- a napari client needs none of
+# this, it talks to the server with `requests`, which is already a base dependency.
+server = [
+    "fastapi>=0.110",
+    "uvicorn>=0.30",
+]
 # Training is cluster/container-bound (SLURM + Apptainer + B300). See docs/training.md.
 # It also requires Meta's SAM3 on PYTHONPATH (installed from GitHub, not on PyPI).
 train = [
@@ -53,6 +85,12 @@ dev = [
     "ruff",
 ]
 
+[project.scripts]
+cellsam3 = "cellsam3.cli:main"
+
+[project.entry-points."napari.manifest"]
+cellsam3 = "cellsam3:napari.yaml"
+
 [project.urls]
 "Source Code" = "https://github.com/vanvalenlab/cellsam3-public"
 "Issue Tracker" = "https://github.com/vanvalenlab/cellsam3-public/issues"
@@ -61,12 +99,14 @@ dev = [
 packages = [
     "cellsam3",
     "cellsam3.tiling",
+    "cellsam3.napari_plugin",
     "cellsam3.training",
     "cellsam3.training.data",
     "cellsam3.training.patches",
 ]
 
 [tool.setuptools.package-data]
+cellsam3 = ["napari.yaml"]
 "cellsam3.training" = ["configs/*.yaml"]
 
 [tool.pytest.ini_options]

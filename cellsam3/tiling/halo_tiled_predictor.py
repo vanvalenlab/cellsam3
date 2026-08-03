@@ -324,7 +324,9 @@ class HaloTiledPredictor:
                 m = m > 0
             ys, xs = np.nonzero(m)
             if ys.size == 0:
-                idx.append(np.empty(0, np.int64)); box.append((0, 0, -1, -1)); area.append(0.0)
+                idx.append(np.empty(0, np.int64))
+                box.append((0, 0, -1, -1))
+                area.append(0.0)
                 continue
             idx.append(np.flatnonzero(m.ravel()))
             box.append((ys.min(), xs.min(), ys.max(), xs.max()))
@@ -341,10 +343,12 @@ class HaloTiledPredictor:
             survivors = []
             for j in order:
                 if area[i] == 0 or area[j] == 0:
-                    survivors.append(j); continue
+                    survivors.append(j)
+                    continue
                 a0, b0, a1, b1 = box[j]
                 if a1 < y0 or a0 > y1 or b1 < x0 or b0 > x1:
-                    survivors.append(j); continue          # boxes miss -> IoU is 0
+                    survivors.append(j)                    # boxes miss -> IoU is 0
+                    continue
                 inter = float(np.intersect1d(idx[i], idx[j], assume_unique=True).size)
                 union = area[i] + area[j] - inter
                 if union <= 0 or inter / union < self.nms_iou:

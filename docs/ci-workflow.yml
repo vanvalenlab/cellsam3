@@ -1,13 +1,15 @@
 # NOTE: install this at .github/workflows/ci.yml to activate CI.
 # It lives here (not under .github/workflows/) only because the token used to open
-# the release PR lacked the `workflow` scope. Move it with a workflow-scoped token or
-# via the GitHub web UI.
+# the release PR lacked the `workflow` scope -- and a push that adds a workflow file
+# with such a token is rejected outright, so moving it is a deliberate step rather
+# than something to do by accident. Move it with a workflow-scoped token or via the
+# GitHub web UI.
 #
 name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, public-release]
   pull_request:
 
 jobs:
@@ -21,11 +23,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install (tiling deps only — no GPU/torch on CI)
+
+      # CPU torch, from PyTorch's own index. Not the `local` extra: that one exists to pull
+      # a CUDA build on a real machine, and on a CI runner it would drag ~2.5 GB of CUDA
+      # payload to run tests that never touch a GPU.
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install numpy "scipy>=1.9" "scikit-image>=0.20" pytest ruff
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,server]" "scikit-image>=0.20"
+
       - name: Lint
-        run: ruff check cellsam3 tests
-      - name: Test tiling (CPU-only)
-        run: pytest tests -v
+        run: ruff check cellsam3 tests scripts
+
+      # Covers: tiling geometry, weight resolution, the wire format, the server endpoints,
+      # and the device workarounds (the CUDA-constructor redirect and the fused-MLP
+      # replacement are exercised for real -- a CI runner has no GPU, which is exactly the
+      # machine they exist for). SAM 3 and napari are not installed, so the tests that need
+      # them skip; `-rs` prints which.
+      - name: Test
+        run: pytest tests -v -rs

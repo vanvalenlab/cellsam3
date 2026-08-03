@@ -10,16 +10,22 @@ training layout ``[0]=empty, [1]=nuclear, [2]=whole-cell``; a 1- or 2-channel
 image is placed into that layout automatically. The return value is an
 ``(H, W)`` int32 array of instance labels (0 = background, 1..N = cells).
 
+Text answers "find every cell". For "this one, here", see :class:`InteractiveSession`,
+which prompts SAM 3's click/box branch against a single cached image embedding.
+
+``device`` may be ``"cuda"``, ``"mps"`` (Apple Silicon) or ``"cpu"``; leave it None to
+take the best one available. The non-CUDA backends need three upstream workarounds,
+all of them in ``cellsam3._device`` and all applied by ``load_model``.
+
 --------------------------------------------------------------------------------
-IMPLEMENTATION STATUS — validate in the container before release.
-This module was written from the inference-path audit of the internal training
-repo (compute_validation_metrics.py, data/scaleinv.py, scripts/nms_sweep.py).
-Every SAM3 call is pinned to a source location in a comment. It cannot run here
-(SAM3 is not vendored and there is no GPU on the login node), so run it once
-inside the Apptainer container against the flagship checkpoint and confirm the
-macro f1@0.5 matches 0.902 before publishing. The load/forward/postprocess logic
-mirrors run_inference() exactly; the only new code is the preprocessing entry
-(arbitrary user image -> model input) and the per-tile adapter for stitching.
+IMPLEMENTATION STATUS. This module was written from an inference-path audit of the
+training repo (compute_validation_metrics.py, data/scaleinv.py, scripts/nms_sweep.py),
+with every SAM3 call pinned to a source location in a comment. The shipped path has
+since been run and fixed against real checkpoints (preprocessing, cell_diameter, the
+tiled NMS knob, the SAM 3.1 neck), but it has NOT been re-scored end to end through
+this package -- confirm macro f1@0.5 matches 0.902 before trusting a number that
+comes out of it. The MPS backend is validated by construction and by a CPU-only build
+on a driverless machine; it has not been run on Apple hardware.
 --------------------------------------------------------------------------------
 """
 
@@ -56,51 +62,6 @@ def _default_bpe() -> str:
 
 
 _DEFAULT_BPE = None      # resolved lazily in load_model; sam3 may not be importable at import
-
-
-def _patch_fused_mlp_dtype():
-    """Make SAM3's fused ViT-MLP dtype-preserving. WITHOUT THIS, INFERENCE CANNOT RUN AT ALL.
-
-    THE BUG. `sam3/model/vitdet.py` computes the ViT MLP as
-
-        x = addmm_act(type(self.act), self.fc1, x)   # fused fc1 + activation
-        x = self.fc2(x)                              # plain nn.Linear
-
-    and `sam3.perflib.fused.addmm_act` unconditionally casts to bfloat16 and returns bfloat16.
-    `fc2` is an ordinary Linear holding the checkpoint's fp32 weights (the flagship checkpoint
-    is fp32 throughout). So fc2 receives a BFloat16 activation against a Float weight and raises
-    `mat1 and mat2 must have the same dtype` on the very first ViT block.
-
-    WHY IT WAS NOT CAUGHT EARLIER. Training and validation run inside
-    `torch.amp.autocast(bfloat16)`, which downcasts fc2's weights on the fly and hides the
-    inconsistency entirely. This module has no autocast, so the shipped path fails on frame one
-    while every internal number looked fine.
-
-    WHY NOT JUST WRAP IN autocast. It fixes the matmul but makes `pred_logits` bfloat16, and
-    `segment()` calls `.cpu().numpy()` on the derived scores -- numpy has no bfloat16 dtype, so
-    it trades this error for a different one further down.
-
-    THE FIX. Keep the fused kernel (it is the fast path, and fc1+activation evaluated in bf16 is
-    exactly what validation computed under autocast) and cast its result back to the caller's
-    dtype. The model stays fp32 end to end, fc2 matches, and nothing downstream meets a
-    bfloat16 tensor. Throughput is unaffected.
-    """
-    import sam3.perflib.fused as fused
-    from sam3.model import vitdet
-
-    if getattr(fused, "_cellsam3_dtype_patched", False):
-        return
-    original = fused.addmm_act
-
-    def addmm_act_dtype_safe(activation, linear, mat1):
-        out = original(activation, linear, mat1)
-        return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
-
-    fused.addmm_act = addmm_act_dtype_safe
-    # vitdet did `from sam3.perflib.fused import addmm_act`, so the name is already bound in
-    # that module's globals -- rebinding only `fused.addmm_act` would be a silent no-op.
-    vitdet.addmm_act = addmm_act_dtype_safe
-    fused._cellsam3_dtype_patched = True
 
 
 def _query_count_from_checkpoint(weights_path: str, default: int = NUM_QUERIES) -> int:
@@ -171,7 +132,7 @@ def _is_sam31_checkpoint(weights_path: str) -> bool:
     return any("propagation_convs" in k or "interactive_convs" in k for k in sd)
 
 
-def _build_tri_image_model(bpe_path: str, device: str):
+def _build_tri_image_model(bpe_path: str, device: str, interactive: bool):
     """Image model on SAM 3.1's Tri neck (`SAM3VLBackboneTri`, scalp=0).
 
     Upstream ships no image builder for the Tri neck -- `build_sam3_image_model` hardcodes the
@@ -179,43 +140,70 @@ def _build_tri_image_model(bpe_path: str, device: str):
     assembles the same components that builder uses, minus the tracker, so a SAM 3.1-trained
     detector can be loaded and served. Mirrors experiments/E9.1_sam31/sam31_patch.py in the
     training repo; keep the two in step.
+
+    INTERACTIVITY ON THE TRI NECK works, and does not go through `sam2_convs`. On SAM 3 the
+    click/box branch reads `backbone_out["sam2_backbone_out"]`, which the Dual neck produces
+    only when built with `add_sam2_neck=True`. `SAM3VLBackboneTri` publishes the same key from
+    its PROPAGATION head (vl_combiner.py:263, `need_propagation_out` defaults True), so the
+    predictor built here receives exactly the features it expects.
     """
     import sam3.model_builder as mb
+    from sam3.model.sam1_task_predictor import SAM3InteractiveImagePredictor
     from sam3.model.vl_combiner import SAM3VLBackboneTri
 
     tri_neck = mb._create_multiplex_tri_backbone(compile_mode=None)
     text_encoder = mb._create_text_encoder(bpe_path)
     backbone = SAM3VLBackboneTri(scalp=0, visual=tri_neck, text=text_encoder)
+    inst_predictor = (
+        SAM3InteractiveImagePredictor(mb.build_tracker(apply_temporal_disambiguation=False))
+        if interactive else None
+    )
     model = mb._create_sam3_model(
         backbone,
         mb._create_sam3_transformer(),
         mb._create_geometry_encoder(),
         mb._create_segmentation_head(compile_mode=None),
         mb._create_dot_product_scoring(),
-        None,                     # no interactive predictor on the serving path
+        inst_predictor,
         True,                     # eval_mode
     )
-    return mb._setup_device_and_mode(model, device, True)
+    return model
 
 
 def load_model(
     weights_path: str,
-    device: str = "cuda",
+    device: Optional[str] = None,
     bpe_path: Optional[str] = None,
     num_queries: Optional[int] = None,
+    interactive: bool = True,
 ):
     """Build CellSAM3 and load the fine-tuned weights.
 
     Mirrors compute_validation_metrics.py:306-335. The query-count expansion
     (200 -> 384) MUST run before ``load_state_dict`` or the decoder shapes won't
     match the flagship checkpoint.
+
+    ``device``: ``"cuda"``, ``"mps"``, ``"cpu"``, or None to pick the best available.
+    Non-CUDA devices need workarounds for four places where SAM 3 assumes CUDA -- see
+    ``cellsam3._device``; they are applied here, and are no-ops on CUDA.
+
+    ``interactive`` (default True) also builds SAM 3's click/box branch --
+    ``inst_interactive_predictor`` plus the neck features it reads from -- which is what
+    ``segment_from_prompts`` and :class:`InteractiveSession` need. The CellSAM3 checkpoint
+    carries those weights already, so the only cost is the branch's parameters; the
+    text-prompted path is unaffected. Pass False to build the text-only model.
     """
     import torch
 
+    from cellsam3 import _device as dev
+
     build_sam3_image_model, *_ = _import_sam3()
-    # MUST precede the first forward -- see _patch_fused_mlp_dtype. Applied here rather than
-    # left to the caller because without it every call to segment() raises.
-    _patch_fused_mlp_dtype()
+    device = dev.resolve_device(device)
+    # BOTH MUST PRECEDE THE FIRST FORWARD -- see _device.patch_fused_mlp / patch_pin_memory.
+    # Applied here rather than left to the caller because without them every call to segment()
+    # raises, one on CUDA and CPU and one on any machine with no NVIDIA driver.
+    dev.patch_fused_mlp(device)
+    dev.patch_pin_memory(device)
 
     if bpe_path is None:
         bpe_path = _default_bpe()
@@ -232,25 +220,64 @@ def load_model(
     # These are different SHAPES, not just different names, so a 3.1 checkpoint loaded into the
     # Dual model raises on the neck's size mismatches (load_state_dict validates sizes even
     # under strict=False). Without this, no SAM 3.1 checkpoint can be scored or served at all.
-    if _is_sam31_checkpoint(weights_path):
-        model = _build_tri_image_model(bpe_path, device)
-    else:
-        model = build_sam3_image_model(
-            bpe_path=bpe_path,
-            device=device,
-            eval_mode=True,          # eval path: outputs = list of per-stage dicts
-            load_from_HF=False,      # our fine-tuned weights fully overwrite the base
-            enable_segmentation=True,  # turn on the mask head (pred_masks)
-        )
-    _expand_query_embeddings(model, num_queries, device)  # before load_state_dict
+    #
+    # The build runs under the CUDA-constructor redirect because SAM 3 hardcodes device="cuda"
+    # in two caches it fills here; without it this line is where a Mac raises "Found no NVIDIA
+    # driver on your system".
+    with dev.cuda_constructors_redirected(device):
+        if _is_sam31_checkpoint(weights_path):
+            model = _build_tri_image_model(bpe_path, device, interactive)
+        else:
+            model = build_sam3_image_model(
+                bpe_path=bpe_path,
+                device=device,
+                eval_mode=True,          # eval path: outputs = list of per-stage dicts
+                load_from_HF=False,      # our fine-tuned weights fully overwrite the base
+                enable_segmentation=True,  # turn on the mask head (pred_masks)
+                enable_inst_interactivity=interactive,
+            )
+        # SAM 3 only honours the exact string "cuda" when placing the model, so "mps", "cpu"
+        # and "cuda:1" all come back on the CPU. Place it ourselves; .to() is idempotent.
+        model = dev.move_model(model, device)
+        _expand_query_embeddings(model, num_queries, device)  # before load_state_dict
 
-    ckpt = torch.load(weights_path, map_location=device, weights_only=False)
+    # Deserialise to the CPU on non-CUDA devices and let load_state_dict do the transfer: the
+    # checkpoint is ~3.4 GB, and on unified memory holding a second copy on the accelerator
+    # while the first is still live is the difference between loading and swapping.
+    map_location = device if dev.is_cuda(device) else "cpu"
+    ckpt = torch.load(weights_path, map_location=map_location, weights_only=False)
     state_dict = ckpt.get("model_state_dict", ckpt)
     if any(k.startswith("module.") for k in state_dict):   # strip DDP prefix
         state_dict = {k.replace("module.", "", 1): v for k, v in state_dict.items()}
-    model.load_state_dict(state_dict, strict=False)
+    missing, _ = model.load_state_dict(state_dict, strict=False)
+    _warn_on_uninitialised(missing, interactive)
     model.eval()
     return model
+
+
+def _warn_on_uninitialised(missing_keys, interactive: bool) -> None:
+    """Say so when `strict=False` left part of the model at its random initialisation.
+
+    `strict=False` is required -- the checkpoint legitimately omits training-only buffers --
+    but it also means a checkpoint that never trained the click/box branch loads silently and
+    then returns noise for every click. That reads as "the model is bad at interactive
+    segmentation" rather than "these weights do not contain it", which is the wrong thing to
+    spend a day on.
+    """
+    import warnings
+
+    if not interactive:
+        return
+    inst_missing = [k for k in missing_keys if k.startswith("inst_interactive_predictor.")]
+    if inst_missing:
+        warnings.warn(
+            f"This checkpoint has no weights for the interactive (click/box) branch: "
+            f"{len(inst_missing)} keys are at their random initialisation, so clicks and "
+            f"boxes will return meaningless masks. The text-prompted path is unaffected. "
+            f"Load with interactive=False to build the text-only model.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
 
 def _expand_query_embeddings(model, num_queries: int, device: str):
@@ -446,13 +473,19 @@ def _forward(model, image_chw_norm, text_prompt: str, device: str, out_size: int
         outputs = model(batch)
         last = outputs[-1] if isinstance(outputs, list) else outputs
 
-        logits = last["pred_logits"][0].clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
+        # .float() AT THE TORCH BOUNDARY, NOT FOR TIDINESS. With the interactive branch built
+        # (enable_inst_interactivity=True) the SAM2 neck puts a bfloat16 path in front of the
+        # head, so pred_logits comes back bfloat16 -- and segment() ends in .cpu().numpy(),
+        # which raises `Got unsupported ScalarType BFloat16` because numpy has no such dtype.
+        # This is the same trap patch_fused_mlp's docstring describes for autocast.
+        # Casting here costs nothing and makes the head's dtype irrelevant to callers.
+        logits = last["pred_logits"][0].float().clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
         scores = logits.sigmoid().max(dim=-1)[0]
         masks = last.get("pred_masks", None)
         if masks is None:
             empty = torch.zeros((0, out_size, out_size))
             return empty, torch.zeros((0,))
-        masks = masks[0].clamp(-LOGIT_CLAMP, LOGIT_CLAMP)          # [Q, 288, 288]
+        masks = masks[0].float().clamp(-LOGIT_CLAMP, LOGIT_CLAMP)  # [Q, 288, 288]
         if masks.shape[-1] != out_size:
             masks = F.interpolate(masks[None], size=(out_size, out_size),
                                   mode="bilinear", align_corners=False)[0]
@@ -710,8 +743,148 @@ def segment_large(
     return labels.astype(np.int32)
 
 
+# ----------------------------------------------------------------------------
+# Interactive prompting -- clicks and boxes
+# ----------------------------------------------------------------------------
+# WHY THIS IS A SESSION AND NOT A FUNCTION. Embedding the image is the whole cost: ~1s on an
+# A6000. Answering a prompt against an existing embedding is ~16ms. Collapsing both into one
+# call would make every click pay for the embedding again and turn a 16ms interaction into a
+# 1s one, which is the difference between clicking cells and waiting for them.
+class InteractiveSession:
+    """Embed one image, then answer many click/box prompts against it cheaply.
+
+        s = InteractiveSession(model, image)
+        labels = s.predict(points=[(x, y), ...])        # one instance per point
+        labels = s.predict(boxes=[(x0, y0, x1, y1)])    # one instance per box
+
+    Coordinates are in the ORIGINAL image's pixel space, x first -- SAM rescales them
+    internally against the size recorded at embed time, so napari's coordinates can be handed
+    over after a single (row, col) -> (x, y) swap.
+
+    ``model`` must have been built with ``interactive=True`` (the default).
+
+    RESOLUTION. SAM 3 embeds the whole image at 1008x1008 regardless of its size, so on a very
+    large image the returned mask is limited by that, not by the original pixel grid. There is
+    no tiled interactive path: a prompt refers to a location in the whole image, and tiling
+    would have to guess which tile owns it.
+    """
+
+    def __init__(self, model, image: np.ndarray, preprocess: bool = True,
+                 apply_clahe: bool = True):
+        from PIL import Image as PILImage
+        from sam3.model.sam3_image_processor import Sam3Processor
+
+        if getattr(model, "inst_interactive_predictor", None) is None:
+            raise RuntimeError(
+                "This model was built without the interactive branch. Load it with "
+                "load_model(..., interactive=True) / get_model(..., interactive=True)."
+            )
+
+        hwc = _to_three_channel(image)
+        hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
+        self.shape = hwc.shape[:2]
+        device = _device_of(model)
+        self.model = model
+        # PIL rather than the ndarray: Sam3Processor.set_image reads height/width from
+        # `image.shape[-2:]`, which is (W, C) for an (H, W, C) array -- a silently transposed
+        # original size, and therefore silently wrong prompt coordinates.
+        self._state = Sam3Processor(model, resolution=MODEL_INPUT, device=device).set_image(
+            PILImage.fromarray(np.ascontiguousarray(hwc))
+        )
+
+    def predict_masks(self, points=None, point_labels=None, point_groups=None, boxes=None):
+        """Return ``(masks[N,H,W] bool, scores[N])``, one entry per prompt."""
+        masks, scores = [], []
+        for coords, labels in _iter_point_groups(points, point_labels, point_groups):
+            m, s = self._best(point_coords=coords, point_labels=labels)
+            masks.append(m)
+            scores.append(s)
+        for box in np.asarray(boxes, dtype=np.float32).reshape(-1, 4) if boxes is not None \
+                else []:
+            m, s = self._best(box=box)
+            masks.append(m)
+            scores.append(s)
+        if not masks:
+            h, w = self.shape
+            return np.zeros((0, h, w), dtype=bool), np.zeros((0,), dtype=np.float32)
+        return np.stack(masks), np.asarray(scores, dtype=np.float32)
+
+    def _best(self, **kwargs):
+        """One prompt -> the highest-scoring of SAM's three candidate masks.
+
+        multimask_output=True even for boxes: the single-mask output tends to fill the box
+        rather than the object inside it (measured IoU 0.35 vs 0.77 for the best-of-three on
+        the same prompt), because with one output there is no ambiguity head to pick from.
+        """
+        masks, scores, _ = self.model.predict_inst(
+            self._state, multimask_output=True, **kwargs
+        )
+        masks = np.asarray(masks)
+        scores = np.ravel(np.asarray(scores))
+        best = int(np.argmax(scores))
+        return masks[best].astype(bool), float(scores[best])
+
+    def predict(self, points=None, point_labels=None, point_groups=None, boxes=None,
+                min_area: int = 0) -> np.ndarray:
+        """Prompts -> an (H, W) int32 instance-label map, highest-scoring painted first."""
+        masks, scores = self.predict_masks(points, point_labels, point_groups, boxes)
+        if min_area:
+            keep = masks.reshape(len(masks), -1).sum(1) >= min_area
+            masks, scores = masks[keep], scores[keep]
+        h, w = self.shape
+        out = np.zeros((h, w), dtype=np.int32)
+        for label, idx in enumerate(np.argsort(-scores), start=1):
+            out[np.logical_and(masks[idx], out == 0)] = label
+        return out
+
+
+def _iter_point_groups(points, point_labels, point_groups):
+    """Yield ``(coords[k,2], labels[k])`` per object.
+
+    DEFAULT IS ONE OBJECT PER POINT, which is not SAM's own convention -- there, a set of
+    points describes a single mask that positives and negatives refine. But the thing a user
+    does in napari is click twenty cells expecting twenty cells, so that is the default.
+    Pass ``point_groups`` to get SAM's behaviour: points sharing a group id refine one mask,
+    which is how a negative click (label 0) excludes a neighbour from its group's mask.
+    """
+    if points is None:
+        return
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+    if len(pts) == 0:
+        return
+    labels = (np.ones(len(pts), dtype=np.int32) if point_labels is None
+              else np.asarray(point_labels, dtype=np.int32).reshape(-1))
+    groups = (np.arange(len(pts)) if point_groups is None
+              else np.asarray(point_groups).reshape(-1))
+    for g in dict.fromkeys(groups.tolist()):          # order-preserving unique
+        sel = groups == g
+        if not labels[sel].any():
+            continue        # a group of only negative clicks describes nothing
+        yield pts[sel], labels[sel]
+
+
+def segment_from_prompts(model, image: np.ndarray, points=None, point_labels=None,
+                         point_groups=None, boxes=None, preprocess: bool = True,
+                         apply_clahe: bool = True, min_area: int = 0) -> np.ndarray:
+    """One-shot click/box segmentation. Embeds, prompts, discards.
+
+    For anything interactive build an :class:`InteractiveSession` instead and keep it -- this
+    pays the ~1s embedding cost on every call.
+    """
+    session = InteractiveSession(model, image, preprocess=preprocess, apply_clahe=apply_clahe)
+    return session.predict(points, point_labels, point_groups, boxes, min_area=min_area)
+
+
 def _device_of(model) -> str:
+    """The device the model's parameters actually live on -- never the one that was asked for.
+
+    Loading is where a device request can quietly not happen (SAM 3 ignores anything but the
+    exact string "cuda"; see cellsam3._device), so every forward reads the placement back off
+    the model rather than trusting a stored string.
+    """
     try:
         return str(next(model.parameters()).device)
     except StopIteration:  # pragma: no cover
-        return "cuda"
+        from cellsam3._device import resolve_device
+
+        return resolve_device()
