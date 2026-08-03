@@ -62,10 +62,32 @@ DEFAULT_MODEL = "flagship"
 
 
 def _cache_dir() -> Path:
-    """Where downloaded checkpoints live. ``CELLSAM3_CACHE`` overrides."""
+    """Where downloaded checkpoints live. ``CELLSAM3_CACHE`` overrides.
+
+    Defaults to ``<repo>/weights/`` -- alongside the code rather than in a
+    hidden per-user directory, so a checkout is self-contained and the
+    checkpoint is visible next to what uses it.
+
+    Note this is NOT how the file gets shared: ``.gitignore`` excludes ``*.pt``
+    and ``*.safetensors``, and GitHub rejects pushes over 100 MB regardless, so
+    a 3.2 GB checkpoint cannot travel with the repo. It has to move out of band
+    -- Hugging Face, deepcell, Globus, or scp. See docs/weights.md.
+
+    Falls back to the old ``~/.deepcell/models/cellsam3`` location when the repo
+    directory is not writable (an installed wheel, a read-only mount), so a
+    pip-installed copy still works.
+    """
     env = os.environ.get("CELLSAM3_CACHE")
     if env:
         return Path(env).expanduser()
+
+    repo_weights = Path(__file__).resolve().parent.parent / "weights"
+    try:
+        repo_weights.mkdir(parents=True, exist_ok=True)
+        if os.access(repo_weights, os.W_OK):
+            return repo_weights
+    except OSError:
+        pass
     return Path.home() / ".deepcell" / "models" / "cellsam3"
 
 

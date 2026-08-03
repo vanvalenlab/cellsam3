@@ -35,6 +35,20 @@ def test_cache_dir_override(monkeypatch):
     monkeypatch.setenv("CELLSAM3_CACHE", "/tmp/cs3-test-cache")
     assert _weights._cache_dir() == Path("/tmp/cs3-test-cache")
     monkeypatch.delenv("CELLSAM3_CACHE")
+
+    # Default is <repo>/weights when that directory is writable -- a checkout keeps its
+    # checkpoint beside the code that uses it. An installed wheel usually cannot write
+    # into site-packages, and falls back to the shared cellSAM cache.
+    default = _weights._cache_dir()
+    assert default.name == "weights" or default.parts[-3:] == (
+        ".deepcell", "models", "cellsam3"
+    )
+
+
+def test_cache_dir_falls_back_when_repo_is_read_only(monkeypatch, tmp_path):
+    """A pip-installed copy cannot write next to its own source; it must still work."""
+    monkeypatch.delenv("CELLSAM3_CACHE", raising=False)
+    monkeypatch.setattr(_weights.os, "access", lambda *a, **k: False)
     assert _weights._cache_dir().parts[-3:] == (".deepcell", "models", "cellsam3")
 
 

@@ -96,7 +96,7 @@ Weights are resolved by `cellsam3._weights.resolve_weights()`, which accepts fou
 ```bash
 export CELLSAM3_WEIGHTS=hf://vanvalenlab/cellsam3/cellsam3_flagship.pt
 export HF_TOKEN=hf_...          # only while the repo is private
-cellsam3 download               # pre-fetch, ~5 GB, cached in ~/.deepcell/models/cellsam3
+cellsam3 download               # pre-fetch, ~5 GB, cached in <repo>/weights/
 ```
 
 **Mid-training checkpoints work directly.** `load_model` reads `model_state_dict` and strips any
@@ -372,7 +372,7 @@ SAM 3 requires `numpy<2`, which cascades to `opencv<4.10`. This is a hard pin, n
 Use a fresh environment.
 
 **Weight download fails or hangs**
-For a private HuggingFace repo, set `HF_TOKEN`. Downloads land in `~/.deepcell/models/cellsam3/`
+For a private HuggingFace repo, set `HF_TOKEN`. Downloads land in `<repo>/weights/`
 (override with `CELLSAM3_CACHE`); a partial transfer leaves a `.part` file that is safe to
 delete. Run `cellsam3 download` separately so the ~5 GB fetch isn't happening inside a GUI
 callback.

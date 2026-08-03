@@ -18,7 +18,9 @@ mid-training-checkpoint case must never be second-guessed by the registry or by 
 
 ## Cache
 
-Default `~/.deepcell/models/cellsam3/`, matching cellSAM so a machine with both packages keeps
+Default `<repo>/weights/` -- beside the code that uses it, so a checkout is self-contained.
+Falls back to `~/.deepcell/models/cellsam3/` when the repo directory is not writable (an
+installed wheel, a read-only mount), matching cellSAM so a machine with both packages keeps
 one models directory. Override with `CELLSAM3_CACHE`.
 
 A cached file whose md5 matches the registry's `asset_hash` is reused without a network
