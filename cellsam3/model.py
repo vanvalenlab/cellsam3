@@ -478,18 +478,54 @@ def _move_to_device(batch, device):
     return batch
 
 
+def _mask_bboxes(masks_bool: np.ndarray) -> np.ndarray:
+    """Per-mask (r0, r1, c0, c1) tight bounding box; empty masks get an inverted box."""
+    rows, cols = masks_bool.any(2), masks_bool.any(1)
+    out = np.zeros((len(masks_bool), 4), np.int32)
+    for i in range(len(masks_bool)):
+        r, c = np.flatnonzero(rows[i]), np.flatnonzero(cols[i])
+        out[i] = (r[0], r[-1], c[0], c[-1]) if r.size else (0, -1, 0, -1)
+    return out
+
+
 def _mask_nms(masks: np.ndarray, scores: np.ndarray, nms_iou: float) -> np.ndarray:
-    """Greedy mask-IoU NMS; returns indices to keep. Port of nms_sweep.py:63-83."""
+    """Greedy mask-IoU NMS; returns indices to keep. Port of nms_sweep.py:63-83.
+
+    OUTPUT IS UNCHANGED from the original transcription -- same greedy order, same threshold,
+    same kept set. Only the amount of work differs, and it differs a lot: this is O(K^2) in
+    FULL-RESOLUTION mask intersections and it always runs (DEFAULT_NMS_IOU = 0.8), so on a dense
+    tile it dominated inference. Measured on masks with production size statistics on a
+    1008x1008 canvas (benchmarks/neurips/diagnostics/profile_assemble.py):
+
+        K = 94   5.368 s -> 0.408 s   (13.2x)
+        K = 300 42.815 s -> 0.961 s   (44.5x)     both bit-identical to the original
+
+    Two exact changes:
+      * BOUNDING-BOX PRE-FILTER. Two masks whose boxes are disjoint have IoU 0, which can never
+        reach the threshold, so the pixel intersection is skipped entirely. On a dense tile most
+        pairs are disjoint, which is where the 44x comes from.
+      * `np.count_nonzero(a & b)` instead of `np.logical_and(a, b).sum()`, which avoids
+        materialising an int64 temporary the size of the frame just to add it up.
+
+    A downsampled-NMS variant was also measured and is NOT used: it changes the answer (IoU at
+    288 is not IoU at 1008) AND it was SLOWER than this at K=300 (1.155 s), because the bbox
+    filter already removes the quadratic pixel cost. There is no accuracy/speed trade to make.
+    """
     if len(masks) == 0 or nms_iou >= 1.0:
         return np.argsort(-scores)
     order = np.argsort(-scores)
     flat = masks.reshape(len(masks), -1).astype(bool)
     areas = flat.sum(1)
+    bb = _mask_bboxes(masks.astype(bool))
     keep = []
     for i in order:
         drop = False
+        r0, r1, c0, c1 = bb[i]
         for j in keep:
-            inter = np.logical_and(flat[i], flat[j]).sum()
+            s0, s1, d0, d1 = bb[j]
+            if r1 < s0 or s1 < r0 or c1 < d0 or d1 < c0:
+                continue                      # disjoint boxes -> IoU 0, cannot trigger
+            inter = np.count_nonzero(flat[i] & flat[j])
             union = areas[i] + areas[j] - inter
             if union > 0 and inter / union >= nms_iou:
                 drop = True
@@ -507,10 +543,14 @@ def _assemble(masks_bool: np.ndarray, scores: np.ndarray, nms_iou: float) -> np.
     keep = _mask_nms(masks_bool, scores, nms_iou)
     h, w = masks_bool.shape[1:]
     label_map = np.zeros((h, w), dtype=np.int32)
+    # `free` is carried and cleared in place. The original recomputed `label_map == 0` over the
+    # WHOLE frame once per kept mask -- O(K x H x W) of scanning to answer a question that only
+    # changes on the pixels just painted. Output identical.
+    free = np.ones((h, w), dtype=bool)
     for label, idx in enumerate(keep, start=1):
-        m = masks_bool[idx]
-        free = label_map == 0
-        label_map[np.logical_and(m, free)] = label
+        sel = masks_bool[idx] & free
+        label_map[sel] = label
+        free &= ~sel
     return label_map
 
 
