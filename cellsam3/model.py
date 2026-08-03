@@ -85,6 +85,11 @@ def _query_count_from_checkpoint(weights_path: str, default: int = NUM_QUERIES) 
 
 def _import_sam3():
     """Import SAM3 symbols with a clear message if the package is missing."""
+    # Must precede the import below: on a platform with no triton, `import sam3` dies in
+    # sam3/model/edt.py before anything here runs. No-op where triton exists.
+    from cellsam3._device import shim_cuda_only_kernels
+
+    shim_cuda_only_kernels()
     try:
         from sam3.model_builder import build_sam3_image_model
         from sam3.train.data.collator import collate_fn_api

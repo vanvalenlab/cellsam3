@@ -132,12 +132,19 @@ def cmd_info(args):
         print("torch             NOT INSTALLED  (only the remote-server client works)")
 
     try:
+        # Same shim the loader applies, so `info` reports what `segment` will actually get
+        # rather than a triton ImportError disguised as "NOT INSTALLED".
+        from cellsam3._device import shim_cuda_only_kernels
+
+        shimmed = shim_cuda_only_kernels()
         import sam3  # noqa: F401
 
-        print("sam3              installed")
-    except ImportError:
+        note = "  (CUDA-only kernels shimmed: no triton on this platform)" if shimmed else ""
+        print(f"sam3              installed{note}")
+    except ImportError as e:
         print("sam3              NOT INSTALLED  (pip install 'sam3 @ git+https://"
               "github.com/facebookresearch/sam3.git')")
+        print(f"                  underlying error: {e}")
 
     cache = _cache_dir()
     print(f"weight cache      {cache}")

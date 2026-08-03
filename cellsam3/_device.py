@@ -11,10 +11,30 @@ CellSAM3 runs on three backends:
             and the same `cellsam3` package, on a different torch device.
     cpu     Anything. Correct but slow -- minutes per 1008x1008 tile.
 
-WHY THIS MODULE EXISTS. Upstream SAM 3 is written for CUDA and only CUDA, in three
+WHY THIS MODULE EXISTS. Upstream SAM 3 is written for CUDA and only CUDA, in five
 specific ways that each break a Mac at a different moment. None of them is a bug in
 CellSAM3, and none can be fixed by passing a different argument -- so they are fixed
-here, once, and applied by ``load_model``:
+here, once. Four are applied by ``load_model``; the fifth has to happen earlier still,
+before ``import sam3`` runs at all:
+
+ 0. A HARD DEPENDENCY ON TRITON, AT IMPORT TIME. `sam3/model/edt.py` opens with a
+    top-level `import triton`, and `sam3/model/sam3_tracker_utils.py` imports from it, so
+    `import sam3` executes it on every platform. Triton is an NVIDIA/AMD kernel compiler
+    with no macOS wheels and no Apple Silicon support -- `pip install triton` cannot
+    succeed here -- so `import sam3` raises `ModuleNotFoundError: No module named
+    'triton'` and `cellsam3 info` reports the far more misleading "sam3 NOT INSTALLED".
+    This fires before any of the fixes below can run.
+
+    Fixed by `shim_cuda_only_kernels`, which registers a stand-in for
+    `sam3.model.edt` in `sys.modules` so the real module -- and its import of triton --
+    is never executed. Safe because the only symbol anything imports from it,
+    `edt_triton`, opens with `assert data.is_cuda`: it is unreachable on MPS and CPU, and
+    the stub raises if it is ever somehow called.
+
+    NOT by stubbing `triton` itself. A fake top-level `triton` is worse than none:
+    `torch._dynamo` and `torch._inductor` probe for it at import and walk into
+    `triton.language.dtype` and `triton.backends.compiler`, so the stub has to grow to
+    satisfy torch rather than SAM 3. Stubbing the one leaf module touches torch not at all.
 
  1. CONSTRUCTORS THAT HARDCODE ``device="cuda"``. `PositionEmbeddingSine.__init__`
     precomputes its position-encoding cache with `torch.zeros(..., device="cuda")`
@@ -71,6 +91,64 @@ _REDIRECTED_FACTORIES = (
 # The redirect and the model build it wraps are process-global. Serialise them so two threads
 # loading models at once (the napari widget loads on a worker thread) cannot interleave.
 _build_lock = threading.RLock()
+
+# SAM 3 modules that exist only to hold CUDA kernels, and whose top-level imports pull in
+# packages that do not build on non-NVIDIA platforms. Each maps to the symbols other SAM 3
+# modules import from it. See workaround 0 in the module docstring.
+_CUDA_ONLY_MODULES = {
+    "sam3.model.edt": ("edt_triton",),
+}
+
+
+def _unavailable_kernel(name: str, module: str):
+    """A stand-in for a CUDA-only kernel: importable, and loud if actually called."""
+
+    def _raise(*args, **kwargs):
+        raise RuntimeError(
+            f"{module}.{name} is a CUDA-only kernel and is not available on this "
+            f"platform. Reaching it means a CUDA-only code path ran on {sys.platform}; "
+            f"that is a bug in the caller, not something to work around here."
+        )
+
+    _raise.__name__ = name
+    _raise.__qualname__ = f"{module}.{name}"
+    return _raise
+
+
+def shim_cuda_only_kernels() -> tuple[str, ...]:
+    """Make ``import sam3`` survive on a machine with no triton. Returns what was shimmed.
+
+    Must run before SAM 3 is imported -- see workaround 0. Idempotent, and a no-op when
+    triton is importable, so CUDA boxes get the real modules and this changes nothing.
+    """
+    try:
+        import triton  # noqa: F401
+
+        return ()  # real triton present: leave SAM 3 entirely alone
+    except ImportError:
+        pass
+
+    import types
+
+    shimmed = []
+    for module_name, symbols in _CUDA_ONLY_MODULES.items():
+        if module_name in sys.modules:
+            continue  # already imported (or already shimmed) -- do not swap under it
+        stub = types.ModuleType(module_name)
+        stub.__doc__ = (
+            f"CellSAM3 stand-in for {module_name}: the real module imports triton, which "
+            f"has no build for this platform. See cellsam3._device workaround 0."
+        )
+        stub._cellsam3_shim = True
+        for symbol in symbols:
+            setattr(stub, symbol, _unavailable_kernel(symbol, module_name))
+        sys.modules[module_name] = stub
+        shimmed.append(module_name)
+
+    if shimmed:
+        logger.debug("triton unavailable; shimmed CUDA-only SAM 3 modules: %s",
+                     ", ".join(shimmed))
+    return tuple(shimmed)
 
 
 # --- Selection ----------------------------------------------------------------------------

@@ -50,6 +50,10 @@ def main():
           f"mps={_device.is_mps_available()}")
     print(f"device under test: {_device.describe(device)}\n")
 
+    # Workaround 0: must precede the SAM 3 import, or this dies on `import triton`
+    # before any of the device patches below can be applied.
+    _device.shim_cuda_only_kernels()
+
     from sam3.model_builder import build_sam3_image_model
 
     # --- build ------------------------------------------------------------------------

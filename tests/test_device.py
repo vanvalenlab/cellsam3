@@ -261,3 +261,81 @@ def test_fused_patch_switches_when_the_device_changes(fake_sam3):
 
     out = fused.addmm_act(torch.nn.GELU, torch.nn.Linear(4, 4), torch.randn(2, 4))
     assert out.dtype == torch.float32
+
+
+# --- Workaround 0: the triton shim -------------------------------------------------------
+#
+# This one runs before `import sam3`, so a regression shows up as a bare
+# `ModuleNotFoundError: No module named 'triton'` that `cellsam3 info` reports as the far
+# more misleading "sam3 NOT INSTALLED" -- which is how it went unnoticed to begin with.
+
+
+@pytest.fixture
+def no_triton(monkeypatch):
+    """Simulate a machine with no triton, which is every Mac: there are no macOS wheels."""
+    import builtins
+
+    monkeypatch.delitem(sys.modules, "triton", raising=False)
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "triton" or name.startswith("triton."):
+            raise ImportError("No module named 'triton'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+@pytest.fixture(autouse=True)
+def _clean_shims():
+    """Never leak a stub into another test, or into a real SAM 3 import."""
+    yield
+    for name in list(_device._CUDA_ONLY_MODULES):
+        mod = sys.modules.get(name)
+        if mod is not None and getattr(mod, "_cellsam3_shim", False):
+            del sys.modules[name]
+
+
+def test_shim_installs_when_triton_is_missing(no_triton):
+    assert "sam3.model.edt" in _device.shim_cuda_only_kernels()
+    assert sys.modules["sam3.model.edt"]._cellsam3_shim is True
+
+
+def test_shimmed_module_provides_the_symbol_sam3_imports(no_triton):
+    """sam3_tracker_utils does `from sam3.model.edt import edt_triton` at import time."""
+    _device.shim_cuda_only_kernels()
+    from sam3.model.edt import edt_triton
+
+    assert callable(edt_triton)
+
+
+def test_shimmed_kernel_raises_if_actually_called(no_triton):
+    """It must not quietly return something wrong -- edt_triton asserts data.is_cuda."""
+    _device.shim_cuda_only_kernels()
+    from sam3.model.edt import edt_triton
+
+    with pytest.raises(RuntimeError, match="CUDA-only"):
+        edt_triton(object())
+
+
+def test_shim_is_a_noop_when_triton_is_available(monkeypatch):
+    """A CUDA box must get the real modules, untouched."""
+    monkeypatch.setitem(sys.modules, "triton", types.ModuleType("triton"))
+    assert _device.shim_cuda_only_kernels() == ()
+    mod = sys.modules.get("sam3.model.edt")
+    assert mod is None or not getattr(mod, "_cellsam3_shim", False)
+
+
+def test_shim_does_not_replace_an_already_imported_module(no_triton, monkeypatch):
+    """If the real module somehow loaded, do not swap a stub in underneath it."""
+    real = types.ModuleType("sam3.model.edt")
+    real.edt_triton = lambda d: "real"
+    monkeypatch.setitem(sys.modules, "sam3.model.edt", real)
+
+    assert _device.shim_cuda_only_kernels() == ()
+    assert sys.modules["sam3.model.edt"] is real
+
+
+def test_shim_is_idempotent(no_triton):
+    assert _device.shim_cuda_only_kernels() == ("sam3.model.edt",)
+    assert _device.shim_cuda_only_kernels() == ()
