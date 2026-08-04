@@ -124,16 +124,29 @@ def _is_sam31_checkpoint(weights_path: str) -> bool:
     Read from the weights, not from a flag. `interactive_convs` / `propagation_convs` exist
     only in `Sam3TriViTDetNeck`; `sam2_convs` only in `Sam3DualViTDetNeck`. Mid-training
     checkpoints, exported ones and the base weights all carry the distinction.
+
+    A read failure RAISES rather than answering False. "I could not read this file" and "this
+    is a Dual checkpoint" are different facts, and conflating them is silent: the Tri
+    checkpoint would be loaded into a Dual model, `load_state_dict(strict=False)` would drop
+    the entire neck, and the model would serve confident nonsense with no error. This is not
+    hypothetical for the workflow that scores checkpoints WHILE training writes them -- a
+    partially-written `.pt` caught mid-`os.replace` fails exactly this read.
     """
     import torch
 
     try:
         ck = torch.load(weights_path, map_location="meta", weights_only=False, mmap=True)
-    except Exception:
-        return False
+    except Exception as e:
+        raise RuntimeError(
+            f"cannot read {weights_path} to determine its neck type "
+            f"({type(e).__name__}: {e}). Refusing to guess: a SAM 3.1 checkpoint loaded into a "
+            f"SAM 3 model drops its neck silently and serves nonsense."
+        ) from e
     sd = ck.get("model_state_dict", ck)
     if not isinstance(sd, dict):
-        return False
+        raise RuntimeError(
+            f"{weights_path} has no dict state -- got {type(sd).__name__}. Refusing to guess "
+            f"the neck type; see above.")
     return any("propagation_convs" in k or "interactive_convs" in k for k in sd)
 
 
