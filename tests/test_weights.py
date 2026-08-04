@@ -76,8 +76,14 @@ def test_unknown_source_is_a_clear_error():
         _weights.resolve_weights("no-such-model")
 
 
-def test_deepcell_backend_is_stubbed(monkeypatch):
-    """Flipping a registry entry to deepcell must fail loudly, not silently no-op."""
+def test_deepcell_backend_is_stubbed(monkeypatch, tmp_path):
+    """Flipping a registry entry to deepcell must fail loudly, not silently no-op.
+
+    Pointed at an empty cache on purpose: every backend checks the cache before its
+    network path, so without an isolated CELLSAM3_CACHE this passes or fails depending
+    on whether the developer happens to have a checkpoint sitting in the default one.
+    """
+    monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
     entry = dict(_weights._MODEL_VERSIONS["flagship"], backend="deepcell")
     monkeypatch.setitem(_weights._MODEL_VERSIONS, "flagship", entry)
     with pytest.raises(NotImplementedError, match="not wired up yet"):
@@ -146,3 +152,46 @@ def test_partial_download_not_left_at_final_path(tmp_path, monkeypatch):
     with pytest.raises(Boom):
         _weights._fetch_url("https://example.org/w.pt", dest)
     assert not dest.exists()
+
+
+def test_registry_uses_the_cache_before_the_network(monkeypatch, tmp_path):
+    """A cached checkpoint must short-circuit the Hub, as the https:// branch does.
+
+    Without this, every run makes a round-trip. On the default `flagship` entry -- whose
+    repo is not published yet -- that surfaces as a 404 traceback on a machine that has
+    the checkpoint sitting in its cache, and makes offline use impossible.
+    """
+    monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
+    record = _weights._MODEL_VERSIONS[_weights.DEFAULT_MODEL]
+    (tmp_path / record["hf_filename"]).write_bytes(b"not a real checkpoint")
+
+    def explode(*a, **k):
+        raise AssertionError("hit the network despite a cache hit")
+
+    monkeypatch.setattr(_weights, "_fetch_hf", explode)
+    assert _weights.resolve_weights() == tmp_path / record["hf_filename"]
+
+
+def test_hf_scheme_uses_the_cache_before_the_network(monkeypatch, tmp_path):
+    monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
+    (tmp_path / "w.pt").write_bytes(b"not a real checkpoint")
+
+    def explode(*a, **k):
+        raise AssertionError("hit the network despite a cache hit")
+
+    monkeypatch.setattr(_weights, "_fetch_hf", explode)
+    assert _weights.resolve_weights("hf://owner/repo/w.pt") == tmp_path / "w.pt"
+
+
+def test_registry_still_downloads_when_the_cache_is_empty(monkeypatch, tmp_path):
+    """The short-circuit must not disable fetching for someone who has nothing yet."""
+    monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
+    called = {}
+
+    def fake_fetch(repo, filename, cache):
+        called["repo"] = repo
+        return tmp_path / filename
+
+    monkeypatch.setattr(_weights, "_fetch_hf", fake_fetch)
+    _weights.resolve_weights()
+    assert called["repo"] == _weights._MODEL_VERSIONS[_weights.DEFAULT_MODEL]["hf_repo"]

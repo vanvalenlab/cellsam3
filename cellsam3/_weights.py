@@ -245,6 +245,9 @@ def resolve_weights(source: Optional[str] = None) -> Path:
                 "hf://vanvalenlab/cellsam3/cellsam3_flagship.pt"
             )
         repo, filename = "/".join(parts[:2]), "/".join(parts[2:])
+        dest = cache / filename.rsplit("/", 1)[-1]
+        if _cached(dest, None):
+            return dest
         return _fetch_hf(repo, filename, cache)
 
     if source.startswith(("http://", "https://")):
@@ -258,6 +261,13 @@ def resolve_weights(source: Optional[str] = None) -> Path:
         backend = record["backend"]
 
         if backend == "hf":
+            # Check the cache before the network, as the https:// branch already does.
+            # Without this every run makes a Hub round-trip: on the default entry, whose
+            # repo is not published yet, that means a 404 traceback on a machine that has
+            # the checkpoint sitting right there -- and it makes offline use impossible.
+            dest = cache / record["hf_filename"].rsplit("/", 1)[-1]
+            if _cached(dest, record.get("asset_hash")):
+                return dest
             return _fetch_hf(record["hf_repo"], record["hf_filename"], cache)
 
         if backend == "deepcell":
