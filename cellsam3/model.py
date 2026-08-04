@@ -150,6 +150,36 @@ def _is_sam31_checkpoint(weights_path: str) -> bool:
     return any("propagation_convs" in k or "interactive_convs" in k for k in sd)
 
 
+def _remap_interactive(backbone):
+    """Point `sam2_backbone_out` at the INTERACTIVE stream on a Tri backbone.
+
+    Mirrors experiments/E13.1_sam31_interactive/sam31_interactive_patch.py in the training repo.
+    Without this the prompt head is served `propagation_convs` features while it was trained on
+    `interactive_convs` ones -- see `_build_tri_image_model`.
+
+    Wraps the INSTANCE, not the class, so building a text-only model (or any other model in the
+    same process) is unaffected. If `interactive` is absent the call is left alone: that means
+    `need_interactive_out=False`, and propagation is then the only source of the key -- removing
+    it would turn a working call into a KeyError.
+    """
+    orig = backbone.forward_image
+
+    def forward_image(*a, **k):
+        out = orig(*a, **k)
+        if isinstance(out, dict):
+            inter = out.get("interactive")
+            if inter is not None:
+                out["sam2_backbone_out"] = {
+                    "vision_features": inter["vision_features"],
+                    "vision_mask": inter["vision_mask"],
+                    "vision_pos_enc": inter["vision_pos_enc"],
+                    "backbone_fpn": inter["backbone_fpn"],
+                }
+        return out
+
+    backbone.forward_image = forward_image
+
+
 def _build_tri_image_model(bpe_path: str, device: str, interactive: bool):
     """Image model on SAM 3.1's Tri neck (`SAM3VLBackboneTri`, scalp=0).
 
@@ -162,8 +192,19 @@ def _build_tri_image_model(bpe_path: str, device: str, interactive: bool):
     INTERACTIVITY ON THE TRI NECK works, and does not go through `sam2_convs`. On SAM 3 the
     click/box branch reads `backbone_out["sam2_backbone_out"]`, which the Dual neck produces
     only when built with `add_sam2_neck=True`. `SAM3VLBackboneTri` publishes the same key from
-    its PROPAGATION head (vl_combiner.py:263, `need_propagation_out` defaults True), so the
-    predictor built here receives exactly the features it expects.
+    its PROPAGATION head (vl_combiner.py:263, `need_propagation_out` defaults True) -- so the
+    predictor receives features of the right SHAPE, but from the wrong STREAM.
+
+    ⚠️ AND THAT WAS A TRAIN/INFERENCE MISMATCH. The training repo routes the prompt head to
+    `interactive_convs` (experiments/E13.1_sam31_interactive), because that is what upstream does
+    whenever the necks are separate: `video_tracking_multiplex.py:1045` aliases
+    `interactive <- sam2_backbone_out` ONLY under `if self.share_necks:`, and
+    `sam3_multiplex_detector.py:826` consumes `backbone_data["interactive"]`. Serving from
+    propagation therefore fed the prompt head a stream it was never trained on. Measured on
+    `_e132_base31/epoch_19.pt`: `sam2_backbone_out` and `interactive` differ in VALUE, not merely
+    in identity. It is invisible to the text/detection benchmark, which never reads the key.
+
+    `_remap_interactive` below re-points it, mirroring the training patch. Keep the two in step.
     """
     import sam3.model_builder as mb
     from sam3.model.sam1_task_predictor import SAM3InteractiveImagePredictor
@@ -176,6 +217,8 @@ def _build_tri_image_model(bpe_path: str, device: str, interactive: bool):
         SAM3InteractiveImagePredictor(mb.build_tracker(apply_temporal_disambiguation=False))
         if interactive else None
     )
+    if interactive:
+        _remap_interactive(backbone)
     model = mb._create_sam3_model(
         backbone,
         mb._create_sam3_transformer(),
