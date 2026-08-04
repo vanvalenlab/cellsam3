@@ -314,7 +314,18 @@ def _expand_query_embeddings(model, num_queries: int, device: str):
 # Preprocessing
 # ----------------------------------------------------------------------------
 def _to_three_channel(image: np.ndarray) -> np.ndarray:
-    """Coerce an (H,W) or (H,W,C) image to (H,W,3) in [empty, nuclear, wholecell]."""
+    """Coerce an (H,W) or (H,W,C) image to (H,W,3) in [empty, nuclear, wholecell].
+
+    A TRAILING SINGLETON IS SQUEEZED FIRST. Without it `(H,W,1)` fell into the multi-channel
+    branch and landed in ch1, while the identical data as `(H,W)` landed in ch2 -- so
+    `segment(img)` and `segment(img[..., None])` returned different answers, the second with
+    the primary channel empty. Callers get a trailing axis from plenty of readers, and
+    nothing downstream could detect it. The corpus never contains a lone ch1 (measured: 16
+    single-image nuclear datasets, all ch2, none ch1), so the ch1 form was off-distribution
+    as well as surprising.
+    """
+    if image.ndim == 3 and image.shape[-1] == 1:
+        image = image[..., 0]
     if image.ndim == 2:
         out = np.zeros(image.shape + (3,), dtype=image.dtype)
         out[..., 2] = image                   # single channel -> whole-cell slot
