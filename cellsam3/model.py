@@ -792,6 +792,7 @@ def segment_large(
     apply_clahe: bool = True,
     discard_border_touching: bool = True,
     nms_iou: float = 1.01,
+    mask_threshold: float = MASK_THRESHOLD,
 ) -> np.ndarray:
     """Segment an image larger than one tile via halo tiling + stitching.
 
@@ -810,7 +811,7 @@ def segment_large(
     hwc = _to_three_channel(image)
     hwc = _preprocess_like_training(hwc, apply_clahe) if preprocess else _to_uint8(hwc)
     u8 = _scale_for_diameter(hwc, cell_diameter)
-    predict_fn = _make_predict_fn(model, device, score_threshold)
+    predict_fn = _make_predict_fn(model, device, score_threshold, mask_threshold)
     # `discard_border_touching` is EXPOSED, not hard-coded, because it is a second and
     # independent way a cell can be lost. It drops any detection whose mask touches a
     # read-window edge that is not the image edge, on the argument that a neighbouring tile
