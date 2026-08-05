@@ -46,6 +46,29 @@ LOGIT_CLAMP = 10.0
 TARGET_DIAMETER = 80.0          # v3_target_diam: cells normalized to ~80px
 DEFAULT_HALO = 128
 
+# Mask binarisation threshold. 0.5 is the historical hardcoded value and remains the DEFAULT, so
+# every existing call is byte-identical -- override via the `mask_threshold` kwarg.
+#
+# WHY IT IS A KNOB NOW (2026-08-04). Measured on _bench_e132/e132D_ep29, object-weighted over 150
+# frames, using `matched_logratio_sum` (log of predicted/GT matched area):
+#
+#     GT diameter   mean matched IoU   area ratio pred/GT
+#       0-15 px          0.7199              1.272
+#      15-25 px          0.7575              1.228
+#      25-40 px          0.8365              0.988
+#      40-80 px          0.8715              0.979
+#       80+  px          0.8651              0.986
+#
+# Cells at or above 25 px are essentially unbiased. Below 25 px our masks are 23-27% TOO LARGE by
+# area, and that is exactly where IoU collapses. 59% of all matched objects (12,104 of 20,367) sit
+# in the biased bands.
+#
+# This is a systematic DILATION, not boundary imprecision -- which is why doubling mask point
+# supervision (E13.2 rung D, 12544 -> 25088) moved mSA by +0.0005, i.e. nothing. More sample
+# points refine WHERE a boundary sits; they cannot shrink a uniformly over-large mask.
+# Raising this threshold shrinks predicted masks and is free at inference: no retraining.
+MASK_THRESHOLD = 0.5
+
 # SAM3 tokenizer asset ships inside the sam3 repo. RESOLVE IT FROM THE INSTALLED PACKAGE --
 # hardcoding a path only works if sam3 happens to live there, which it does inside our container
 # and essentially nowhere else. A `pip install sam3` puts the asset under site-packages, so the
@@ -669,6 +692,7 @@ def segment(
     cell_diameter: Optional[float] = None,
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
     nms_iou: float = DEFAULT_NMS_IOU,
+    mask_threshold: float = MASK_THRESHOLD,
     preprocess: bool = True,
     apply_clahe: bool = True,
 ) -> np.ndarray:
@@ -708,7 +732,7 @@ def segment(
 
         device = _device_of(model)
         predictor = HaloTiledPredictor(
-            _make_predict_fn(model, device, score_threshold),
+            _make_predict_fn(model, device, score_threshold, mask_threshold),
             model_input=MODEL_INPUT, halo=DEFAULT_HALO,
             batch_size=4, score_threshold=score_threshold, device=device,
         )
@@ -722,7 +746,7 @@ def segment(
 
     logits, scores = _forward(model, chw, text_prompt, _device_of(model), MODEL_INPUT)
     keep = (scores >= score_threshold).cpu().numpy()
-    masks = (logits[keep].sigmoid() > 0.5).cpu().numpy()
+    masks = (logits[keep].sigmoid() > mask_threshold).cpu().numpy()
     labels = _assemble(masks, scores[keep].cpu().numpy(), nms_iou)
 
     # Back to original resolution (nearest keeps integer labels intact).
@@ -731,7 +755,8 @@ def segment(
                       interpolation=cv2.INTER_NEAREST).astype(np.int32)
 
 
-def _make_predict_fn(model, device: str, score_threshold: float):
+def _make_predict_fn(model, device: str, score_threshold: float,
+                     mask_threshold: float = MASK_THRESHOLD):
     """Adapter for the tiling stitchers: (batch[B,C,H,W], prompt) -> [(masks,scores)].
 
     The halo predictor hands us raw uint8-valued tiles as a float (B,C,H,W)
@@ -748,7 +773,7 @@ def _make_predict_fn(model, device: str, score_threshold: float):
             chw = (torch.from_numpy(chw_u8).float() / 255.0 - 0.5) / 0.5
             logits, scores = _forward(model, chw, prompt, device, h)
             keep = scores >= score_threshold
-            masks = (logits[keep].sigmoid() > 0.5).cpu().numpy()
+            masks = (logits[keep].sigmoid() > mask_threshold).cpu().numpy()
             out.append((masks, scores[keep].cpu().numpy()))
         return out
 
