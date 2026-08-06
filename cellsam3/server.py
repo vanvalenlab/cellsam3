@@ -198,11 +198,10 @@ def _segment_array(image: np.ndarray, params: dict) -> np.ndarray:
     h, w = image.shape[:2]
     zoom = (80.0 / diameter) if diameter else 1.0
     if max(h * zoom, w * zoom) > MODEL_INPUT:
-        # tiled_nms_iou, NOT nms_iou -- the two paths ship different defaults on purpose
         # (0.8 vs 1.01 = off), and passing the single-tile value through here would make
         # remote results on large images disagree with local ones and with the benchmarks.
-        return segment_large(model, image, nms_iou=params.get("tiled_nms_iou", 1.01), **kwargs)
-    return segment(model, image, nms_iou=params.get("nms_iou", 0.8), **kwargs)
+        return segment_large(model, image, **kwargs)
+    return segment(model, image, **kwargs)
 
 
 def create_app(weights: Optional[str] = None, device: Optional[str] = None,
@@ -284,8 +283,6 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
         prompt: str = Query("wholecell"),
         cell_diameter: Optional[float] = Query(None),
         score_threshold: float = Query(0.6),
-        nms_iou: float = Query(0.8),
-        tiled_nms_iou: float = Query(1.01),
         preprocess: bool = Query(True),
         apply_clahe: bool = Query(True),
     ):
@@ -301,8 +298,7 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
             )
 
         params = dict(prompt=prompt, cell_diameter=cell_diameter,
-                      score_threshold=score_threshold, nms_iou=nms_iou,
-                      tiled_nms_iou=tiled_nms_iou,
+                      score_threshold=score_threshold,
                       preprocess=preprocess, apply_clahe=apply_clahe)
 
         def _work():

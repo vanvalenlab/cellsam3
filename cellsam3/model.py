@@ -38,7 +38,6 @@ import numpy as np
 
 # --- Ship defaults, from the flagship eval protocol ---------------------------
 DEFAULT_SCORE_THRESHOLD = 0.6   # thr 0.6 + mask-NMS -> 0.902 macro f1@0.5
-DEFAULT_NMS_IOU = 0.8           # greedy mask-IoU NMS (nms_iou=1.01 disables it)
 MODEL_INPUT = 1008              # fixed SAM3 input resolution
 NATIVE_MASK_SIZE = 288          # SAM3 native mask output resolution
 NUM_QUERIES = 384               # flagship trained with 384 (SAM3 ships 200)
@@ -616,59 +615,22 @@ def _mask_bboxes(masks_bool: np.ndarray) -> np.ndarray:
     return out
 
 
-def _mask_nms(masks: np.ndarray, scores: np.ndarray, nms_iou: float) -> np.ndarray:
-    """Greedy mask-IoU NMS; returns indices to keep. Port of nms_sweep.py:63-83.
+def _assemble(masks_bool: np.ndarray, scores: np.ndarray) -> np.ndarray:
+    """Binary masks -> (H,W) instance-label map, higher score painted first.
 
-    OUTPUT IS UNCHANGED from the original transcription -- same greedy order, same threshold,
-    same kept set. Only the amount of work differs, and it differs a lot: this is O(K^2) in
-    FULL-RESOLUTION mask intersections and it always runs (DEFAULT_NMS_IOU = 0.8), so on a dense
-    tile it dominated inference. Measured on masks with production size statistics on a
-    1008x1008 canvas (benchmarks/neurips/diagnostics/profile_assemble.py):
+    Mask-IoU NMS was REMOVED here on 2026-08-06 after a controlled measurement (E14.3): on one
+    checkpoint over the same 456 in-house frames, turning it OFF everywhere scored +0.0007 mSA
+    and turning it ON everywhere +0.0009 mSA against the shipped default -- both noise, and
+    `pred/GT` moved 0.006 across all three arms, i.e. there was nothing to suppress. Expected for
+    a DETR: Hungarian matching is one-to-one, so the model is trained not to emit duplicates.
+    NMS solves a problem anchor-based detectors have.
 
-        K = 94   5.368 s -> 0.408 s   (13.2x)
-        K = 300 42.815 s -> 0.961 s   (44.5x)     both bit-identical to the original
-
-    Two exact changes:
-      * BOUNDING-BOX PRE-FILTER. Two masks whose boxes are disjoint have IoU 0, which can never
-        reach the threshold, so the pixel intersection is skipped entirely. On a dense tile most
-        pairs are disjoint, which is where the 44x comes from.
-      * `np.count_nonzero(a & b)` instead of `np.logical_and(a, b).sum()`, which avoids
-        materialising an int64 temporary the size of the frame just to add it up.
-
-    A downsampled-NMS variant was also measured and is NOT used: it changes the answer (IoU at
-    288 is not IoU at 1008) AND it was SLOWER than this at K=300 (1.155 s), because the bbox
-    filter already removes the quadratic pixel cost. There is no accuracy/speed trade to make.
-    """
-    if len(masks) == 0 or nms_iou >= 1.0:
-        return np.argsort(-scores)
-    order = np.argsort(-scores)
-    flat = masks.reshape(len(masks), -1).astype(bool)
-    areas = flat.sum(1)
-    bb = _mask_bboxes(masks.astype(bool))
-    keep = []
-    for i in order:
-        drop = False
-        r0, r1, c0, c1 = bb[i]
-        for j in keep:
-            s0, s1, d0, d1 = bb[j]
-            if r1 < s0 or s1 < r0 or c1 < d0 or d1 < c0:
-                continue                      # disjoint boxes -> IoU 0, cannot trigger
-            inter = np.count_nonzero(flat[i] & flat[j])
-            union = areas[i] + areas[j] - inter
-            if union > 0 and inter / union >= nms_iou:
-                drop = True
-                break
-        if not drop:
-            keep.append(i)
-    return np.array(keep, dtype=int)
-
-
-def _assemble(masks_bool: np.ndarray, scores: np.ndarray, nms_iou: float) -> np.ndarray:
-    """Kept binary masks -> (H,W) instance-label map (higher score painted first)."""
+    The score ORDERING that NMS incidentally provided is preserved below -- it is load-bearing
+    for the paint order, and dropping it would silently change which mask wins an overlap."""
     if len(masks_bool) == 0:
         h = w = 0 if masks_bool.ndim < 3 else masks_bool.shape[1]
         return np.zeros((h, w), dtype=np.int32)
-    keep = _mask_nms(masks_bool, scores, nms_iou)
+    keep = np.argsort(-scores)          # highest score first; was _mask_nms's ordering
     h, w = masks_bool.shape[1:]
     label_map = np.zeros((h, w), dtype=np.int32)
     # `free` is carried and cleared in place. The original recomputed `label_map == 0` over the
@@ -691,7 +653,6 @@ def segment(
     text_prompt: str = "wholecell",
     cell_diameter: Optional[float] = None,
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
-    nms_iou: float = DEFAULT_NMS_IOU,
     mask_threshold: float = MASK_THRESHOLD,
     preprocess: bool = True,
     apply_clahe: bool = True,
@@ -747,7 +708,7 @@ def segment(
     logits, scores = _forward(model, chw, text_prompt, _device_of(model), MODEL_INPUT)
     keep = (scores >= score_threshold).cpu().numpy()
     masks = (logits[keep].sigmoid() > mask_threshold).cpu().numpy()
-    labels = _assemble(masks, scores[keep].cpu().numpy(), nms_iou)
+    labels = _assemble(masks, scores[keep].cpu().numpy())
 
     # Back to original resolution (nearest keeps integer labels intact).
     import cv2
@@ -791,7 +752,6 @@ def segment_large(
     preprocess: bool = True,
     apply_clahe: bool = True,
     discard_border_touching: bool = True,
-    nms_iou: float = 1.01,
     mask_threshold: float = MASK_THRESHOLD,
 ) -> np.ndarray:
     """Segment an image larger than one tile via halo tiling + stitching.
@@ -827,7 +787,6 @@ def segment_large(
         # Until 2026-07-28 this path ran with NO within-tile mask NMS while `segment` always
         # had it -- centroid ownership only dedups ACROSS tiles. Default stays OFF (1.01) so
         # every previously recorded tiled number is reproducible; callers opt in.
-        nms_iou=nms_iou,
     )
     labels = np.asarray(predictor.predict(u8, text_prompt=text_prompt))
     # The predictor works at the SCALED resolution, so with `cell_diameter` set this used to

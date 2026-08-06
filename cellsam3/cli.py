@@ -48,14 +48,6 @@ def main(argv=None):
     p_seg.add_argument("--cell-diameter", type=float, default=None,
                        help="Approx. mean cell diameter in px. Strongly recommended.")
     p_seg.add_argument("--score-threshold", type=float, default=0.6)
-    # Two knobs, not one: the single-tile and tiled paths ship DIFFERENT defaults, and
-    # collapsing them silently changes results on any image past one tile. See run().
-    p_seg.add_argument("--nms-iou", type=float, default=0.8,
-                       help="Mask-IoU NMS for the single-tile path. Default 0.8.")
-    p_seg.add_argument("--tiled-nms-iou", type=float, default=1.01,
-                       help="Mask-IoU NMS within each tile on the tiled path. Default 1.01 "
-                            "= OFF, matching segment_large() and every recorded benchmark "
-                            "number. 1.01 disables it.")
     p_seg.add_argument("--no-preprocess", action="store_true",
                        help="Skip training-matched normalisation. Rarely correct.")
     p_seg.add_argument("--no-clahe", action="store_true")
@@ -194,12 +186,8 @@ def cmd_segment(args):
         # tile, and squashing it back down would discard the very rescale that was requested.
         zoom = (80.0 / args.cell_diameter) if args.cell_diameter else 1.0
         if max(frame.shape[0] * zoom, frame.shape[1] * zoom) > 1008:
-            # tiled_nms_iou, NOT nms_iou. segment_large defaults to 1.01 (off) while segment
-            # defaults to 0.8, deliberately: the tiled path never had within-tile NMS, and
-            # every recorded benchmark number ran without it. Feeding 0.8 through here would
-            # silently make large-image results non-comparable to those numbers.
-            return segment_large(model, frame, nms_iou=args.tiled_nms_iou, **kwargs)
-        return segment(model, frame, nms_iou=args.nms_iou, **kwargs)
+            return segment_large(model, frame, **kwargs)
+        return segment(model, frame, **kwargs)
 
     # A 3-D array is a stack unless its last axis is small enough to be channels.
     is_stack = image.ndim == 3 and image.shape[-1] > 4

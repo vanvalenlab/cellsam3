@@ -126,24 +126,17 @@ class RemoteModel:
 
     def segment(self, image: np.ndarray, text_prompt: str = "wholecell",
                 cell_diameter: Optional[float] = None, score_threshold: float = 0.6,
-                nms_iou: float = 0.8, tiled_nms_iou: float = 1.01,
                 preprocess: bool = True, apply_clahe: bool = True) -> np.ndarray:
         """Segment one frame remotely. Signature mirrors ``cellsam3.segment``.
 
         Whether the server tiles is its decision, not ours -- it is the side that knows the
         model input size. One image up, one label map down.
 
-        Both NMS knobs are sent because the client cannot know which path the server will
-        take: ``nms_iou`` (default 0.8) applies if the frame fits one tile, ``tiled_nms_iou``
-        (default 1.01 = off) if it does not. Those are the same defaults the local path uses,
-        so a remote call and a local call on the same frame agree.
         """
         requests = self._session()
         params = {
             "prompt": text_prompt,
             "score_threshold": score_threshold,
-            "nms_iou": nms_iou,
-            "tiled_nms_iou": tiled_nms_iou,
             "preprocess": str(bool(preprocess)).lower(),
             "apply_clahe": str(bool(apply_clahe)).lower(),
         }
