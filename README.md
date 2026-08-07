@@ -136,6 +136,9 @@ labels = segment(model, image, text_prompt="wholecell")   # or "nuclear"
 # labels: (H, W) int32 — 0 = background, 1..N = individual cells
 ```
 
+For a time series rather than a still image, see [Video](#video--segment-and-track-a-time-series)
+below.
+
 If you know the approximate cell size, pass it. **This is the single largest accuracy factor in
 the model** — it scale-normalizes the way training did (cells → ~80 px), and it is worth far
 more than any threshold tuning. On a held-out benchmark, getting the scale right is worth
@@ -156,6 +159,57 @@ labels = segment_large(model, big_image, text_prompt="wholecell")
 `segment` routes to the tiled path automatically when needed; call `segment_large` directly when
 you want its extra knobs (`halo`, `batch_size`, `discard_border_touching`). See
 [docs/tutorials/02_large_images.md](docs/tutorials/02_large_images.md).
+
+### Video — segment and track a time series
+
+`cellsam3.video` runs SAM 3.1's video model over a sequence and keeps cell identities across
+it. **The tracking is SAM 3.1's own memory tracker, untouched** — each read window is handed to
+`propagate_in_video` and the object ids that come back are the tracker's.
+
+It needs **two checkpoints**: CellSAM3's (the detector) and Meta's SAM 3.1 multiplex composite
+(the video pathway, which CellSAM3 does not fine-tune and we do not redistribute).
+
+```python
+from cellsam3.video import load_video_model, track_video
+
+demo, report = load_video_model(
+    weights=None,                                  # CellSAM3 — same resolution as get_model()
+    base_weights="/path/to/sam3.1_multiplex.pt",   # or $CELLSAM3_VIDEO_BASE
+)
+
+result = track_video(demo, frames, text_prompt="nuclear")   # frames: list of (H, W) arrays
+result.labels          # (T, H, W) int32 — id N is the same cell on every frame it appears on
+result.tracks          # {track_id: (first_frame, last_frame)}
+result.n_tracks
+```
+
+Either CellSAM3 checkpoint flavour works — SAM 3's Dual neck or SAM 3.1's Tri neck — read from
+the weights, not from a flag. `report` says exactly what was loaded and what was left as SAM
+3.1 shipped it.
+
+**Scale matters more here than anywhere else, and you cannot fix it after the fact.** SAM 3's
+video path resizes every frame to 1008×1008 and takes no diameter argument, so apparent cell
+size is pinned by the frame's dimensions — for a whole-frame read the zoom cancels
+algebraically and *no* scale factor moves it. A 576×720 frame of 14 px cells arrives at 19 px
+against the ~80 px band the model was trained on, and the detector finds nothing at all.
+`track_video` sizes a read window to the cells instead, estimating the diameter from a coarse
+detector pass. Pass `cell_diameter=` when you know it, and check `result.plan['diameter']`
+against a cell you can measure when you don't:
+
+```python
+result = track_video(demo, frames, text_prompt="wholecell", cell_diameter=45, verbose=True)
+```
+
+Both the scale and the contrast stretch are **frozen for the whole sequence**. Re-deriving
+either per frame moves every mask between frames for reasons unrelated to the cells, and that
+is precisely the signal a memory tracker keys on.
+
+When the window is smaller than the frame the sequence is tiled, and each tile is a separate
+video with its own memory bank — so identity across tile seams is reconciled by overlap
+agreement (`cellsam3.video.stitching`), the one part of the pipeline that is not the model. A
+sequence that fits in one window never touches it.
+
+See [docs/tutorials/04_video_tracking.ipynb](docs/tutorials/04_video_tracking.ipynb).
 
 ### Clicks and boxes
 
@@ -283,17 +337,23 @@ cellsam3/
   napari.yaml          npe2 plugin manifest
   napari_plugin/       the widget
   tiling/              halo tiling + stitching (numpy/scipy only, no torch)
+  video/               video inference + tracking — SAM 3.1's memory tracker, windowed
   training/            the training code — not needed to run the model
 ```
 
 `cellsam3.tiling` depends only on numpy and scipy, so it imports without a GPU or the weights,
-and it works with any per-tile predictor — not just this model.
+and it works with any per-tile predictor — not just this model. The same holds for the geometry,
+stitching and frame-preparation half of `cellsam3.video` (`windows`, `stitching`, `frames`); its
+model-dependent half (`predictor`, `scale`, `tracker`) is imported lazily, so
+`from cellsam3.video import plan_windows` works on a machine with neither torch nor SAM 3.
 
 ## Tutorials
 
 - [01 — Quickstart](docs/tutorials/01_quickstart.md): load the model, segment one image, visualize.
 - [02 — Large images & tiling](docs/tutorials/02_large_images.md): whole-slide / gigapixel inference.
 - [03 — End to end](docs/tutorials/03_end_to_end.ipynb): notebook, including the scale section.
+- [04 — Video tracking](docs/tutorials/04_video_tracking.ipynb): notebook — segment and track a
+  time series, why scale is decisive, and what to check when it goes wrong.
 
 ## Results
 
