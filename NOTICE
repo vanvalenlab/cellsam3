@@ -11,7 +11,16 @@ The CellSAM3 model is a fine-tune of Meta's SAM 3. SAM 3 model code and
 checkpoints are distributed by Meta under their own license terms. Use of the
 CellSAM3 weights is subject to those upstream terms in addition to the license
 in this repository. See https://github.com/facebookresearch/ for the canonical
-SAM 3 release and its license.
+SAM 3 release.
+
+A verbatim copy of the SAM License is included at licenses/SAM_LICENSE.txt.
+This is not a courtesy: SAM License section 1.b.i requires that anyone
+distributing SAM Materials "or any derivative works thereof" provide a copy of
+the Agreement with them. The CellSAM3 weights are such a derivative work, so the
+copy must travel with any distribution of them -- including weight files hosted
+separately from this repository. scripts/export_video_weights.py places a copy
+beside the artifacts it writes, and refuses to finish quietly if it cannot find
+one to place.
 --------------------------------------------------------------------------------
 
 This repository is a public inference release derived from the internal

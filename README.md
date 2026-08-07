@@ -187,6 +187,21 @@ Either CellSAM3 checkpoint flavour works — SAM 3's Dual neck or SAM 3.1's Tri 
 the weights, not from a flag. `report` says exactly what was loaded and what was left as SAM
 3.1 shipped it.
 
+**You can redistribute the video base rather than making users hunt for it.** SAM License §1.a
+grants the right to distribute SAM Materials; §1.b.i requires that you do so under the same
+Agreement and ship a copy of it. `scripts/export_video_weights.py` extracts the tracker half of
+Meta's composite into a file that pairs with any CellSAM3 checkpoint, and places
+[licenses/SAM_LICENSE.txt](licenses/SAM_LICENSE.txt) beside it:
+
+```bash
+python scripts/export_video_weights.py sam3.1_multiplex.pt cellsam3_video_base.pt
+```
+
+Tracker-only rather than a fully composed detector+tracker file, because a composed file
+duplicates the ViT trunk already in the CellSAM3 checkpoint and goes stale every time that
+checkpoint changes. Pass `--compose --detector <cellsam3.pt>` if you want one self-contained
+artifact anyway.
+
 **Scale matters more here than anywhere else, and you cannot fix it after the fact.** SAM 3's
 video path resizes every frame to 1008×1008 and takes no diameter argument, so apparent cell
 size is pinned by the frame's dimensions — for a whole-frame read the zoom cancels
