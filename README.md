@@ -166,41 +166,51 @@ you want its extra knobs (`halo`, `batch_size`, `discard_border_touching`). See
 it. **The tracking is SAM 3.1's own memory tracker, untouched** — each read window is handed to
 `propagate_in_video` and the object ids that come back are the tracker's.
 
-It needs **two checkpoints**: CellSAM3's (the detector) and Meta's SAM 3.1 multiplex composite
-(the video pathway, which CellSAM3 does not fine-tune and we do not redistribute).
-
 ```python
 from cellsam3.video import load_video_model, track_video
 
-demo, report = load_video_model(
-    weights=None,                                  # CellSAM3 — same resolution as get_model()
-    base_weights="/path/to/sam3.1_multiplex.pt",   # or $CELLSAM3_VIDEO_BASE
-)
-
+demo, _ = load_video_model("cellsam3_video.pt")             # one file, nothing else needed
 result = track_video(demo, frames, text_prompt="nuclear")   # frames: list of (H, W) arrays
+
 result.labels          # (T, H, W) int32 — id N is the same cell on every frame it appears on
 result.tracks          # {track_id: (first_frame, last_frame)}
 result.n_tracks
 ```
 
+**`cellsam3_video.pt` is an assembled checkpoint** carrying both halves of the model: CellSAM3's
+detector (trunk, necks, detection head — what a cell *is*) and SAM 3.1's tracker (memory
+encoder, memory attention, propagation — what carries identity between frames). CellSAM3
+fine-tunes only the first, so the second is Meta's, unmodified.
+
+If you have the two halves separately instead, pass both and they are assembled at load time:
+
+```python
+demo, report = load_video_model(cellsam3_weights, base_weights="sam3.1_multiplex.pt")
+```
+
+Which form you passed is read from the file, not from an argument.
+
 Either CellSAM3 checkpoint flavour works — SAM 3's Dual neck or SAM 3.1's Tri neck — read from
 the weights, not from a flag. `report` says exactly what was loaded and what was left as SAM
 3.1 shipped it.
 
-**You can redistribute the video base rather than making users hunt for it.** SAM License §1.a
-grants the right to distribute SAM Materials; §1.b.i requires that you do so under the same
-Agreement and ship a copy of it. `scripts/export_video_weights.py` extracts the tracker half of
-Meta's composite into a file that pairs with any CellSAM3 checkpoint, and places
-[licenses/SAM_LICENSE.txt](licenses/SAM_LICENSE.txt) beside it:
+#### Building the assembled file
 
 ```bash
-python scripts/export_video_weights.py sam3.1_multiplex.pt cellsam3_video_base.pt
+python scripts/export_video_weights.py \
+    --detector cellsam3_flagship.pt --base sam3.1_multiplex.pt --out cellsam3_video.pt
 ```
 
-Tracker-only rather than a fully composed detector+tracker file, because a composed file
-duplicates the ViT trunk already in the CellSAM3 checkpoint and goes stale every time that
-checkpoint changes. Pass `--compose --detector <cellsam3.pt>` if you want one self-contained
-artifact anyway.
+This **builds the model, overlays the detector through the same asserted path the loader uses,
+and saves the state dict it ends up with** — rather than merging two files by string prefix,
+which produces something that looks right and cannot be checked. It then reloads the result
+into a fresh model and compares every tensor, because "it saved" and "it loads back the same"
+are different claims. Needs a GPU and `sam3`; run once by whoever publishes the weights.
+
+Redistribution is permitted — SAM License §1.a grants the right to distribute SAM Materials,
+§1.b.i requires you do so under the same Agreement and ship a copy of it. The script writes
+[licenses/SAM_LICENSE.txt](licenses/SAM_LICENSE.txt) beside its output and exits non-zero if it
+cannot find one to write, so that obligation cannot be missed by accident. **Send both files.**
 
 **Scale matters more here than anywhere else, and you cannot fix it after the fact.** SAM 3's
 video path resizes every frame to 1008×1008 and takes no diameter argument, so apparent cell

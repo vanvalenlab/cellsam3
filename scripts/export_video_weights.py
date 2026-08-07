@@ -1,35 +1,40 @@
 #!/usr/bin/env python
 """
-Extract the video pathway from Meta's SAM 3.1 multiplex composite, for redistribution.
+Build ONE .pt file that runs video tracking with no assembly step at the far end.
 
-``cellsam3.video`` needs two checkpoints: CellSAM3's (the detector -- what a cell IS) and SAM
-3.1's multiplex composite (the tracker -- what carries identity between frames). Asking users
-to find the second one themselves is a scavenger hunt, and it is avoidable: the SAM License
-§1.a grants the right to "use, reproduce, **distribute**, copy, create derivative works of, and
-make modifications to the SAM Materials", subject to §1.b.i --
+    python scripts/export_video_weights.py \\
+        --detector /path/to/cellsam3_v8/checkpoints/epoch_549.pt \\
+        --base     /path/to/sam3.1_multiplex.pt \\
+        --out      cellsam3_video.pt
 
-    If you distribute or make the SAM Materials, or any derivative works thereof, available to
-    a third party, you may only do so under the terms of this Agreement and you shall provide
-    a copy of this Agreement with any such SAM Materials.
+The recipient then needs no second checkpoint, no overlay, and no knowledge of which half came
+from where::
 
-So: redistribution is permitted, under the same Agreement, **with a copy of the Agreement
-shipped alongside**. This script writes that copy next to the weights so the obligation cannot
-be met by accident or missed by accident.
+    from cellsam3.video import load_video_model, track_video
+    demo, _ = load_video_model("cellsam3_video.pt")
+    result = track_video(demo, frames, text_prompt="nuclear")
 
-WHY TRACKER-ONLY IS THE DEFAULT, AND NOT A FULLY COMPOSED FILE
-    A composed detector+tracker file would work and takes one flag (`--compose`), but it
-    duplicates the detector that is already in the CellSAM3 checkpoint. Anyone who uses both
-    the image and the video path would then hold two copies of the same ViT trunk -- the
-    largest single component -- and every new CellSAM3 checkpoint would need the composite
-    re-exported to match. A tracker-only file is smaller, is independent of which CellSAM3
-    checkpoint you pair it with, and does not go stale.
+WHY THIS BUILDS THE MODEL INSTEAD OF SHUFFLING KEYS
+    Merging two state dicts by string prefix produces a file that *looks* right and cannot be
+    checked: nothing verifies that the keys line up with the model, that shapes match, or that
+    the decoder's query bank is the size the detector was trained with. Every one of those has
+    failed silently in this codebase before -- most expensively when a checkpoint covering 769
+    of the detector's 1166 tensors reported "769/769" and detected nothing at all on half the
+    datasets tried.
 
-    Use `--compose` when you want one self-contained artifact and do not care about the
-    duplication, e.g. for a frozen archival release tied to one specific model version.
+    So this script builds the real model, overlays through the same asserted path the loader
+    uses, and saves the state dict it ends up with. What is written is by construction exactly
+    what a working model contains. It then reloads the file into a FRESH model and compares
+    every tensor, because "it saved" and "it loads back the same" are different claims.
 
-    python scripts/export_video_weights.py sam3.1_multiplex.pt cellsam3_video_base.pt
-    python scripts/export_video_weights.py sam3.1_multiplex.pt full.pt \\
-        --compose --detector cellsam3_flagship.pt
+    That needs a GPU and Meta's sam3 package -- an export step run once by whoever publishes
+    the weights, not by anyone using them.
+
+LICENSING
+    The output contains Meta's SAM 3.1 tracker weights. SAM License 1.a grants the right to
+    distribute SAM Materials; 1.b.i requires that you do so under the same Agreement and
+    "provide a copy of this Agreement" with them. A copy is written beside the output, and the
+    script exits non-zero if it cannot find one to write.
 """
 
 import argparse
@@ -37,25 +42,11 @@ import shutil
 import sys
 from pathlib import Path
 
-#: The composite is keyed `detector.*` / `tracker.*`. The video pathway is the second half.
-TRACKER_PREFIX = "tracker."
-DETECTOR_PREFIX = "detector."
 
-
-def _load(path):
-    import torch
-
-    ck = torch.load(str(path), map_location="cpu", weights_only=False, mmap=True)
-    sd = ck.get("model_state_dict", ck) if isinstance(ck, dict) else ck
-    if not isinstance(sd, dict):
-        raise SystemExit(f"{path}: no dict state, got {type(sd).__name__}")
-    return {k[len("module."):] if k.startswith("module.") else k: v for k, v in sd.items()}
-
-
-def _copy_license(dst: Path) -> Path | None:
-    """Put a copy of the SAM License beside the weights. §1.b.i is not optional."""
-    here = Path(__file__).resolve().parent.parent
-    for cand in (here / "licenses" / "SAM_LICENSE.txt", here / "SAM_LICENSE.txt"):
+def _copy_license(dst: Path):
+    """Put a copy of the SAM License beside the weights. Section 1.b.i is not optional."""
+    root = Path(__file__).resolve().parent.parent
+    for cand in (root / "licenses" / "SAM_LICENSE.txt", root / "SAM_LICENSE.txt"):
         if cand.exists():
             out = dst.parent / "SAM_LICENSE.txt"
             shutil.copy(cand, out)
@@ -66,69 +57,87 @@ def _copy_license(dst: Path) -> Path | None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("src", help="Meta's SAM 3.1 multiplex composite checkpoint")
-    ap.add_argument("dst", help="output file")
-    ap.add_argument("--compose", action="store_true",
-                    help="also fold in a CellSAM3 detector, producing one self-contained file")
-    ap.add_argument("--detector", help="CellSAM3 checkpoint, required with --compose")
+    ap.add_argument("--detector", required=True,
+                    help="CellSAM3 checkpoint -- the trunk, necks and detection head")
+    ap.add_argument("--base", required=True,
+                    help="Meta's SAM 3.1 multiplex composite -- the video pathway")
+    ap.add_argument("--out", required=True, help="output .pt")
+    ap.add_argument("--max-objects", type=int, default=768,
+                    help="baked into the file as the default; still overridable at load time")
+    ap.add_argument("--note", default="", help="free-text note stored in the file's metadata")
+    ap.add_argument("--skip-verify", action="store_true",
+                    help="skip the reload-and-compare pass (it doubles peak memory)")
     args = ap.parse_args()
 
     import torch
 
-    src = _load(args.src)
-    n_tracker = sum(1 for k in src if k.startswith(TRACKER_PREFIX))
-    n_detector = sum(1 for k in src if k.startswith(DETECTOR_PREFIX))
-    if not n_tracker:
-        raise SystemExit(
-            f"{args.src} has no `{TRACKER_PREFIX}*` keys, so it is not the multiplex composite "
-            f"this script expects. Namespaces present: "
-            f"{sorted({k.split('.')[0] for k in src})[:8]}")
-    print(f"  source: {len(src)} tensors ({n_detector} detector, {n_tracker} tracker)")
+    from cellsam3.video.predictor import describe, load_video_model
 
-    out = {k: v for k, v in src.items() if k.startswith(TRACKER_PREFIX)}
-    meta = {"source": str(args.src), "contents": "sam3.1-multiplex-tracker",
-            "license": "SAM License (Meta Platforms) -- see SAM_LICENSE.txt beside this file"}
+    print(f"building from base {args.base}")
+    print(f"  + detector {args.detector}")
+    demo, report = load_video_model(args.detector, args.base, max_objects=args.max_objects)
+    print(describe(report))
 
-    if args.compose:
-        if not args.detector:
-            raise SystemExit("--compose needs --detector <cellsam3 checkpoint>")
-        cell = _load(args.detector)
-        # The video model's detector namespace mirrors the CellSAM3 checkpoint's top level:
-        # backbone / transformer / geometry_encoder / segmentation_head / dot_prod_scoring.
-        # CellSAM3-only heads have no counterpart in the video graph and are left out.
-        drop = ("promptable_", "diam_head", "inst_interactive_predictor.")
-        added = 0
-        for k, v in cell.items():
-            if k.startswith(drop):
-                continue
-            out[DETECTOR_PREFIX + k] = v
-            added += 1
-        meta.update(contents="sam3.1-multiplex-tracker + cellsam3-detector",
-                    detector_source=str(args.detector))
-        print(f"  composed in {added} detector tensors from {args.detector}")
-        # A composed file must still be checked against the model at load time -- `overlay
-        # coverage` is what catches a detector that is only partly present, and no amount of
-        # key counting here substitutes for it.
-        print("  NOTE: coverage is still verified at load time by "
-              "cellsam3.video.predictor.overlay_detector -- this script does not build the "
-              "model and cannot check that these keys line up with it.")
+    state = {k: v.detach().cpu() for k, v in demo.state_dict().items()}
+    n_det = sum(1 for k in state if k.startswith("detector."))
+    n_trk = sum(1 for k in state if k.startswith("tracker."))
+    params = sum(v.numel() for v in state.values())
+    meta = {
+        "contents": "cellsam3-detector + sam3.1-multiplex-tracker, assembled and verified",
+        "detector_source": str(args.detector),
+        "base_source": str(args.base),
+        "detector_flavour": report["flavour"],
+        "num_queries": report.get("queries", {}).get("after"),
+        "max_objects": args.max_objects,
+        "tensors": {"detector": n_det, "tracker": n_trk, "total": len(state)},
+        "params_M": round(params / 1e6, 1),
+        "overlay_report": {k: v for k, v in report.items() if k != "by_group"},
+        "license": "Contains Meta SAM 3.1 weights. SAM License applies -- see "
+                   "SAM_LICENSE.txt beside this file.",
+        "note": args.note,
+    }
 
-    dst = Path(args.dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"model_state_dict": out, "meta": meta}, dst)
-    size_gb = dst.stat().st_size / 2 ** 30
-    print(f"  wrote {len(out)} tensors -> {dst} ({size_gb:.2f} GiB)")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"model_state_dict": state, "meta": meta}, out)
+    print(f"\nwrote {len(state)} tensors ({n_det} detector, {n_trk} tracker), "
+          f"{meta['params_M']}M params -> {out} ({out.stat().st_size / 2**30:.2f} GiB)")
 
-    lic = _copy_license(dst)
+    lic = _copy_license(out)
     if lic:
-        print(f"  SAM License copied -> {lic}")
+        print(f"SAM License copied -> {lic}")
     else:
-        print("  !! NO SAM LICENSE COPY FOUND to place beside the weights.\n"
-              "     SAM License §1.b.i requires one to be provided with any redistributed SAM\n"
-              "     Materials. Add licenses/SAM_LICENSE.txt to this repository, or copy Meta's\n"
-              "     LICENSE next to the output by hand, BEFORE distributing this file.",
+        print("\n!! NO SAM LICENSE COPY FOUND to place beside the weights.\n"
+              "   SAM License 1.b.i requires one with any redistributed SAM Materials.\n"
+              "   Add licenses/SAM_LICENSE.txt, then re-run. NOT SAFE TO DISTRIBUTE AS-IS.",
               file=sys.stderr)
         return 1
+
+    if args.skip_verify:
+        print("\nverification SKIPPED -- do not distribute a file that has not been reloaded.")
+        return 0
+
+    print("\nverifying: reloading into a fresh model and comparing every tensor")
+    del demo
+    torch.cuda.empty_cache()
+    demo2, report2 = load_video_model(str(out))
+    fresh = demo2.state_dict()
+    if set(fresh) != set(state):
+        only_model = sorted(set(fresh) - set(state))[:5]
+        only_file = sorted(set(state) - set(fresh))[:5]
+        print(f"!! key sets differ. in model only: {only_model}; in file only: {only_file}",
+              file=sys.stderr)
+        return 1
+    bad = [k for k in state if not torch.equal(fresh[k].detach().cpu(), state[k])]
+    if bad:
+        print(f"!! {len(bad)} tensors differ after the round trip, e.g. {bad[:5]}",
+              file=sys.stderr)
+        return 1
+    print(f"verified: {len(state)}/{len(state)} tensors identical after reload")
+    print(f"\nSend {out.name} and SAM_LICENSE.txt. The recipient runs:\n"
+          f"    from cellsam3.video import load_video_model, track_video\n"
+          f"    demo, _ = load_video_model({out.name!r})\n"
+          f"    result = track_video(demo, frames, text_prompt='nuclear')")
     return 0
 
 

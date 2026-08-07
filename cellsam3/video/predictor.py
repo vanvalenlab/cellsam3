@@ -207,30 +207,19 @@ def overlay_detector(demo, weights: str) -> dict:
     return report
 
 
-def load_video_model(weights: str, base_weights: str,
-                     max_objects: int = DEFAULT_MAX_OBJECTS,
-                     multiplex_count: int = 16, use_fa3: bool = False):
-    """Build SAM 3.1's multiplex video predictor with CellSAM3's detector loaded into it.
+def is_assembled(state_dict) -> bool:
+    """Does this checkpoint already contain BOTH halves of the video model?
 
-    Parameters
-    ----------
-    weights : str
-        CellSAM3 checkpoint (local path, ``hf://``, ``https://``, or a registry name --
-        anything ``cellsam3.resolve_weights`` accepts).
-    base_weights : str
-        Meta's SAM 3.1 multiplex composite. Required, and not distributed by us; set
-        ``$CELLSAM3_VIDEO_BASE`` or pass it explicitly.
-    max_objects : int
-        Predictor-level cap on simultaneously tracked objects. See ``DEFAULT_MAX_OBJECTS``.
-    use_fa3 : bool
-        FlashAttention 3. Left OFF by default: the upstream builder turns it on with no
-        hardware gate, and it is not available on every card this package runs on.
-
-    Returns the demo model (the object with ``init_state`` / ``add_prompt`` /
-    ``propagate_in_video``) and the coverage report from ``overlay_detector``.
+    An assembled file is keyed ``detector.*`` / ``tracker.*`` -- the deployed model's own
+    namespaces. A CellSAM3 checkpoint is keyed ``backbone.*`` / ``transformer.*`` / ... and has
+    no tracker at all.
     """
+    return (any(k.startswith("tracker.") for k in state_dict)
+            and any(k.startswith("detector.") for k in state_dict))
+
+
+def _build(base_path, max_objects, multiplex_count, use_fa3):
     from cellsam3 import _device as dev
-    from cellsam3._weights import resolve_weights
 
     dev.shim_cuda_only_kernels()
     try:
@@ -243,14 +232,101 @@ def load_video_model(weights: str, base_weights: str,
 
     dev.patch_fused_mlp("cuda")
     dev.patch_pin_memory("cuda")
+    return build_sam3_multiplex_video_predictor(
+        checkpoint_path=str(base_path), max_num_objects=max_objects,
+        multiplex_count=multiplex_count, use_fa3=use_fa3, use_rope_real=False,
+    ).model
 
-    predictor = build_sam3_multiplex_video_predictor(
-        checkpoint_path=str(resolve_weights(base_weights)),
-        max_num_objects=max_objects, multiplex_count=multiplex_count,
-        use_fa3=use_fa3, use_rope_real=False,
-    )
-    demo = predictor.model
-    report = overlay_detector(demo, str(resolve_weights(weights)))
+
+def load_video_model(weights: str, base_weights: str | None = None,
+                     max_objects: int = DEFAULT_MAX_OBJECTS,
+                     multiplex_count: int = 16, use_fa3: bool = False):
+    """Load the video model. **One assembled file, or two halves.**
+
+    ::
+
+        demo, _ = load_video_model("cellsam3_video.pt")          # assembled -- nothing else
+        demo, _ = load_video_model(cellsam3_pt, sam31_base_pt)   # two halves, assembled here
+
+    Which form you passed is read from the file, not from an argument: an assembled checkpoint
+    carries both ``detector.*`` and ``tracker.*``, a CellSAM3 one carries neither prefix. Build
+    the assembled form with ``scripts/export_video_weights.py``; it is the one to hand to
+    someone who just wants to run tracking.
+
+    Parameters
+    ----------
+    weights : str
+        An assembled video checkpoint, or a CellSAM3 checkpoint if ``base_weights`` is given.
+        Local path, ``hf://``, ``https://``, or a registry name -- anything
+        ``cellsam3.resolve_weights`` accepts.
+    base_weights : str, optional
+        Meta's SAM 3.1 multiplex composite. Needed only when ``weights`` is a bare CellSAM3
+        checkpoint.
+    max_objects : int
+        Predictor-level cap on simultaneously tracked objects. See ``DEFAULT_MAX_OBJECTS``.
+    use_fa3 : bool
+        FlashAttention 3. Left OFF by default: the upstream builder turns it on with no
+        hardware gate and it is not available on every card this package runs on.
+
+    Returns the demo model (the object with ``init_state`` / ``add_prompt`` /
+    ``propagate_in_video``) and a report describing what was loaded.
+    """
+    import torch
+
+    from cellsam3._weights import resolve_weights
+
+    path = str(resolve_weights(weights))
+    sd = _read_state_dict(path)
+
+    if base_weights is not None:
+        if is_assembled(sd):
+            raise ValueError(
+                f"{weights} is already an assembled video checkpoint (it has both detector.* "
+                f"and tracker.* weights), so base_weights must not be given -- passing one "
+                f"would silently decide which tracker you actually get. Drop base_weights.")
+        demo = _build(resolve_weights(base_weights), max_objects, multiplex_count, use_fa3)
+        return demo, overlay_detector(demo, path)
+
+    if not is_assembled(sd):
+        raise ValueError(
+            f"{weights} is not an assembled video checkpoint -- it has "
+            f"{'no tracker.* weights' if not any(k.startswith('tracker.') for k in sd) else 'no detector.* weights'}. "
+            f"Either pass base_weights=<SAM 3.1 multiplex composite> alongside it, or assemble "
+            f"the two into one file with scripts/export_video_weights.py and pass that.")
+
+    # An assembled file is a complete state dict for the deployed model, so the builder is used
+    # only to construct the architecture -- but the decoder still has to be grown BEFORE the
+    # strict load, or `query_embed` fails the shape check.
+    demo = _build(path, max_objects, multiplex_count, use_fa3)
+    report = {"checkpoint_tensors": len(sd), "source": "assembled"}
+    nq = sd.get("detector.transformer.decoder.query_embed.weight")
+    if nq is not None:
+        report["queries"] = _grow_queries(demo, int(nq.shape[0]))
+
+    model_sd = demo.state_dict()
+    missing = sorted(set(model_sd) - set(sd))
+    unexpected = sorted(set(sd) - set(model_sd))
+    if missing or unexpected:
+        raise RuntimeError(
+            f"{weights} does not match the model it has to load into: {len(missing)} tensors "
+            f"missing from the file (e.g. {missing[:3]}), {len(unexpected)} in the file with "
+            f"no home (e.g. {unexpected[:3]}). It was probably assembled by merging state "
+            f"dicts rather than by scripts/export_video_weights.py, which builds the model and "
+            f"saves what it actually contains.")
+    bad = [k for k in sd if tuple(model_sd[k].shape) != tuple(sd[k].shape)]
+    if bad:
+        raise RuntimeError(f"{len(bad)} tensors have the wrong shape, e.g. "
+                           f"{[(k, tuple(sd[k].shape), tuple(model_sd[k].shape)) for k in bad[:3]]}")
+
+    before = {k: model_sd[k].clone() for k in sd}
+    demo.load_state_dict({k: v.to(model_sd[k].dtype) for k, v in sd.items()}, strict=True)
+    after = demo.state_dict()
+    report.update(
+        detector_tensors=sum(1 for k in model_sd if k.startswith("detector.")),
+        overlaid=len(sd), uncovered=0, left_as_shipped={},
+        changed=sum(1 for k in sd if not torch.equal(before[k], after[k])),
+        flavour="assembled", cellsam3_only_dropped=0, shape_mismatch=0, absent=0,
+        by_group=dict(Counter(k.split(".")[0] for k in sd)))
     return demo, report
 
 
