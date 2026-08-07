@@ -99,6 +99,7 @@ cellsam3 = "cellsam3:napari.yaml"
 packages = [
     "cellsam3",
     "cellsam3.tiling",
+    "cellsam3.video",
     "cellsam3.napari_plugin",
     "cellsam3.training",
     "cellsam3.training.data",
