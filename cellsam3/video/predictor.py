@@ -321,9 +321,16 @@ def load_video_model(weights: str, base_weights: str | None = None,
     before = {k: model_sd[k].clone() for k in sd}
     demo.load_state_dict({k: v.to(model_sd[k].dtype) for k, v in sd.items()}, strict=True)
     after = demo.state_dict()
+    # Count the halves SEPARATELY. Reporting `overlaid = len(sd)` against `detector_tensors`
+    # printed "detector coverage 1623/1166" -- a ratio over 1 because the numerator counted
+    # the tracker too. Cosmetic, but a coverage figure that cannot be read is worse than none,
+    # and coverage figures are exactly what this module asks people to check.
     report.update(
         detector_tensors=sum(1 for k in model_sd if k.startswith("detector.")),
-        overlaid=len(sd), uncovered=0, left_as_shipped={},
+        tracker_tensors=sum(1 for k in model_sd if k.startswith("tracker.")),
+        overlaid=sum(1 for k in sd if k.startswith("detector.")),
+        tracker_loaded=sum(1 for k in sd if k.startswith("tracker.")),
+        total_loaded=len(sd), uncovered=0, left_as_shipped={},
         changed=sum(1 for k in sd if not torch.equal(before[k], after[k])),
         flavour="assembled", cellsam3_only_dropped=0, shape_mismatch=0, absent=0,
         by_group=dict(Counter(k.split(".")[0] for k in sd)))
@@ -332,6 +339,19 @@ def load_video_model(weights: str, base_weights: str | None = None,
 
 def describe(report: dict) -> str:
     """One-line-per-fact summary of an overlay report, for logs."""
+    if report.get("flavour") == "assembled":
+        q = report.get("queries", {})
+        return "\n".join([
+            f"  assembled checkpoint, {report['total_loaded']} tensors "
+            f"({report['overlaid']} detector + {report['tracker_loaded']} tracker)",
+            *([f"  decoder queries {q['before']} -> {q['after']}"
+               f"{' (grown)' if q['grown'] else ''}"] if q else []),
+            f"  loaded strictly against the model: "
+            f"{report['overlaid']}/{report['detector_tensors']} detector, "
+            f"{report['tracker_loaded']}/{report['tracker_tensors']} tracker, "
+            f"{report['changed']} tensors changed value",
+        ])
+
     lines = [f"  {report['flavour']}-shaped checkpoint, {report['checkpoint_tensors']} "
              f"tensors; overlaid {report['overlaid']}, CellSAM3-only dropped "
              f"{report['cellsam3_only_dropped']}"]
