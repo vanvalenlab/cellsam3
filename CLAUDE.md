@@ -1,5 +1,24 @@
 # CLAUDE.md
 
+> # ⛔ FROZEN — DO NOT DEVELOP HERE
+>
+> This is the **upstream `vanvalenlab/cellsam3` import**, last touched **2026-07-07**. It is the
+> ancestor of the live work, kept for provenance only. The same tree also sits inside the live
+> repo as `cellsam3-training/vanvalen-archive/`.
+>
+> **The live repo is [`../cellsam3-training/`](../cellsam3-training/)** — go there, and read its
+> [CLAUDE.md](../cellsam3-training/CLAUDE.md).
+>
+> **Everything below describes a machine and a layout that no longer exist.** Specifically:
+> - Paths like `/home/vanvalen/libraries/…` and `/data1/cellsam/compiled/` are **not on this
+>   cluster**. Compiled data is at `/resnick/groups/vanvalenlab/cellsam/compiled/`.
+> - The **Docker/Lambda** workflow was replaced by **Apptainer + SLURM on B300**.
+> - `run_accelerate_training*.py` launchers were **deleted 2026-07-12** — the live launcher is
+>   the single `scripts/train.py`, and an arm is a `--patches` flag.
+> - The root-level `dataset_*.py` loaders were **split into `data/`** on 2026-07-12.
+>
+> Do not take file paths, commands, or architecture claims from this file.
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## General Instructions
