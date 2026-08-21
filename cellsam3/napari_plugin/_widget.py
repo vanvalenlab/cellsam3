@@ -63,7 +63,31 @@ MODEL_INPUT = 1008  # keep in sync with cellsam3.model.MODEL_INPUT
 
 
 class CellSAM3Widget(Container):
+    """The docked panel: load a model, pick channels and scale, segment, prompt.
+
+    Five stacked sections, in the order you use them -- **Model** (local or remote), **Input**
+    (layer and channel mapping), **Parameters** (prompt, diameter, thresholds), **Segment**
+    (batch over frames), **Interactive** (clicks and boxes).
+
+    The widget owns no inference logic. It converts napari state into the arguments
+    ``cellsam3.segment`` already takes, and the local/remote split lives behind a single
+    ``isinstance`` in ``_run_one`` -- so the frame loop, channel mapping and Cancel behave
+    identically whichever side the GPU is on.
+
+    Work runs on a napari ``thread_worker``: the GUI thread must never block on a segmentation,
+    or Cancel cannot be clicked and the window greys out.
+    """
     def __init__(self, viewer: napari.Viewer):
+        """Build the panel and wire the callbacks.
+
+        Long by nature -- it is a linear widget-construction script, and each ``self.append`` places
+        one row in the panel in the order it appears here. The tooltips are load-bearing
+        documentation: they are where a user learns that empty Weights means "keep what the server
+        has", and that the channel selectors, not the file, decide the model's channel layout.
+
+        Ends by subscribing to layer insertion and calling ``_on_image_changed`` once, so the layer
+        and channel dropdowns are correct for whatever is already open.
+        """
         super().__init__()
         self._viewer = viewer
         self._model = None
@@ -266,10 +290,20 @@ class CellSAM3Widget(Container):
     # -- channel plumbing ---------------------------------------------------------------
     def _get_channels(self, *_):
         # magicgui wants a callable here; returning the list directly does not refresh.
+        """Return the current channel choices (a magicgui ``choices`` callable).
+
+        magicgui re-invokes this on ``reset_choices()``; handing it the list directly would freeze
+        the options at construction time.
+        """
         return self._channels
 
     def _on_image_changed(self, *_):
         # The layer dropdown does not repopulate itself when layers come and go.
+        """Re-sync the layer/channel dropdowns after the layer list or selection changes.
+
+        Also drops the cached interactive embedding: different pixels make it stale, and a stale
+        embedding answers clicks about the previous image with no visible sign anything is wrong.
+        """
         self._im_layer_widget.reset_choices()
 
         layer = self._im_layer_widget.value
@@ -297,6 +331,12 @@ class CellSAM3Widget(Container):
 
     # -- model loading ------------------------------------------------------------------
     def _on_load_model(self):
+        """Load a model -- in this process, or by attaching to a ``cellsam3 serve``.
+
+        A non-empty Server field takes precedence over local loading. The remote branch probes
+        ``/health`` BEFORE ``/load`` and throws the result away: a dead tunnel then reports itself as
+        a connection problem, instead of surfacing as a checkpoint failure from ``/load``.
+        """
         self._load_btn.enabled = False
 
         source = self._weights_input.value.strip() or None
@@ -339,6 +379,7 @@ class CellSAM3Widget(Container):
         worker.start()
 
     def _on_model_loaded(self, model):
+        """Adopt a locally loaded model and report the device it landed on."""
         self._model = model
         self._device = self._device_selector.value
         self._status.value = f"Model loaded on {self._device}."
@@ -348,6 +389,7 @@ class CellSAM3Widget(Container):
         self._session = None
 
     def _on_remote_loaded(self, result):
+        """Adopt a ``RemoteModel`` and report which checkpoint the server has resident."""
         remote, health = result
         self._model = remote
         self._device = f"{self._server_url.value.strip()} ({health.get('device', '?')})"
@@ -362,6 +404,11 @@ class CellSAM3Widget(Container):
         self._session = None
 
     def _on_error(self, exc):
+        """Surface a worker exception in the status line and re-enable the buttons.
+
+        A napari ``thread_worker`` swallows exceptions otherwise, leaving the panel disabled with no
+        message -- indistinguishable from a job that is merely slow.
+        """
         logger.exception("CellSAM3 widget error", exc_info=exc)
         self._status.value = f"<font color='red'>Error: {exc}</font>"
         self._load_btn.enabled = True
@@ -396,6 +443,12 @@ class CellSAM3Widget(Container):
         return out
 
     def _run_one(self, frame: np.ndarray) -> np.ndarray:
+        """Segment one prepared frame, local or remote. **The client/server split point.**
+
+        Everything around this method is client-side work on the caller's array; only this call needs
+        a GPU. Remote sends both NMS knobs because the server decides whether to tile. Local routes on
+        the POST-rescale size, since a diameter zoom can push a small frame past one tile.
+        """
         diameter = self._cell_diameter.value or None
         kwargs = dict(
             text_prompt=self._prompt.value,
@@ -432,6 +485,12 @@ class CellSAM3Widget(Container):
         return segment(self._model, frame, nms_iou=self._nms_iou.value, **kwargs)
 
     def _on_segment(self):
+        """Run the batch path over one frame or the whole stack, on a worker thread.
+
+        Builds the frame list first (resolving the channel axis down one for a per-frame view of a
+        (T,H,W,C) stack), then hands it to a generator worker that yields progress per frame so the
+        bar moves and Cancel stays live.
+        """
         layer = self._im_layer_widget.value
         if layer is None or self._model is None:
             return
@@ -480,6 +539,7 @@ class CellSAM3Widget(Container):
         self._worker = worker
 
     def _on_result(self, labels: np.ndarray, source_layer: Image):
+        """Write labels into a Labels layer named after the source, replacing any previous run."""
         name = f"{source_layer.name} [{self._prompt.value}]"
         if name in self._viewer.layers:
             self._viewer.layers[name].data = labels
@@ -553,6 +613,7 @@ class CellSAM3Widget(Container):
         return session
 
     def _on_segment_prompts(self):
+        """Answer the current click/box prompts against the cached embedding."""
         frame, layer = self._current_frame()
         if frame is None or self._model is None:
             return
@@ -584,6 +645,7 @@ class CellSAM3Widget(Container):
         self._worker = worker
 
     def _on_prompt_result(self, labels: np.ndarray, source_layer: Image):
+        """Show the interactive result and report how many objects the prompts produced."""
         name = f"{source_layer.name} [prompts]"
         if name in self._viewer.layers:
             self._viewer.layers[name].data = labels
@@ -595,6 +657,10 @@ class CellSAM3Widget(Container):
         self._worker = None
 
     def _on_prompt_error(self, exc):
+        """Report an interactive failure and discard the cached embedding.
+
+        A failed embed must not stay cached, or every later click retries against a broken session.
+        """
         logger.exception("CellSAM3 interactive error", exc_info=exc)
         self._prompt_status.value = f"<font color='red'>Error: {exc}</font>"
         self._prompt_btn.enabled = True
@@ -602,6 +668,11 @@ class CellSAM3Widget(Container):
         self._worker = None
 
     def _on_cancel(self):
+        """Ask the running worker to stop and restore the buttons.
+
+        ``quit()`` is cooperative: it takes effect at the worker's next yield, i.e. after the frame
+        in flight. There is no way to interrupt a single ``segment()`` call mid-flight.
+        """
         if self._worker is not None:
             self._worker.quit()
         self._status.value = "Cancelled."
@@ -699,6 +770,7 @@ def _available_devices() -> list[str]:
 
 
 def _pick_device() -> str:
+    """The device to preselect in the dropdown: the best one available."""
     from cellsam3._device import resolve_device
 
     return resolve_device()

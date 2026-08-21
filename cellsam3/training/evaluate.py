@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""
-Compute CellMetrics on the full validation dataset and save results.
+"""Offline validation: score a checkpoint over the whole validation set, write JSON.
 
-This script runs inference on all validation samples, computes unified metrics,
-and saves results to a JSON file for later visualization.
+    python -m cellsam3.training.evaluate \
+        --checkpoint /path/to/checkpoint.pt --output results.json
 
-MEMORY-EFFICIENT VERSION: Computes metrics incrementally without storing masks.
+Runs inference on every validation sample and accumulates metrics INCREMENTALLY -- per-image
+masks are scored and discarded rather than collected, because holding them for a full split
+exhausts host memory long before the split ends.
 
-Usage:
-    python compute_validation_metrics.py --checkpoint /path/to/checkpoint.pt --output results.json
+REPORT BOTH OBJECTIVES. This writes ``f1@0.5`` and COCO ``AP``, and they disagree in a
+load-bearing way: f1@0.5 is nearly blind to boundary quality. Quoting one alone hides real
+regressions, so quote both, and say which split produced them.
 
-    # Or with defaults (inside Docker):
-    python compute_validation_metrics.py
+``--ap-score-threshold`` is the low-score tail fed to COCO AP so it can trace the PR curve;
+0.05 is the COCO convention. Raising it toward ``--score-threshold`` truncates the curve and
+biases AP UPWARD -- it is not a tuning knob.
+
+(Named ``compute_validation_metrics.py`` in the training repo; the docstring here used to
+still print that name, which pointed at a file this repo does not contain.)
 """
 
 import sys
@@ -275,6 +281,13 @@ def run_inference(model, datapoint, device, score_threshold, logit_clamp_value):
 # =============================================================================
 
 def main():
+    """Parse arguments, score the checkpoint over the validation set, write the JSON.
+
+    Straight-line by design -- build model, expand query embeddings, load the checkpoint (tolerating
+    both a raw state dict and a training checkpoint, and stripping any ``module.`` DDP prefix),
+    stream the validation set, then write metrics. Loading is ``strict=False`` because a fine-tuned
+    checkpoint legitimately omits buffers the builder recreates.
+    """
     parser = argparse.ArgumentParser(description='Compute validation metrics')
     parser.add_argument('--checkpoint', type=str, default=DEFAULT_CONFIG['checkpoint_path'],
                         help='Path to model checkpoint')
@@ -450,6 +463,13 @@ def main():
     print("Computing final metrics...")
 
     def compute_detection_metrics(accum, prefix):
+        """Turn a threshold-keyed tp/fp/fn accumulator into reported metrics.
+
+        ``mean_precision@0.5:0.95`` is mean PRECISION and is named that deliberately. It was reported
+        as ``mAP`` until 2026-07-12, which it never was -- no score ranking, no PR integration and no
+        ``fn`` term, so a model that found 1 of 10 cells scored a perfect 1.000. Real AP comes from the
+        COCO accumulator instead.
+        """
         metrics = {}
         # Mean precision across IoU thresholds. Reported as '{prefix}/mAP' until
         # 2026-07-12, which it never was -- no score ranking, no PR integration, no

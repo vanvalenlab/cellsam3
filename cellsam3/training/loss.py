@@ -155,6 +155,13 @@ class CellSAM3IABCEMdetr(IABCEMdetr):
         Forward pass, clamping ONLY `presence_logit_dec`.
 
         `presence_logit_dec` is the one tensor here that genuinely needs the clamp, and
+        ⚠️ SAM3's OWN presence clamp is DEAD CODE. `decoder.py:588-593` computes
+        `intermediate_layer_presence_logits.clamp(min=..., max=...)` with NO ASSIGNMENT and
+        not the in-place `clamp_`, so the result is discarded and the logits it appends are
+        unclamped -- despite `clamp_presence_logits: bool = True` at decoder.py:215. THIS
+        clamp is therefore the ONLY one that fires. Do not delete it as redundant; that
+        reintroduces the epoch-8-9 language-embedding corruption.
+
         the reason is specific: `presence_gamma` defaults to **0.0** in SAM3 and our YAML
         never overrides it. SAM3's focal backward computes `pow(1 - p_t, gamma - 1)`,
         which at gamma=0 is `pow(1 - p_t, -1)` -- a DIVISION. `sigmoid()` saturates to

@@ -70,6 +70,11 @@ _state = {
 
 
 def _require_fastapi():
+    """Fail with an actionable message when the ``server`` extra is missing.
+
+    FastAPI and uvicorn are not base dependencies, so the bare ``ModuleNotFoundError`` names a
+    package rather than the extra that installs it.
+    """
     try:
         from fastapi import FastAPI  # noqa: F401
     except ImportError as e:  # pragma: no cover - depends on install extras
@@ -228,6 +233,11 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
 
     @app.get("/health")
     def health():
+        """``GET /health`` -- liveness, resident checkpoint, device, busy flag, free VRAM.
+
+        Cheap and lock-free: it reports ``busy`` from the lock rather than taking it, so a health
+        check answers immediately during a long segmentation instead of queueing behind it.
+        """
         return {
             "status": "ok",
             "loaded": _state["model"] is not None,
@@ -239,6 +249,10 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
 
     @app.get("/models")
     def models():
+        """``GET /models`` -- registry entries plus the checkpoints already in the local cache.
+
+        Lets a client offer real choices without a multi-GB download to find out what is there.
+        """
         from cellsam3._weights import _cache_dir, list_models
 
         cache = _cache_dir()
@@ -251,6 +265,13 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
 
     @app.post("/load")
     async def load(req: LoadRequest):
+        """``POST /load`` -- make a checkpoint resident. The file is read SERVER-side.
+
+        An empty ``weights`` with a model already loaded KEEPS it (200, ``reloaded: false``): the
+        widget's Weights box is empty by default, and re-resolving from nothing would discard the
+        checkpoint the server started with. Resolution and loading are caught separately so a missing
+        file is a 404 naming the path, not an opaque 500.
+        """
         if not allow_load:
             raise HTTPException(403, "checkpoint swapping is disabled (--no-load)")
 
@@ -286,6 +307,13 @@ def create_app(weights: Optional[str] = None, device: Optional[str] = None,
         preprocess: bool = Query(True),
         apply_clahe: bool = Query(True),
     ):
+        """``POST /segment`` -- .npy image in, .npy int32 label map out.
+
+        Parameters ride as query args so the body stays a single clean array. The GPU call runs in a
+        threadpool under the global lock, keeping the event loop free to answer ``/health`` while a
+        segmentation is in flight. OOM is reported as 507, not 500 -- it is a capacity condition the
+        client can retry, not a bug.
+        """
         body = await request.body()
         try:
             image = _wire.loads(body)
@@ -421,6 +449,7 @@ def _oom_or_500(exc: Exception) -> int:
 
 
 def _oom_detail(exc: Exception) -> str:
+    """Explain a failure, turning CUDA OOM into a message that names the cause and the check."""
     if is_out_of_memory(exc):
         _free_cuda_cache()
         return (f"{_state['device']} out of memory on the server. Another job may be "

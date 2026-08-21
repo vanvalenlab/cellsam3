@@ -363,7 +363,8 @@ cellsam3/
   napari_plugin/       the widget
   tiling/              halo tiling + stitching (numpy/scipy only, no torch)
   video/               video inference + tracking — SAM 3.1's memory tracker, windowed
-  training/            the training code — not needed to run the model
+  training/            the training code — not needed to run the model.
+                       ALSO EXISTS in the research repo — see docs/REPO_MAP.md.
 ```
 
 `cellsam3.tiling` depends only on numpy and scipy, so it imports without a GPU or the weights,
@@ -371,6 +372,19 @@ and it works with any per-tile predictor — not just this model. The same holds
 stitching and frame-preparation half of `cellsam3.video` (`windows`, `stitching`, `frames`); its
 model-dependent half (`predictor`, `scale`, `tracker`) is imported lazily, so
 `from cellsam3.video import plan_windows` works on a machine with neither torch nor SAM 3.
+
+## Developing
+
+Picking this up to work on rather than to use? Two pages, in this order:
+
+- **[docs/REPO_MAP.md](docs/REPO_MAP.md)** — read first. Much of `cellsam3/training/`,
+  `cellsam3/tiling/` and `cellsam3/video/` is a **hand-maintained copy** of code that also
+  lives in the research repo (`cellsam3-training`, branch `cleanroom-ctc-tracking`), a
+  separate GitHub repository. Which files are shared, which have drifted, how to change one
+  safely — and which of this checkout's two remotes to push to.
+- **[docs/DEVELOPING.md](docs/DEVELOPING.md)** — how to run the checks
+  (`bash scripts/run_checks.sh`), the module layout, and the house style. The short version of
+  the style: comments here record **why**, and a comment saying KEEP or DO NOT is load-bearing.
 
 ## Tutorials
 

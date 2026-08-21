@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
+import requests
 
 from cellsam3 import _wire
 
@@ -50,11 +51,6 @@ class RemoteModel:
         self.timeout = (connect_timeout, read_timeout)
 
     # -- plumbing ---------------------------------------------------------------------
-    def _session(self):
-        import requests
-
-        return requests
-
     def _raise_for(self, resp, what: str):
         if resp.ok:
             return
@@ -66,8 +62,6 @@ class RemoteModel:
         raise RemoteError(f"{what} failed [{resp.status_code}]: {detail or resp.reason}")
 
     def _wrap_transport(self, exc, what: str) -> RemoteError:
-        import requests
-
         if isinstance(exc, requests.exceptions.ConnectTimeout):
             return RemoteError(f"{what}: timed out connecting to {self.url}. Is the server "
                                f"running, and is the SSH tunnel up?")
@@ -96,7 +90,6 @@ class RemoteModel:
 
     # -- endpoints --------------------------------------------------------------------
     def health(self) -> dict:
-        requests = self._session()
         try:
             resp = requests.get(f"{self.url}/health", timeout=(self.timeout[0], 15))
         except Exception as e:
@@ -105,7 +98,6 @@ class RemoteModel:
         return resp.json()
 
     def models(self) -> dict:
-        requests = self._session()
         try:
             resp = requests.get(f"{self.url}/models", timeout=(self.timeout[0], 30))
         except Exception as e:
@@ -115,7 +107,6 @@ class RemoteModel:
 
     def load(self, weights: Optional[str] = None, num_queries: Optional[int] = None) -> dict:
         """Ask the server to make ``weights`` resident. The file is read server-side."""
-        requests = self._session()
         payload = {"weights": weights, "num_queries": num_queries}
         try:
             resp = requests.post(f"{self.url}/load", json=payload, timeout=self.timeout)
@@ -133,7 +124,6 @@ class RemoteModel:
         model input size. One image up, one label map down.
 
         """
-        requests = self._session()
         params = {
             "prompt": text_prompt,
             "score_threshold": score_threshold,
@@ -163,7 +153,6 @@ class RemoteModel:
                                         apply_clahe=apply_clahe)
 
     def _embed(self, image: np.ndarray, preprocess: bool, apply_clahe: bool) -> str:
-        requests = self._session()
         try:
             resp = requests.post(
                 f"{self.url}/embed",
@@ -214,8 +203,6 @@ class RemoteInteractiveSession:
             return self._prompt(points, point_labels, point_groups, boxes, min_area)
 
     def _prompt(self, points, point_labels, point_groups, boxes, min_area):
-        import requests
-
         payload = _wire.dumps_many(
             points=None if points is None else np.asarray(points, dtype=np.float32),
             point_labels=None if point_labels is None else np.asarray(point_labels,

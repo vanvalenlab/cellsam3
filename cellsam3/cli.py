@@ -18,6 +18,11 @@ import sys
 
 
 def _add_common(parser):
+    """Add the two options every model-loading subcommand needs.
+
+    ``info`` and ``napari`` do not take them: ``info`` reports the default device rather than
+    selecting one, and the napari widget picks its own inside the GUI.
+    """
     parser.add_argument(
         "-w", "--weights", default=None,
         help="Local path, hf://owner/repo/file.pt, https:// URL, or a registry name. "
@@ -28,6 +33,11 @@ def _add_common(parser):
 
 
 def main(argv=None):
+    """Parse ``argv`` and dispatch to the selected ``cmd_*`` handler.
+
+    Returns the handler's exit code, or 1 with the help text when no subcommand was given --
+    argparse does not treat a missing subcommand as an error, so it is checked explicitly.
+    """
     parser = argparse.ArgumentParser(prog="cellsam3", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -82,6 +92,12 @@ def main(argv=None):
 
 
 def cmd_serve(args):
+    """Run the inference server (``cellsam3 serve``).
+
+    Binds loopback by default; ``--allow-remote`` is required for any other address because the
+    server has no authentication of any kind. Preloading ``--weights`` moves the multi-GB read
+    off the first request, which otherwise looks like a hung client.
+    """
     from cellsam3.server import run_server
 
     device = _resolve_device(args.device)
@@ -95,12 +111,24 @@ def cmd_serve(args):
 
 
 def _resolve_device(requested):
+    """Resolve the device string, importing ``_device`` lazily.
+
+    DO NOT hoist this import to module scope. ``_device`` pulls in torch, and a client-only
+    install (the ``napari`` extra without ``local``) has no torch -- ``cellsam3 info`` and
+    ``cellsam3 --help`` must still work there, and they are what a user runs to find that out.
+    """
     from cellsam3._device import resolve_device
 
     return resolve_device(requested)
 
 
 def cmd_info(args):
+    """Report the environment (``cellsam3 info``): versions, device, cache, known models.
+
+    This is the triage command. It answers "what will actually run?" rather than "is CUDA
+    available?", and it applies the same CUDA-only-kernel shim the loader uses, so a missing
+    triton shows up as ``sam3 installed (shimmed)`` instead of a bare ImportError.
+    """
     from cellsam3 import __version__, list_models
     from cellsam3._device import is_mps_available, resolve_device
     from cellsam3._weights import _cache_dir
@@ -152,6 +180,11 @@ def cmd_info(args):
 
 
 def cmd_download(args):
+    """Pre-fetch weights into the local cache (``cellsam3 download``).
+
+    Exists so the ~5 GB fetch happens once, deliberately, instead of inside a napari callback
+    where a silent multi-minute download is indistinguishable from a frozen GUI.
+    """
     from cellsam3 import resolve_weights
 
     path = resolve_weights(args.weights)
@@ -159,6 +192,15 @@ def cmd_download(args):
 
 
 def cmd_segment(args):
+    """Segment one image or stack headlessly (``cellsam3 segment``) and write a label TIFF.
+
+    Chooses tiled inference from the POST-rescale size: ``--cell-diameter`` zooms the frame, and
+    a small image zoomed up can exceed one 1008 px tile. Deciding on the pre-zoom size would
+    squash it back down and discard the rescale the user asked for.
+
+    A 3-D input is read as a (T,H,W) stack unless its last axis is <= 4, in which case it is
+    treated as channels of a single 2-D image.
+    """
     from pathlib import Path
 
     import numpy as np
@@ -204,6 +246,7 @@ def cmd_segment(args):
 
 
 def cmd_napari(args):
+    """Launch napari with the CellSAM3 widget docked (``cellsam3 napari``)."""
     import napari
 
     from cellsam3.napari_plugin import CellSAM3Widget

@@ -50,3 +50,4 @@ htmlcov/
 
 # Docs build
 docs/_build/
+.verify/
