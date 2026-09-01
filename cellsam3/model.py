@@ -753,6 +753,7 @@ def segment_large(
     apply_clahe: bool = True,
     discard_border_touching: bool = True,
     mask_threshold: float = MASK_THRESHOLD,
+    nms_iou: float = 1.01,
 ) -> np.ndarray:
     """Segment an image larger than one tile via halo tiling + stitching.
 
@@ -787,6 +788,7 @@ def segment_large(
         # Until 2026-07-28 this path ran with NO within-tile mask NMS while `segment` always
         # had it -- centroid ownership only dedups ACROSS tiles. Default stays OFF (1.01) so
         # every previously recorded tiled number is reproducible; callers opt in.
+        nms_iou=nms_iou,
     )
     labels = np.asarray(predictor.predict(u8, text_prompt=text_prompt))
     # The predictor works at the SCALED resolution, so with `cell_diameter` set this used to

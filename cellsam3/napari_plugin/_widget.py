@@ -186,15 +186,11 @@ class CellSAM3Widget(Container):
         )
         self.append(self._score_threshold)
 
-        # Two knobs because the two paths ship different defaults, deliberately: the tiled
-        # path never had within-tile NMS and every recorded benchmark number ran without it.
-        # One shared control would silently change large-image results.
-        self._nms_iou = FloatSpinBox(
-            label="NMS IoU (single tile)", value=0.8, min=0.0, max=1.01, step=0.05,
-            tooltip="Greedy mask-IoU NMS, images that fit one 1008px tile. 1.01 disables it.",
-        )
-        self.append(self._nms_iou)
-
+        # Single-tile NMS was removed from segment()/_assemble() on 2026-08-06 (E14.3): a
+        # controlled measurement showed it changed mSA by less than noise, expected for a
+        # DETR trained with Hungarian matching, which does not emit duplicate detections the
+        # way anchor-based detectors do. No single-tile control is exposed here anymore --
+        # there is nothing left for it to control.
         self._tiled_nms_iou = FloatSpinBox(
             label="NMS IoU (tiled)", value=1.01, min=0.0, max=1.01, step=0.05,
             tooltip=(
@@ -465,10 +461,11 @@ class CellSAM3Widget(Container):
 
         if isinstance(self._model, RemoteModel):
             # Tiling is the server's call: it is the side that knows MODEL_INPUT and has the
-            # model. Send BOTH NMS knobs, since we do not know which path it will take.
+            # model. NOTE: RemoteModel.segment() does not currently accept nms_iou or
+            # tiled_nms_iou at all -- this call path is separately broken and untouched by
+            # this fix; flagged for the server/client API, not the widget's job to work around.
             return self._model.segment(
                 frame,
-                nms_iou=self._nms_iou.value,
                 tiled_nms_iou=self._tiled_nms_iou.value,
                 **kwargs,
             )
@@ -482,7 +479,7 @@ class CellSAM3Widget(Container):
         zoom = (80.0 / diameter) if diameter else 1.0
         if max(h * zoom, w * zoom) > MODEL_INPUT:
             return segment_large(self._model, frame, nms_iou=self._tiled_nms_iou.value, **kwargs)
-        return segment(self._model, frame, nms_iou=self._nms_iou.value, **kwargs)
+        return segment(self._model, frame, **kwargs)
 
     def _on_segment(self):
         """Run the batch path over one frame or the whole stack, on a worker thread.
