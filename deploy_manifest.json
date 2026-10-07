@@ -2,17 +2,37 @@
   "source_repo": "vanvalenlab/cellsam3-training",
   "source_commit": "ee6072d3",
   "ported_on": "2026-10-07",
-  "tracking": {
-    "detector": {"file": "ckpt_ddp_full_s0_step03500.pt", "note": "dev02 recipe, step 3500"},
-    "backbone": {"file": "soup17.pt", "note": "flagship line"},
-    "tracker_memory": {"file": "sam3.1_multiplex.pt", "note": "official SAM 3.1 multiplex checkpoint"},
-    "lineage": {"file": "final_transformer/ckpt.pt", "bias": -1.0, "version": "v3 fold F"}
-  },
-  "segmentation": {
-    "checkpoint": null,
-    "note": "Not pinned: the segmentation release checkpoint was not available when this was ported. Pass --checkpoint."
-  },
   "weights_included": false,
-  "checksums": null,
-  "license_note": "Weights derive from Meta SAM 3; its license terms apply."
+  "license_note": "Weights derive from Meta SAM 3; its license terms apply.",
+  "checkpoints": {
+    "tracker": {
+      "file": "ckpt_final_step03500.pt",
+      "bytes": 3681350925,
+      "sha256": "6e1c9d20549ec55796bcf8b51ebee2c6ab8c78961c5b4707d660186c7d459e84",
+      "note": "Final-tier run (train+validation, 12,248 clips), step 3500, includes tracker.model.* weights. Passed as `--weights` to `track`.",
+      "used_by": ["track"]
+    },
+    "detector": {
+      "file": "soup_15_34.pt",
+      "bytes": 3489203611,
+      "sha256": "a3f0443cd9f0af5c1349a84b07fe84ba4fdce0d4c31ed60abf7f5d0a9725a6a8",
+      "note": "Weight average of epochs 15-34. Passed as `--backbone-ckpt` to `track` and `--checkpoint` to `segment`.",
+      "used_by": ["segment", "track"]
+    },
+    "sam3_multiplex": {
+      "file": "sam3.1_multiplex.pt",
+      "source": "huggingface.co/facebook/sam3.1 (gated; accept Meta's license)",
+      "sha256": null,
+      "note": "Stock SAM 3.1 multiplex checkpoint. Passed as `--tracker-ckpt` to `track`.",
+      "used_by": ["track"]
+    },
+    "lineage": {
+      "file": "final_transformer/ckpt.pt",
+      "bias": -1.0,
+      "version": "v3 fold F",
+      "sha256": null,
+      "note": "Optional. Without it every track has parent 0.",
+      "used_by": ["track"]
+    }
+  }
 }

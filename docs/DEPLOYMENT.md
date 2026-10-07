@@ -6,21 +6,29 @@ Source code was ported from `vanvalenlab/cellsam3-training` at commit `ee6072d3`
 
 ## Requirements
 - Linux, CUDA GPU, PyTorch, the SAM 3 package (`sam3`; set `CELLSAM3_SAM3_PATH` if it is a checkout).
-- Weights (not in this repository): see `deploy_manifest.json`. Meta's SAM 3 license terms apply.
+- Weights (not in this repository): see `deploy_manifest.json` for names, sizes and sha256.
+  Meta's SAM 3 license terms apply. Mapping to CLI arguments:
+
+  | manifest key | file | `segment` | `track` |
+  |---|---|---|---|
+  | `detector` | `soup_15_34.pt` | `--checkpoint` | `--backbone-ckpt` |
+  | `tracker` | `ckpt_final_step03500.pt` | - | `--weights` |
+  | `sam3_multiplex` | `sam3.1_multiplex.pt` (gated, from `facebook/sam3.1`) | - | `--tracker-ckpt` |
+  | `lineage` (optional) | `final_transformer/ckpt.pt` | - | `--lineage-ckpt` |
 - Tracking was developed on a 141 GB GPU. On a 48 GB card the memory guard refuses long
   sequences; use a smaller `--max-num-objects`/chunk setting or `--max-gpu-gib` to override.
 
 ## Segment an image
 ```bash
-python cellsam3_infer.py segment image.tif --checkpoint detector.pt --diameter 30
+python cellsam3_infer.py segment image.tif --checkpoint soup_15_34.pt --diameter 30
 ```
 Images up to 1008 px run as one window; larger images are tiled with halo stitching.
-Output is an int32 label map saved as `.npy`.
+Output is an int32 label map: `.npy` by default (`IMAGE_labels.npy`), or a TIFF when `-o` ends in `.tif`.
 
 ## Track a movie
 ```bash
 python cellsam3_infer.py track DATA/Fluo-N2DL-HeLa/01 DATA/Fluo-N2DL-HeLa/01_RES \
-    --weights detector.pt --backbone-ckpt soup17.pt --tracker-ckpt sam3.1_multiplex.pt \
+    --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
     --lineage-ckpt lineage.pt --dataset Fluo-N2DL-HeLa
 ```
 Input is a folder of `t*.tif` frames; output is a CTC RES folder. Presets exist for the nine
