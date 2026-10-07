@@ -6,8 +6,6 @@ encoder sums its two option encodings, so a pair scores the same whichever child
 
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
@@ -101,9 +99,9 @@ class EventScorer(nn.Module):
 
 def cand_params_key(cfg: dict) -> str:
     """Key of the candidate parameters recorded in a scorer checkpoint's config."""
-    return hashlib.sha1(json.dumps(cfg["cand"], sort_keys=True).encode()).hexdigest()[
-        :12
-    ]
+    from tracking.lineage.candidates import params_key
+
+    return params_key(cfg["cand"])
 
 
 def _model(cfg: dict, c: dict) -> EventScorer:

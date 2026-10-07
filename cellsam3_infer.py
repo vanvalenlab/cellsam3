@@ -1,7 +1,7 @@
 """Command-line entry point for CellSAM3 inference.
 
-    python cellsam3_infer.py segment IMAGE.tif --checkpoint detector.pt [--diameter 30] [-o OUT.tif]
-    python cellsam3_infer.py track SEQ_DIR RES_DIR --weights detector.pt --backbone-ckpt backbone.pt \
+    python cellsam3_infer.py segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
+    python cellsam3_infer.py track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
         --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage.pt] [--dataset NAME]
 
 Checkpoint names, sizes and checksums are listed in `deploy_manifest.json`; weights are not
@@ -41,8 +41,15 @@ def _segment(args: argparse.Namespace) -> int:
         text_prompt=args.prompt,
         device=args.device,
     )
-    out = Path(args.output or Path(args.image).with_suffix("")).with_suffix(".npy")
-    np.save(out, labels.astype(np.int32))
+    image = Path(args.image)
+    out = Path(args.output) if args.output else image.with_name(f"{image.stem}_labels.npy")
+    if out.suffix.lower() in (".tif", ".tiff"):
+        import tifffile
+
+        tifffile.imwrite(out, labels.astype(np.int32), compression="zlib")
+    else:
+        out = out.with_suffix(".npy")
+        np.save(out, labels.astype(np.int32))
     print(f"{int(labels.max())} cells -> {out}")
     return 0
 

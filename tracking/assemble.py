@@ -65,6 +65,10 @@ def assemble(
                     owner[g] = (si, loc, score)
         prev_owner = {g: v[0] for g, v in owner.items()}
 
+        owned = {}  # window position -> [(local id, global id, score)]
+        for g, (osi, loc, sc) in owner.items():
+            owned.setdefault(osi, []).append((loc, g, sc[0]))
+
         canvas = np.zeros((H, W), "int32")
         # interiority of whatever currently occupies each pixel; -inf = empty
         best = np.full((H, W), -np.inf, "float32")
@@ -72,10 +76,9 @@ def assemble(
         for si, s in enumerate(shards):
             remap = np.zeros(s.n_local + 1, "int32")
             score_of = np.full(s.n_local + 1, -np.inf, "float32")
-            for g, (osi, loc, sc) in owner.items():
-                if osi == si:
-                    remap[loc] = g
-                    score_of[loc] = sc[0]
+            for loc, g, sc in owned.get(si, ()):
+                remap[loc] = g
+                score_of[loc] = sc
             if not remap.any():
                 continue
             tile = remap[s.labels[t]]
@@ -115,9 +118,10 @@ def _frame_stats(canvas: np.ndarray):
     if n <= 1:
         return {}
     cnt = np.bincount(flat, minlength=n)
-    ys, xs = np.divmod(np.arange(canvas.size), canvas.shape[1])
-    sy = np.bincount(flat, weights=ys, minlength=n)
-    sx = np.bincount(flat, weights=xs, minlength=n)
+    nz = np.flatnonzero(flat)  # background pixels carry no statistics
+    ys, xs = np.divmod(nz, canvas.shape[1])
+    sy = np.bincount(flat[nz], weights=ys, minlength=n)
+    sx = np.bincount(flat[nz], weights=xs, minlength=n)
     return {
         int(i): (sy[i] / cnt[i], sx[i] / cnt[i], int(cnt[i]))
         for i in np.nonzero(cnt)[0]
@@ -293,7 +297,7 @@ def write_res(
     # pass 3: write, reproducing pass 2 exactly
     n_dropped = 0
     for t, out, _, _ in _relabelled(make_canvases, remap_arr, active_by_frame):
-        final = np.zeros(out.shape, "uint16")
+        lut = np.zeros(int(out.max()) + 1, "uint16")
         for g in np.unique(out).tolist():
             if not g:
                 continue
@@ -301,7 +305,8 @@ def write_res(
             if lab is None:
                 n_dropped += 1
                 continue
-            final[out == g] = lab
+            lut[g] = lab
+        final = lut[out]
         tifffile.imwrite(out_dir / f"mask{t:0{digits}d}.tif", final, compression="zlib")
 
     lines = [f"{lab} {b} {e} 0" for segs in runs.values() for (lab, b, e) in segs]

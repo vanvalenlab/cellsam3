@@ -115,7 +115,9 @@ _CAP: list = [None]
 
 
 def install_cap_counter() -> str:
-    """Attach the pool-cap counter to SAM 3's logger."""
+    """Attach the pool-cap counter to SAM 3's logger (once per process)."""
+    if _CAP[0] is not None:
+        return "pool-cap counter on"
     c = _CapCounter()
     logging.getLogger("sam3.model.sam3_multiplex_tracking").addFilter(c)
     for h in logging.getLogger().handlers:
@@ -136,6 +138,8 @@ def install_chunk_bound_fix(demo) -> str:
     does has no backbone features. The bound handed to the detector is widened by one frame,
     clipped to the video length. Needed whenever propagation is chunked.
     """
+    if getattr(demo, "_chunk_bound_fixed", False):
+        return "chunk bound fix on"
     orig = demo.run_backbone_and_detection
 
     def wrapped(*a, **k):
@@ -155,6 +159,7 @@ def install_chunk_bound_fix(demo) -> str:
         return orig(*a, **k)
 
     demo.run_backbone_and_detection = wrapped
+    demo._chunk_bound_fixed = True
     return "chunk bound fix on"
 
 
@@ -465,8 +470,15 @@ def _track_window(
                     st, start_frame_idx=nxt, max_frame_num_to_track=_span(nxt)
                 )
                 first = next(cand_g)
-            except (RuntimeError, StopIteration):
+            except StopIteration:
                 _last_seen[0] = nxt  # nothing to re-detect here; step past it
+                nxt += 1
+                continue
+            except RuntimeError as e:
+                # Only "no objects" means step past. Anything else (e.g. CUDA OOM) must surface.
+                if "No points are provided" not in str(e):
+                    raise
+                _last_seen[0] = nxt
                 nxt += 1
                 continue
             return cand_g, first, st, nxt

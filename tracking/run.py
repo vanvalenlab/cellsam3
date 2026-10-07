@@ -75,6 +75,7 @@ def track(
                 output_dir,
                 lineage or LineageConfig(),
                 verbose=verbose,
+                limit_frames=config.limit_frames,
             )
         else:
             if output_dir.exists():

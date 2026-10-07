@@ -136,7 +136,7 @@ def _extract_state_dict(checkpoint: dict) -> dict:
     if not isinstance(sd, dict):
         raise ValueError("checkpoint does not contain a state dict")
     if any(k.startswith("module.") for k in sd):
-        sd = {k.replace("module.", "", 1): v for k, v in sd.items()}
+        sd = {k.removeprefix("module."): v for k, v in sd.items()}
     return sd
 
 

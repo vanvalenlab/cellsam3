@@ -24,6 +24,7 @@ def add_parent_links(
     out_dir: Path,
     cfg: LineageConfig | None = None,
     verbose: bool = True,
+    limit_frames: int | None = None,
 ) -> dict:
     """Write to `out_dir` the RES of `res_dir` with parent links filled in.
 
@@ -40,7 +41,7 @@ def add_parent_links(
 
     stats, n_frames = load_stats(res_dir)
     c = build_groups(
-        Lineage(stats), stats, n_frames, FrameRows(res_dir, img_dir), dict(cfg.cand)
+        Lineage(stats), stats, n_frames, FrameRows(res_dir, img_dir, limit_frames), dict(cfg.cand)
     )
     logits = predict(ckpt, c)
     lin, chosen, info = decode_sequence(

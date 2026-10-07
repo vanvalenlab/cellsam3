@@ -179,10 +179,12 @@ def _read_image(path: Path) -> np.ndarray:
 class FrameRows:
     """`node_row(t, label)` over a RES directory and its raw images; one feature pass per frame."""
 
-    def __init__(self, res_dir: Path, img_dir: Path):
+    def __init__(self, res_dir: Path, img_dir: Path, limit: int | None = None):
         self.masks = sorted(Path(res_dir).glob("mask*.tif"), key=_num)
         imgs = sorted(Path(img_dir).glob("t*.tif"), key=_num)
         self.imgs = imgs or sorted(Path(img_dir).glob("*.tif"), key=_num)
+        if limit:  # the RES covers only the first `limit` frames (debug runs)
+            self.imgs = self.imgs[:limit]
         if len(self.masks) != len(self.imgs):
             raise ValueError(
                 f"{res_dir}: {len(self.masks)} masks vs {len(self.imgs)} images"

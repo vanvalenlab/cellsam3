@@ -70,7 +70,8 @@ def load_frames(seq_dir, limit: int | None = None):
 
     Frames keep their native resolution. Returns two empty lists when the folder has no tifs.
     """
-    files = sorted(Path(seq_dir).glob("*.tif"))
+    seq_dir = Path(seq_dir)
+    files = sorted(seq_dir.glob("t*.tif")) or sorted(seq_dir.glob("*.tif"))
     if limit:
         files = files[:limit]
     if not files:
