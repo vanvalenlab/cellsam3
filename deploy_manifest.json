@@ -1,0 +1,18 @@
+{
+  "source_repo": "vanvalenlab/cellsam3-training",
+  "source_commit": "ee6072d3",
+  "ported_on": "2026-10-07",
+  "tracking": {
+    "detector": {"file": "ckpt_ddp_full_s0_step03500.pt", "note": "dev02 recipe, step 3500"},
+    "backbone": {"file": "soup17.pt", "note": "flagship line"},
+    "tracker_memory": {"file": "sam3.1_multiplex.pt", "note": "official SAM 3.1 multiplex checkpoint"},
+    "lineage": {"file": "final_transformer/ckpt.pt", "bias": -1.0, "version": "v3 fold F"}
+  },
+  "segmentation": {
+    "checkpoint": null,
+    "note": "Not pinned: the segmentation release checkpoint was not available when this was ported. Pass --checkpoint."
+  },
+  "weights_included": false,
+  "checksums": null,
+  "license_note": "Weights derive from Meta SAM 3; its license terms apply."
+}
