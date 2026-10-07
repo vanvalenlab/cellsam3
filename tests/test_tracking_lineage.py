@@ -1,0 +1,448 @@
+"""Parent-link step: candidates, decoding, legality, and the RES it writes."""
+
+import numpy as np
+import pytest
+import test_tracking_fakes as fk
+import tifffile
+import torch
+from test_tracking_sequence import ImageDemo, parse
+
+from tracking import LineageConfig, TrackingConfig, Weights
+from tracking.lineage import add_parent_links
+from tracking.lineage.candidates import (
+    MOTHER_DIM,
+    OPT_DIM,
+    PAIR_DIM,
+    FrameRows,
+    build_groups,
+    pair_feats,
+    params_key,
+)
+from tracking.lineage.decode import (
+    apply_base_events,
+    build_events,
+    check_lineage,
+    decode,
+    decode_sequence,
+)
+from tracking.lineage.features import FEATURE_NAMES, N_FEATURES, node_features
+from tracking.lineage.frontier import Lineage, emit, load_stats
+from tracking.lineage.scorer import EventScorer, cand_params_key, predict
+from tracking.run import track
+
+CAND = LineageConfig().cand
+
+
+def write_res(res, tracks, shape=(60, 60)):
+    """tracks: {label: {frame: (cy, cx, r)}} -> mask files + res_track.txt (parent 0)."""
+    res.mkdir(parents=True, exist_ok=True)
+    T = 1 + max(t for tr in tracks.values() for t in tr)
+    for t in range(T):
+        m = np.zeros(shape, "uint16")
+        for lab, tr in tracks.items():
+            if t in tr:
+                cy, cx, r = tr[t]
+                m[fk.disc(shape[0], cy, cx, r)[:, : shape[1]]] = lab
+        tifffile.imwrite(res / f"mask{t:03d}.tif", m, compression="zlib")
+    (res / "res_track.txt").write_text(
+        "\n".join(f"{lab} {min(tr)} {max(tr)} 0" for lab, tr in sorted(tracks.items()))
+        + "\n"
+    )
+    return T
+
+
+def dividing_tracks():
+    """Mother 1 lives frames 0-5 at (30, 30). Daughters 2 and 3 start at frame 6 on both sides."""
+    return {
+        1: {t: (30, 30, 8) for t in range(6)},
+        2: {t: (30, 24, 6) for t in range(6, 12)},
+        3: {t: (30, 37, 6) for t in range(6, 12)},
+        4: {t: (10, 50, 5) for t in range(12)},
+    }  # bystander
+
+
+def tiny_ckpt(path, width=16):
+    cfg = {
+        "cand": CAND,
+        "model": {
+            "arch": "transformer",
+            "width": width,
+            "layers": 1,
+            "heads": 2,
+            "dropout": 0.0,
+        },
+    }
+    torch.manual_seed(0)
+    model = EventScorer(
+        MOTHER_DIM,
+        OPT_DIM,
+        PAIR_DIM,
+        width=width,
+        layers=1,
+        heads=2,
+        dropout=0.0,
+        max_tokens=CAND["max_pairs"] + 1,
+    )
+    norm = {
+        k: ([0.0] * d, [1.0] * d)
+        for k, d in (("mother_x", MOTHER_DIM), ("opt_x", OPT_DIM), ("pair_x", PAIR_DIM))
+    }
+    torch.save({"state_dict": model.state_dict(), "config": cfg, "norm": norm}, path)
+    return path
+
+
+# ------------------------------------------------------------------ features -------------
+def test_node_features_means_what_the_names_say():
+    F = {n: i for i, n in enumerate(FEATURE_NAMES)}
+    lab = np.zeros((16, 16), np.uint16)
+    lab[2:6, 2:6] = 1
+    lab[8:10, 8:10] = 2
+    f = node_features(lab, n_rows=2)
+    assert f.shape == (2, N_FEATURES) == (2, 12)
+    assert f[0, F["area"]] == pytest.approx(16 / 256)
+    assert (
+        f[0, F["cy"]]
+        == pytest.approx(3.5 / 16)
+        == pytest.approx(f[0, F["border_dist"]])
+    )
+    assert f[0, F["eq_diam"]] > f[1, F["eq_diam"]]
+    assert (
+        f[0, F["i_yy"]] == pytest.approx(f[0, F["i_xx"]])
+        and abs(f[0, F["i_yx"]]) < 1e-9
+    )
+    img = np.zeros((16, 16, 3), np.uint8)
+    img[2:6, 2:6] = 255
+    fi = node_features(lab, image=img, n_rows=2)
+    assert fi[0, F["int_mean"]] == pytest.approx(1.0) and fi[1, F["int_mean"]] == 0
+    sparse = np.zeros((16, 16), np.uint16)
+    sparse[1:3, 1:3] = 3
+    fs = node_features(sparse, n_rows=4)
+    assert fs.shape[0] == 4 and fs[2, F["area"]] > 0 and fs[0].sum() == fs[3].sum() == 0
+    with pytest.raises(ValueError):
+        node_features(np.zeros((2, 2, 2), np.uint16))
+
+
+# ------------------------------------------------------------------ statistics ------------
+def test_load_stats_and_lineage_roundtrip(tmp_path):
+    res = tmp_path / "res"
+    T = write_res(res, dividing_tracks())
+    stats, n = load_stats(res)
+    assert n == T == 12 and sorted(stats) == [1, 2, 3, 4]
+    assert (stats[1]["b"], stats[1]["e"]) == (0, 5) and len(stats[1]["a"]) == 6
+    lin = Lineage(stats)
+    out = emit(res, tmp_path / "out", lin, n)
+    assert (out / "res_track.txt").read_text() == (res / "res_track.txt").read_text()
+    for t in range(n):
+        assert (
+            tifffile.imread(out / f"mask{t:03d}.tif")
+            == tifffile.imread(res / f"mask{t:03d}.tif")
+        ).all()
+
+
+def test_load_stats_rejects_a_hole(tmp_path):
+    res = tmp_path / "res"
+    write_res(
+        res, {1: {0: (10, 10, 4), 1: (10, 10, 4), 3: (10, 10, 4)}, 2: {2: (30, 30, 4)}}
+    )
+    with pytest.raises(ValueError, match="contiguous"):
+        load_stats(res)
+    with pytest.raises(FileNotFoundError):
+        load_stats(tmp_path / "none")
+
+
+def test_lineage_cut():
+    stats = {
+        1: {"b": 0, "e": 9, "a": np.ones(10), "cy": np.zeros(10), "cx": np.zeros(10)}
+    }
+    lin = Lineage(stats)
+    tail = lin.cut(1, 4)
+    assert lin.segs[1]["e"] == 3 and lin.segs[tail] == {
+        "base": 1,
+        "b": 4,
+        "e": 9,
+        "parent": 0,
+    }
+    assert lin.frame_map(10)[3] == {1: 1} and lin.frame_map(10)[4] == {1: tail}
+    with pytest.raises(AssertionError):
+        lin.cut(1, 4)  # the cut point must be inside the segment
+
+
+# ------------------------------------------------------------------ candidates ------------
+def candidate_arrays(tmp_path):
+    res = tmp_path / "res"
+    write_res(res, dividing_tracks())
+    stats, n = load_stats(res)
+    lin = Lineage(stats)
+    zero_row = lambda t, lab: np.zeros(N_FEATURES, np.float32)  # noqa: E731
+    return stats, n, lin, build_groups(lin, stats, n, zero_row, dict(CAND))
+
+
+def test_build_groups_finds_the_birth_event(tmp_path):
+    stats, n, lin, c = candidate_arrays(tmp_path)
+    assert c["mother_x"].shape[1] == MOTHER_DIM and c["opt_x"].shape[1] == OPT_DIM
+    assert c["pair_x"].shape[1] == PAIR_DIM
+    groups = {(int(m), int(t)) for m, t, _ in c["group_meta"]}
+    assert (1, 6) in groups  # mother 1, daughters born at frame 6
+    g = [i for i, (m, t, _) in enumerate(c["group_meta"].tolist()) if (m, t) == (1, 6)][
+        0
+    ]
+    pairs = [p for p in range(len(c["pair_group"])) if c["pair_group"][p] == g]
+    kids = {
+        frozenset(int(c["opt_meta"][i, 2]) for i in c["pair_idx"][p]) for p in pairs
+    }
+    assert frozenset({2, 3}) in kids  # the true (birth, birth) pair
+    # pair features are symmetric by construction
+    o1, o2 = (1, 2, 50.0, 10.0, 12.0, 3.0), (1, 3, 30.0, 14.0, 18.0, 4.0)
+    m = (100.0, 12.0, 15.0, 11.0)
+    assert np.allclose(pair_feats(o1, o2, m), pair_feats(o2, o1, m))
+
+
+def test_candidate_params_key_matches_the_checkpoint_helper(tmp_path):
+    ck = tiny_ckpt(tmp_path / "ck.pt")
+    cfg = torch.load(ck, weights_only=False)["config"]
+    assert params_key(CAND) == cand_params_key(cfg)
+    assert params_key({**CAND, "K": 9}) != params_key(CAND)
+
+
+def test_frame_rows_checks_counts_and_reads_images(tmp_path):
+    res, img = tmp_path / "res", tmp_path / "img"
+    write_res(res, dividing_tracks())
+    fk.write_sequence(img, [np.full((60, 60), 5, "uint16") for _ in range(12)])
+    rows = FrameRows(res, img)
+    assert rows(0, 1).shape == (N_FEATURES,) and rows(0, 1)[0] > 0
+    fk.write_sequence(tmp_path / "img3", [np.zeros((60, 60), "uint16")] * 3)
+    with pytest.raises(ValueError, match="masks vs"):
+        FrameRows(res, tmp_path / "img3")
+
+
+# ------------------------------------------------------------------ decoding --------------
+def ev(g, mother, t, kids, w):
+    return {"g": g, "p": g, "mother": mother, "t": t, "children": kids, "w": w}
+
+
+@pytest.mark.parametrize("solver", ["milp", "greedy"])
+def test_decode_constraints(solver):
+    mother_end = {1: 20, 2: 20, 9: 5}
+    events = [
+        ev(0, 1, 10, [("self", 1), ("new", 5)], 3.0),  # best use of newborn 5
+        ev(1, 2, 10, [("new", 5), ("new", 6)], 2.0),  # needs newborn 5 as well
+        ev(
+            2, 1, 11, [("self", 1), ("new", 7)], 1.0
+        ),  # too close to event 0 (min_cycle 2)
+        ev(3, 1, 12, [("self", 1), ("new", 8)], 0.5),  # far enough from event 0
+        ev(
+            4, 9, 8, [("new", 3), ("new", 4)], 4.0
+        ),  # mother ended at frame 5: one allowed
+        ev(
+            6, 9, 9, [("new", 12), ("new", 13)], 1.5
+        ),  # a second post-death event: refused
+        ev(5, 2, 15, [("new", 10), ("new", 11)], -1.0),  # not worth it: negative weight
+    ]
+    chosen, info = decode(events, mother_end, min_cycle=2, solver=solver)
+    assert [e["g"] for e in chosen] == [4, 0, 3] and info["n_chosen"] == 3
+    assert info["n_positive"] == 6
+
+
+def test_decode_prefers_the_jointly_best_set_where_greedy_would_not():
+    # event 0 blocks events 1 and 2 (same newborn each); 1 + 2 together outweigh 0 alone
+    mother_end = {1: 50, 2: 50, 3: 50}
+    events = [
+        ev(0, 1, 10, [("new", 5), ("new", 6)], 3.0),
+        ev(1, 2, 10, [("new", 5), ("new", 7)], 2.0),
+        ev(2, 3, 10, [("new", 6), ("new", 8)], 2.0),
+    ]
+    chosen, info = decode(events, mother_end, solver="milp")
+    assert sorted(e["g"] for e in chosen) == [1, 2] and info["solver"] == "milp"
+    chosen, info = decode(events, mother_end, solver="greedy")
+    assert [e["g"] for e in chosen] == [0] and info["solver"] == "greedy"
+
+
+def test_decode_without_positive_events():
+    assert decode([ev(0, 1, 3, [("new", 2), ("new", 3)], -1.0)], {1: 9})[0] == []
+    assert decode([], {})[0] == []
+
+
+def scripted_logits(c, want):
+    """+5 on the pair whose child labels are `want`, -5 elsewhere; 0 for 'no division'."""
+    pl = np.full(len(c["pair_group"]), -5.0, np.float32)
+    for p in range(len(pl)):
+        kids = {int(c["opt_meta"][i, 2]) for i in c["pair_idx"][p]}
+        if kids == want:
+            pl[p] = 5.0
+    return {"null_logit": np.zeros(len(c["group_meta"]), np.float32), "pair_logit": pl}
+
+
+def test_decode_sequence_writes_the_scripted_division(tmp_path):
+    stats, n, lin0, c = candidate_arrays(tmp_path)
+    lg = scripted_logits(c, {2, 3})
+    lin, chosen, info = decode_sequence(c, lg, stats, bias=0.0)
+    assert len(chosen) == 1 and info["applied"] == 1 and info["skipped"] == {}
+    assert lin.segs[2]["parent"] == 1 and lin.segs[3]["parent"] == 1
+    assert lin.segs[1]["parent"] == 0 and lin.segs[4]["parent"] == 0
+    assert check_lineage(lin, stats) == []
+    out = emit(tmp_path / "res", tmp_path / "out", lin, n)
+    rows, masks = parse(out)
+    assert (2, 6, 11, 1) in rows and (3, 6, 11, 1) in rows and (1, 0, 5, 0) in rows
+    # a bias above the score removes the event
+    lin, chosen, _ = decode_sequence(c, lg, stats, bias=6.0)
+    assert chosen == [] and all(s["parent"] == 0 for s in lin.segs.values())
+
+
+def test_carry_event_cuts_a_living_mother(tmp_path):
+    # mother 1 survives past frame 6 and a single newborn 2 appears next to her
+    res = tmp_path / "res"
+    tracks = {
+        1: {t: (30, 24, 8) for t in range(12)},
+        2: {t: (30, 40, 6) for t in range(6, 12)},
+    }
+    write_res(res, tracks)
+    stats, n = load_stats(res)
+    lin0 = Lineage(stats)
+    c = build_groups(
+        lin0, stats, n, lambda t, lab: np.zeros(N_FEATURES, np.float32), dict(CAND)
+    )
+    lin, chosen, info = decode_sequence(c, scripted_logits(c, {1, 2}), stats, bias=0.0)
+    assert info["applied"] == 1
+    tail = [k for k in lin.segs if k not in (1, 2)]
+    assert len(tail) == 1
+    assert lin.segs[1]["e"] == 5 and lin.segs[tail[0]] == {
+        "base": 1,
+        "b": 6,
+        "e": 11,
+        "parent": 1,
+    }
+    assert lin.segs[2]["parent"] == 1
+    out = emit(res, tmp_path / "out", lin, n)
+    rows, masks = parse(out)
+    assert sorted(rows) == [(1, 0, 5, 0), (2, 6, 11, 1), (3, 6, 11, 1)]
+    # mask pixels did not move: only the tail's label changed
+    for t in range(n):
+        assert ((masks[t] > 0) == (tifffile.imread(res / f"mask{t:03d}.tif") > 0)).all()
+    assert (masks[8][fk.disc(60, 30, 24, 8)[:, :60]] == 3).all()
+
+
+def test_check_lineage_flags_violations():
+    stats = {1: {"b": 0, "e": 5}, 2: {"b": 6, "e": 9}}
+    lin = Lineage(
+        {
+            k: {
+                **v,
+                "a": np.ones(v["e"] - v["b"] + 1),
+                "cy": np.zeros(1),
+                "cx": np.zeros(1),
+            }
+            for k, v in stats.items()
+        }
+    )
+    lin.segs[2]["parent"] = 7
+    assert any("missing" in v for v in check_lineage(lin, stats))
+    lin.segs[2]["parent"] = 1
+    assert check_lineage(lin, stats) == []
+    lin.segs[1]["e"] = 6  # parent now overlaps the child's first frame
+    assert check_lineage(lin, stats)
+
+
+def test_build_events_checks_shapes(tmp_path):
+    stats, n, lin0, c = candidate_arrays(tmp_path)
+    with pytest.raises(ValueError):
+        build_events(c, {"null_logit": np.zeros(1), "pair_logit": np.zeros(1)}, 0.0)
+    evs = build_events(c, scripted_logits(c, {2, 3}), bias=1.0)
+    assert len(evs) == len(c["pair_group"]) and max(
+        e["w"] for e in evs
+    ) == pytest.approx(4.0)
+
+
+def test_apply_base_events_skips_inconsistent_events(tmp_path):
+    stats, n, lin0, c = candidate_arrays(tmp_path)
+    lin = Lineage(stats)
+    bad = [{"mother": 1, "t": 6, "children": [("new", 2), ("new", 99)]}]
+    r = apply_base_events(lin, bad)
+    assert r["applied"] == 0 and r["skipped"] == {"newborn_not_free_at_t": 1}
+
+
+# ------------------------------------------------------------------ scorer ----------------
+def test_predict_shapes_and_permutation_invariance(tmp_path):
+    stats, n, lin0, c = candidate_arrays(tmp_path)
+    ck = torch.load(tiny_ckpt(tmp_path / "ck.pt"), weights_only=False)
+    out = predict(ck, c)
+    assert out["null_logit"].shape == (len(c["group_meta"]),)
+    assert out["pair_logit"].shape == (len(c["pair_group"]),)
+    swapped = dict(c, pair_idx=c["pair_idx"][:, ::-1].copy(), pair_x=c["pair_x"])
+    out2 = predict(ck, swapped)
+    assert np.allclose(out["pair_logit"], out2["pair_logit"], atol=1e-5)
+    empty = {k: v[:0] for k, v in c.items()}
+    assert predict(ck, empty)["null_logit"].shape == (0,)
+
+
+# ------------------------------------------------------------------ whole step ------------
+def test_add_parent_links_extreme_biases(tmp_path):
+    res, img, ck = tmp_path / "res", tmp_path / "img", tiny_ckpt(tmp_path / "ck.pt")
+    T = write_res(res, dividing_tracks())
+    fk.write_sequence(img, [np.full((60, 60), 7, "uint16") for _ in range(T)])
+    # a bias far above every score keeps all tracks parentless
+    out = tmp_path / "none"
+    info = add_parent_links(res, img, ck, out, LineageConfig(bias=1e4), verbose=False)
+    assert info["events"] == 0 and info["groups"] > 0
+    assert (out / "res_track.txt").read_text() == (res / "res_track.txt").read_text()
+    # a bias far below every score accepts every event the constraints allow
+    out = tmp_path / "all"
+    info = add_parent_links(res, img, ck, out, LineageConfig(bias=-1e4), verbose=False)
+    assert info["events"] >= 1 and info["solver"] == "milp"
+    rows, masks = parse(out)
+    ids = {r[0] for r in rows}
+    byid = {r[0]: r for r in rows}
+    kids = {}
+    for lab, b, e, par in rows:
+        if par:
+            assert (
+                par in ids and byid[par][2] < b
+            )  # parent ends before the child starts
+            kids.setdefault(par, []).append(lab)
+    assert kids and all(
+        len(v) == 2 for v in kids.values()
+    )  # each parent has exactly two children
+    for t, m in enumerate(masks):  # pixels unchanged
+        assert ((m > 0) == (tifffile.imread(res / f"mask{t:03d}.tif") > 0)).all()
+    for lab, b, e, par in rows:  # tracks are contiguous and present
+        for t, m in enumerate(masks):
+            assert bool((m == lab).any()) == (b <= t <= e)
+
+
+def test_add_parent_links_rejects_a_mismatched_checkpoint(tmp_path):
+    res, img = tmp_path / "res", tmp_path / "img"
+    T = write_res(res, dividing_tracks())
+    fk.write_sequence(img, [np.zeros((60, 60), "uint16")] * T)
+    ck = tiny_ckpt(tmp_path / "ck.pt")
+    with pytest.raises(ValueError, match="candidate parameters"):
+        add_parent_links(
+            res,
+            img,
+            ck,
+            tmp_path / "o",
+            LineageConfig(cand={**CAND, "K": 5}),
+            verbose=False,
+        )
+
+
+def test_track_with_a_lineage_checkpoint(tmp_path):
+    seq = tmp_path / "DS" / "01"
+    fk.write_sequence(seq, fk.blob_frames(30, divide_at=15))
+    ck = tiny_ckpt(tmp_path / "ck.pt")
+    cfg = TrackingConfig(
+        diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0
+    )
+    out = tmp_path / "RES"
+    rep = track(
+        seq,
+        out,
+        Weights(lineage=str(ck)),
+        cfg,
+        LineageConfig(bias=-1e4),
+        demo=ImageDemo(),
+        verbose=False,
+    )
+    assert rep["lineage"]["events"] >= 1
+    rows, masks = parse(out)
+    assert any(par for *_, par in rows) and len(masks) == 30
+    ids = {r[0] for r in rows}
+    assert all(par in ids for *_, par in rows if par)

@@ -1,0 +1,271 @@
+"""Imports, configuration, presets, CLI parsing, and source hygiene for the tracking package."""
+
+import importlib
+import json
+import pkgutil
+import re
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+import test_tracking_fakes as fk  # puts the repo root on sys.path
+
+import tracking
+from tracking import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from tracking.config import prompt_for
+from tracking.run import build_parser, config_from_args, main
+
+PKG_DIR = Path(tracking.__file__).parent
+
+
+def all_modules():
+    return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "tracking."))
+
+
+def test_every_module_imports_without_the_model_stack():
+    names = all_modules()
+    assert len(names) >= 15
+    for name in names:
+        importlib.import_module(name)
+    assert "sam3" not in sys.modules  # sam3 is only imported when a model is built
+
+
+def test_package_exports():
+    assert (fk.ROOT / "tracking").is_dir()
+    assert callable(tracking.track)
+    assert set(tracking.__all__) >= {
+        "track",
+        "TrackingConfig",
+        "LineageConfig",
+        "Weights",
+    }
+
+
+# ------------------------------------------------------------------ config ----------------
+def test_defaults_match_the_standard_ctc_command_line():
+    c = TrackingConfig(diameter=1.0)
+    assert (c.target, c.overlap, c.reseed_every) == (80.0, 0.4, 10)
+    assert (c.stitch_iou, c.min_coobs, c.link_iou, c.owner_hysteresis) == (
+        0.5,
+        8,
+        0.1,
+        0.05,
+    )
+    assert (c.min_area, c.min_area_canvas) == (40, 40)
+    assert (c.bridge_max_gap, c.bridge_max_move) == (8, 0.5)
+    assert (c.max_num_objects, c.chunk_when_capped, c.capped_pool, c.chunk_frames) == (
+        768,
+        441,
+        384,
+        0,
+    )
+    lc = LineageConfig()
+    assert (
+        lc.bias == -1.0
+        and lc.min_cycle == 2
+        and lc.solver == "milp"
+        and lc.time_limit == 60.0
+    )
+    assert lc.cand == dict(
+        K=8,
+        adj_diam=5.0,
+        gap=2,
+        max_pairs=28,
+        min_area=20.0,
+        orphan=False,
+        ambig_window=2,
+        oracle_slack=2,
+    )
+
+
+def test_validation():
+    TrackingConfig(diameter=5.0).validate()
+    with pytest.raises(ValueError, match="diameter"):
+        TrackingConfig().validate()
+    with pytest.raises(ValueError, match="exclusive"):
+        TrackingConfig(diameter=5.0, chunk_frames=10, chunk_when_capped=10).validate()
+    with pytest.raises(ValueError, match="reseed"):
+        TrackingConfig(diameter=5.0, reseed_every=-1).validate()
+    with pytest.raises(ValueError, match="prompt"):
+        TrackingConfig(diameter=5.0, prompt="cell").validate()
+
+
+def test_presets_cover_the_nine_ctc_sets():
+    assert len(PRESETS) == 9
+    hsc = preset("BF-C2DL-HSC")
+    assert (
+        hsc.diameter,
+        hsc.max_num_objects,
+        hsc.chunk_frames,
+        hsc.chunk_when_capped,
+    ) == (18.3, 384, 441, 0)
+    hela = preset("Fluo-N2DL-HeLa")
+    assert (
+        hela.diameter,
+        hela.max_num_objects,
+        hela.chunk_frames,
+        hela.chunk_when_capped,
+        hela.capped_pool,
+    ) == (23.3, 768, 0, 441, 384)
+    for name in PRESETS:
+        preset(name).validate()
+    with pytest.raises(KeyError):
+        preset("nope")
+
+
+def test_prompt_for_dataset_names():
+    assert prompt_for("Fluo-N2DL-HeLa") == "nuclear"
+    assert prompt_for("Fluo-C2DL-MSC") == "wholecell"
+    assert prompt_for("DIC-C2DH-HeLa") == "wholecell"
+    with pytest.raises(ValueError):
+        prompt_for("mydata")
+    with pytest.raises(ValueError):
+        prompt_for("a-b-c")
+
+
+def test_with_overrides_ignores_none():
+    c = TrackingConfig(diameter=5.0).with_overrides(
+        diameter=None, overlap=0.3, prompt=None
+    )
+    assert c.diameter == 5.0 and c.overlap == 0.3
+
+
+# ------------------------------------------------------------------ CLI -------------------
+REQ = ["--output", "o", "--weights", "w", "--backbone-ckpt", "b", "--tracker-ckpt", "t"]
+
+
+def parse(*argv):
+    return build_parser().parse_args(list(argv))
+
+
+def test_cli_requires_the_paths():
+    with pytest.raises(SystemExit):
+        parse("--input", "x")
+    a = parse("--input", "x", *REQ)
+    assert a.lineage_ckpt is None and a.lineage_bias == -1.0
+
+
+def test_cli_picks_a_preset_from_the_folder_layout(tmp_path):
+    d = tmp_path / "BF-C2DL-HSC" / "02"
+    d.mkdir(parents=True)
+    cfg, ds = config_from_args(parse("--input", str(d), *REQ))
+    assert ds == "BF-C2DL-HSC" and cfg.diameter == 18.3 and cfg.chunk_frames == 441
+    cfg, ds = config_from_args(
+        parse("--input", str(d), "--dataset", "Fluo-N2DL-HeLa", *REQ)
+    )
+    assert ds == "Fluo-N2DL-HeLa" and cfg.diameter == 23.3
+
+
+def test_cli_overrides_and_chunk_modes_replace_each_other(tmp_path):
+    d = tmp_path / "Fluo-N2DL-HeLa" / "01"
+    d.mkdir(parents=True)
+    cfg, _ = config_from_args(parse("--input", str(d), "--diameter", "30", *REQ))
+    assert cfg.diameter == 30.0 and cfg.chunk_when_capped == 441
+    cfg, _ = config_from_args(parse("--input", str(d), "--chunk-frames", "200", *REQ))
+    assert cfg.chunk_frames == 200 and cfg.chunk_when_capped == 0
+    cfg, _ = config_from_args(
+        parse(
+            "--input",
+            str(d.parent.parent / "BF-C2DL-MuSC" / "01"),
+            "--chunk-when-capped",
+            "100",
+            *REQ,
+        )
+    )
+    assert cfg.chunk_when_capped == 100 and cfg.chunk_frames == 0
+
+
+def test_cli_unknown_dataset_needs_a_diameter(tmp_path):
+    d = tmp_path / "mydata" / "01"
+    d.mkdir(parents=True)
+    with pytest.raises(ValueError, match="diameter"):
+        config_from_args(parse("--input", str(d), *REQ))
+    cfg, ds = config_from_args(
+        parse("--input", str(d), "--diameter", "20", "--prompt", "nuclear", *REQ)
+    )
+    assert ds == "mydata" and cfg.prompt == "nuclear" and cfg.diameter == 20.0
+
+
+def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_track(inp, out, weights, cfg, lineage, **kw):
+        captured.update(
+            inp=inp, out=out, weights=weights, cfg=cfg, lineage=lineage, kw=kw
+        )
+        return {"ok": True}
+
+    monkeypatch.setattr("tracking.run.track", fake_track)
+    d = tmp_path / "PhC-C2DL-PSC" / "01"
+    d.mkdir(parents=True)
+    rep = tmp_path / "r" / "report.json"
+    rc = main(
+        [
+            "--input",
+            str(d),
+            "--output",
+            str(tmp_path / "RES"),
+            "--weights",
+            "det.pt",
+            "--backbone-ckpt",
+            "bb.pt",
+            "--tracker-ckpt",
+            "tr.pt",
+            "--lineage-ckpt",
+            "ln.pt",
+            "--lineage-bias",
+            "-2",
+            "--work-dir",
+            str(tmp_path / "w"),
+            "--report",
+            str(rep),
+        ]
+    )
+    assert rc == 0
+    assert captured["weights"] == Weights("det.pt", "bb.pt", "tr.pt", "ln.pt")
+    assert captured["lineage"].bias == -2.0
+    assert (
+        captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
+    )
+    assert captured["kw"]["work_dir"] == str(tmp_path / "w")
+    saved = json.loads(rep.read_text())
+    assert saved["report"] == {"ok": True} and saved["config"] == asdict(
+        captured["cfg"]
+    )
+
+
+def test_help_runs_without_a_gpu_stack(capsys):
+    with pytest.raises(SystemExit) as e:
+        build_parser().parse_args(["--help"])
+    assert e.value.code == 0
+    assert "--lineage-ckpt" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ hygiene ---------------
+BANNED = [
+    r"cleanroom",
+    r"CLEANROOM",
+    r"/resnick",
+    r"/opt/sam3",
+    r"/data/etsou",
+    r"OPEN_ISSUES",
+    r"\bjob\b\s*\d",
+    r"\bslurm\b",
+    r"A26\.\d",
+    r"PITFALLS",
+    r"DO NOT",
+    r"KEEP",
+    r"hillclimb",
+    r"STATE\.md",
+    r"\blog \d+",
+]
+
+
+def test_sources_are_free_of_internal_references():
+    emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
+    for p in PKG_DIR.rglob("*.py"):
+        text = p.read_text()
+        for pat in BANNED:
+            assert not re.search(pat, text), f"{p.name}: matches {pat!r}"
+        assert not emoji.search(text), f"{p.name}: contains an emoji or warning symbol"

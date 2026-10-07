@@ -1,0 +1,422 @@
+"""Cross-window stitching, canvas assembly and the RES writer, on synthetic label volumes."""
+
+import numpy as np
+import pytest
+import test_tracking_fakes as fk
+import tifffile
+
+from tracking.assemble import _segments, assemble, bridge_gaps, write_res
+from tracking.stitch import UnionFind, pair_agreement, stitch
+from tracking.window import SeqPlan, Window
+from tracking.windowtrack import Shard
+
+
+def make_shard(index, window, T, cells):
+    """`cells`: {local_id: {frame: (cy, cx, r)}} in WINDOW coordinates."""
+    n = max(cells) if cells else 0
+    labels = np.zeros((T, window.side, window.side), "uint16")
+    for loc, track in cells.items():
+        for t, (cy, cx, r) in track.items():
+            labels[t][fk.disc(window.side, cy, cx, r) & (labels[t] == 0)] = loc
+    return Shard(
+        index=index,
+        window=window,
+        labels=labels,
+        local_to_obj=list(range(1, n + 1)),
+        n_objects_per_frame=[len(np.unique(x)) - 1 for x in labels],
+        overlap_pixels=0,
+    )
+
+
+def track_of(cy, cx, r, frames):
+    return {t: (cy, cx, r) for t in frames}
+
+
+# ------------------------------------------------------------------ union-find ------------
+def test_union_find_keeps_smallest_root():
+    uf = UnionFind()
+    uf.union((1, 5), (0, 2))
+    uf.union((2, 1), (1, 5))
+    assert uf.find((2, 1)) == uf.find((0, 2)) == (0, 2)
+    assert uf.find((9, 9)) == (9, 9)
+
+
+# ------------------------------------------------------------------ stitching -------------
+def two_windows(T=10):
+    # native frame 96 x 64; window A rows 0-63, window B rows 32-95; overlap rows 32-63
+    return Window(0, 0, 64), Window(32, 0, 64)
+
+
+def test_cell_seen_by_two_windows_gets_one_global_id():
+    wa, wb = two_windows()
+    T = 10
+    # cell X at native (48, 30): A coords (48, 30), B coords (16, 30)
+    a = make_shard(
+        0, wa, T, {1: track_of(48, 30, 6, range(T)), 2: track_of(10, 10, 5, range(T))}
+    )  # only in A
+    b = make_shard(
+        1, wb, T, {1: track_of(16, 30, 6, range(T)), 2: track_of(60, 50, 5, range(T))}
+    )  # only in B
+    lm, audit = stitch([a, b], iou_thresh=0.5, min_coobs=8, verbose=False)
+    assert lm[(0, 1)] == lm[(1, 1)]
+    assert len({lm[(0, 1)], lm[(0, 2)], lm[(1, 2)]}) == 3
+    assert (
+        audit["merges"] == 1 and audit["global_tracks"] == 3 and audit["tracklets"] == 4
+    )
+    assert sorted(set(lm.values())) == [1, 2, 3]
+
+
+def test_low_overlap_or_short_coobservation_is_not_merged():
+    wa, wb = two_windows()
+    T = 10
+    a = make_shard(0, wa, T, {1: track_of(48, 30, 6, range(T))})
+    shifted = make_shard(
+        1, wb, T, {1: track_of(16, 40, 6, range(T))}
+    )  # 10 px off: low IoU
+    lm, _ = stitch([a, shifted], iou_thresh=0.5, min_coobs=3, verbose=False)
+    assert lm[(0, 1)] != lm[(1, 1)]
+    brief = make_shard(1, wb, T, {1: track_of(16, 30, 6, range(2))})  # 2 frames, life 2
+    lm, _ = stitch([a, brief], iou_thresh=0.5, min_coobs=8, verbose=False)
+    assert lm[(0, 1)] == lm[(1, 1)]  # min_coobs is capped by the shorter lifetime
+    # two tracklets that share 3 frames, the shorter living 5, are not merged at min_coobs=8
+    part = make_shard(1, wb, T, {1: track_of(16, 30, 6, range(5))})
+    a_late = make_shard(0, wa, T, {1: track_of(48, 30, 6, range(2, T))})
+    lm, _ = stitch([a_late, part], iou_thresh=0.5, min_coobs=8, verbose=False)
+    assert lm[(0, 1)] != lm[(1, 1)]
+    # but a tracklet seen together for its whole 3-frame life is merged
+    short = make_shard(1, wb, T, {1: track_of(16, 30, 6, range(3))})
+    lm, _ = stitch([a, short], iou_thresh=0.5, min_coobs=8, verbose=False)
+    assert lm[(0, 1)] == lm[(1, 1)]
+
+
+def test_pair_agreement_counts_only_cobserved_frames():
+    wa, wb = two_windows()
+    a = make_shard(0, wa, 10, {1: track_of(48, 30, 6, range(10))})
+    b = make_shard(1, wb, 10, {1: track_of(16, 30, 6, range(4, 10))})
+    acc = pair_agreement(a, b)
+    inter, aa, ab, nf = acc[(1, 1)]
+    assert nf == 6 and aa == ab == inter  # identical masks on the 6 shared frames
+    assert pair_agreement(a, make_shard(1, Window(500, 500, 64), 10, {})) is None
+
+
+def _random_shards(seed, T=12, n_cells=10):
+    """The same moving cells seen by four overlapping windows, with noisy positions and
+    randomly fragmented tracks. Dense enough that chains of merges across seams occur."""
+    rng = np.random.default_rng(seed)
+    cells = [
+        (
+            rng.uniform(10, 80),
+            rng.uniform(10, 80),
+            rng.uniform(5, 9),
+            rng.uniform(-2, 2),
+            rng.uniform(-2, 2),
+        )
+        for _ in range(n_cells)
+    ]
+    wins = [Window(0, 0, 64), Window(30, 0, 64), Window(0, 30, 64), Window(30, 30, 64)]
+    shards = []
+    for i, w in enumerate(wins):
+        tracks, nxt = {}, 1
+        for cy, cx, r, vy, vx in cells:
+            cur = None
+            for t in range(T):
+                y = cy + vy * t - w.y + rng.normal() * 2
+                x = cx + vx * t - w.x + rng.normal() * 2
+                if not (r < y < w.side - r and r < x < w.side - r):
+                    cur = None
+                    continue
+                if cur is None or rng.random() < 0.4:  # fragment the track
+                    cur = nxt
+                    nxt += 1
+                    tracks[cur] = {}
+                tracks[cur][t] = (y, x, r)
+        shards.append(make_shard(i, w, T, tracks))
+    return shards
+
+
+def test_stitch_never_puts_two_coexisting_tracklets_of_one_window_together():
+    """After stitching, no window has two present tracklets sharing a global id on one frame."""
+    merges = refusals = 0
+    for seed in (2, 20, 26, 33, 62, 63, 98, 99, 144, 166, 171, 193, 5, 6, 7):
+        shards = _random_shards(seed)
+        lm, audit = stitch(shards, iou_thresh=0.2, min_coobs=1, verbose=False)
+        merges += audit["merges"]
+        refusals += audit["rejected_coexist"]
+        for s in shards:
+            for t in range(len(s.labels)):
+                ids = [int(v) for v in np.unique(s.labels[t]) if v]
+                gl = [lm[(s.index, v)] for v in ids]
+                assert len(gl) == len(set(gl)), (seed, s.index, t)
+    # the property is exercised: merges happen and the guard actually refuses some edges
+    assert merges > 100 and refusals > 10
+
+
+# ------------------------------------------------------------------ assembly --------------
+def _plan(h, w, windows):
+    return SeqPlan(
+        native_h=h,
+        native_w=w,
+        d_native=10.0,
+        target=80.0,
+        model_input=1008,
+        side=windows[0].side,
+        overlap=0.4,
+        windows=tuple(windows),
+    )
+
+
+def test_assemble_prefers_the_window_that_sees_the_cell_whole():
+    wa, wb = Window(0, 0, 64), Window(32, 0, 64)
+    T = 3
+    # cell at native (60, 30) radius 8. Window A ends at row 63: A sees it cut at its seam
+    # (rows up to 63), window B sees it whole and interior.
+    a = make_shard(0, wa, T, {1: track_of(60, 30, 8, range(T))})
+    b = make_shard(1, wb, T, {1: track_of(28, 30, 8, range(T))})
+    lm = {(0, 1): 1, (1, 1): 1}
+    plan = _plan(96, 64, [wa, wb])
+    canvases = list(assemble([a, b], lm, plan, T, min_area=0))
+    t, canvas, conflicts = canvases[0]
+    whole = fk.disc(96, 60, 30, 8)[:, :64]
+    assert ((canvas == 1) == whole).all()  # B's whole mask, not A's truncated one
+    assert conflicts >= 0 and canvas.dtype == np.int32
+
+
+def test_assemble_area_floors():
+    w = Window(0, 0, 64)
+    tracks = {1: track_of(20, 20, 6, range(2)), 2: {0: (45, 45, 1.5), 1: (45, 45, 1.5)}}
+    s = make_shard(0, w, 2, tracks)
+    lm = {(0, 1): 1, (0, 2): 2}
+    plan = _plan(64, 64, [w])
+    _, c, _ = next(iter(assemble([s], lm, plan, 2, min_area=0)))
+    assert set(np.unique(c)) == {0, 1, 2}
+    _, c, _ = next(iter(assemble([s], lm, plan, 2, min_area=40)))
+    assert set(np.unique(c)) == {0, 1}  # tiny object dropped by the window floor
+    _, c, _ = next(iter(assemble([s], lm, plan, 2, min_area=0, min_area_canvas=40)))
+    assert set(np.unique(c)) == {0, 1}  # and by the canvas floor
+
+
+def test_owner_hysteresis_keeps_previous_owner():
+    wa, wb = Window(0, 0, 64), Window(0, 20, 64)
+    T = 2
+    # one cell visible in both windows; interiority is nearly equal, hysteresis decides
+    a = make_shard(0, wa, T, {1: track_of(32, 40, 6, range(T))})
+    b = make_shard(1, wb, T, {1: track_of(32, 20, 6, range(T))})
+    plan = _plan(64, 84, [wa, wb])
+    lm = {(0, 1): 1, (1, 1): 1}
+    out = list(assemble([a, b], lm, plan, T, owner_hysteresis=0.05))
+    assert out[0][1].max() == 1 and out[1][1].max() == 1
+
+
+# ------------------------------------------------------------------ bridging --------------
+def spans(**kw):
+    return {
+        g: {"first_t": f, "last_t": e, "first_c": c0, "last_c": c1}
+        for g, (f, e, c0, c1) in kw.items()
+    }
+
+
+def test_bridge_gaps_rules():
+    sp = {
+        1: dict(first_t=0, last_t=4, first_c=(10, 10, 100), last_c=(10, 10, 100)),
+        2: dict(
+            first_t=7, last_t=12, first_c=(10, 12, 100), last_c=(10, 12, 100)
+        ),  # near
+        3: dict(
+            first_t=7, last_t=12, first_c=(80, 80, 100), last_c=(80, 80, 100)
+        ),  # far
+        4: dict(
+            first_t=20, last_t=25, first_c=(10, 12, 100), last_c=(10, 12, 100)
+        ),  # gap 8
+        5: dict(first_t=8, last_t=12, first_c=(10, 11, 900), last_c=(10, 11, 900)),
+    }  # area
+    remap, n = bridge_gaps(sp, max_gap=3, max_move=3.0)
+    assert remap[1] == remap[2] and n == 1
+    assert len({remap[3], remap[4], remap[5], remap[1]}) == 4
+    remap, n = bridge_gaps(sp, max_gap=0, max_move=3.0)
+    assert n == 0 and all(remap[g] == g for g in sp)
+
+
+def test_bridge_gaps_is_one_to_one():
+    sp = {
+        1: dict(first_t=0, last_t=4, first_c=(10, 10, 100), last_c=(10, 10, 100)),
+        2: dict(first_t=0, last_t=4, first_c=(10, 14, 100), last_c=(10, 14, 100)),
+        3: dict(first_t=6, last_t=9, first_c=(10, 11, 100), last_c=(10, 11, 100)),
+    }
+    remap, n = bridge_gaps(sp, max_gap=3, max_move=10.0)
+    assert n == 1
+    assert (remap[3] == remap[1]) != (remap[3] == remap[2])  # exactly one predecessor
+
+
+def test_segments():
+    assert _segments([]) == []
+    assert _segments([3, 4, 5, 9, 10, 2]) == [(2, 5), (9, 10)]
+
+
+# ------------------------------------------------------------------ RES writer ------------
+def read_res(res_dir):
+    rows = [
+        tuple(int(v) for v in ln.split())
+        for ln in (res_dir / "res_track.txt").read_text().splitlines()
+    ]
+    masks = [tifffile.imread(p) for p in sorted(res_dir.glob("mask*.tif"))]
+    return rows, masks
+
+
+def assert_ctc_valid(rows, masks):
+    """Every row's label is on exactly its frames, rows are unique and sorted, parent is a track."""
+    labels = [r[0] for r in rows]
+    assert labels == sorted(set(labels))
+    ids = set(labels)
+    for lab, b, e, par in rows:
+        assert par == 0 or par in ids
+        for t, m in enumerate(masks):
+            assert bool((m == lab).any()) == (b <= t <= e), (lab, t)
+    for m in masks:
+        assert {int(v) for v in np.unique(m)} - {0} <= ids
+
+
+def canvases_of(script, h=80, w=80):
+    """script: {t: {gid: (cy, cx, r)}} -> callable giving a fresh generator of canvases."""
+    T = max(script) + 1
+
+    def gen():
+        for t in range(T):
+            c = np.zeros((h, w), "int32")
+            for g, (cy, cx, r) in script.get(t, {}).items():
+                c[fk.disc(h, cy, cx, r) if h == w else fk.disc(h, cy, cx, r)[:, :w]] = g
+            yield t, c, 0
+
+    return gen
+
+
+def test_write_res_bridges_a_short_gap_and_fills_it(tmp_path):
+    script = {t: {1: (40, 30 + t * 0.2, 8)} for t in range(5)}
+    script.update({t: {2: (40, 31.5 + t * 0.2, 8)} for t in range(8, 14)})
+    script.update({t: {} for t in (5, 6, 7)})
+    out = tmp_path / "res"
+    stats = write_res(
+        out,
+        canvases_of(script),
+        [f"t{i:03d}" for i in range(14)],
+        3,
+        bridge_max_gap=8,
+        bridge_max_move=5.0,
+        verbose=False,
+    )
+    rows, masks = read_res(out)
+    assert rows == [(1, 0, 13, 0)]
+    assert stats["bridged"] == 1 and stats["filled_px"] > 0 and len(masks) == 14
+    assert (masks[6] == 1).any()  # the gap holds the last mask
+    assert ((masks[6] == 1) == (masks[4] == 1)).all()
+    assert_ctc_valid(rows, masks)
+    assert sorted(p.name for p in out.glob("mask*.tif"))[0] == "mask000.tif"
+
+
+def test_write_res_without_bridging_keeps_distinct_ids_apart(tmp_path):
+    script = {t: {1: (40, 30, 8)} for t in (0, 1, 2)}
+    script.update({t: {2: (40, 30, 8)} for t in (5, 6)})
+    script.update({3: {}, 4: {}})
+    out = tmp_path / "res"
+    write_res(
+        out,
+        canvases_of(script),
+        [f"t{i:03d}" for i in range(7)],
+        3,
+        bridge_max_gap=0,
+        verbose=False,
+    )
+    rows, masks = read_res(out)
+    assert rows == [(1, 0, 2, 0), (2, 5, 6, 0)]
+    assert_ctc_valid(rows, masks)
+
+
+def test_write_res_fills_a_gap_inside_one_global_id(tmp_path):
+    # the same global id returns after a gap: it stays one track and the gap is held open
+    script = {t: {1: (40, 30, 8)} for t in (0, 1, 2, 5, 6)}
+    script.update({3: {}, 4: {}})
+    out = tmp_path / "res"
+    stats = write_res(
+        out,
+        canvases_of(script),
+        [f"t{i:03d}" for i in range(7)],
+        3,
+        bridge_max_gap=0,
+        verbose=False,
+    )
+    rows, masks = read_res(out)
+    assert rows == [(1, 0, 6, 0)] and stats["filled_px"] > 0
+    assert_ctc_valid(rows, masks)
+
+
+def test_write_res_does_not_bridge_distant_cells_and_never_overwrites_others(tmp_path):
+    script = {t: {1: (20, 20, 6)} for t in range(4)}
+    script.update({t: {2: (60, 60, 6)} for t in range(5, 9)})
+    script.update({4: {}})
+    out = tmp_path / "res"
+    write_res(
+        out,
+        canvases_of(script),
+        [f"t{i:03d}" for i in range(9)],
+        3,
+        bridge_max_gap=8,
+        bridge_max_move=2.0,
+        verbose=False,
+    )
+    rows, masks = read_res(out)
+    assert rows == [(1, 0, 3, 0), (2, 5, 8, 0)]
+    # a fill never takes a pixel that another cell holds on that frame
+    script = {t: {1: (40, 30, 8)} for t in range(3)}
+    script.update({3: {3: (40, 30, 8)}})  # another cell sits where 1 was
+    script.update({t: {1: (40, 31, 8)} for t in range(4, 6)})
+    out = tmp_path / "res2"
+    write_res(
+        out,
+        canvases_of(script),
+        [f"t{i:03d}" for i in range(6)],
+        3,
+        bridge_max_gap=8,
+        bridge_max_move=5.0,
+        verbose=False,
+    )
+    rows, masks = read_res(out)
+    assert_ctc_valid(rows, masks)
+
+
+def test_write_res_digits_and_overwrite(tmp_path):
+    out = tmp_path / "res"
+    out.mkdir()
+    (out / "stale.txt").write_text("x")
+    script = {t: {1: (40, 30, 8)} for t in range(3)}
+    write_res(out, canvases_of(script), ["a", "b", "c"], 4, verbose=False)
+    assert not (out / "stale.txt").exists()
+    assert sorted(p.name for p in out.glob("mask*.tif")) == [
+        "mask0000.tif",
+        "mask0001.tif",
+        "mask0002.tif",
+    ]
+    assert masks_dtype(out) == np.uint16
+
+
+def masks_dtype(out):
+    return tifffile.imread(next(iter(sorted(out.glob("mask*.tif"))))).dtype.type
+
+
+def test_write_res_empty_sequence(tmp_path):
+    out = tmp_path / "res"
+    write_res(
+        out,
+        canvases_of({0: {}, 1: {}}),
+        ["a", "b"],
+        3,
+        bridge_max_gap=8,
+        bridge_max_move=3.0,
+        verbose=False,
+    )
+    assert (out / "res_track.txt").read_text().strip() == ""
+    assert len(list(out.glob("mask*.tif"))) == 2
+
+
+@pytest.mark.parametrize("bad", [0])
+def test_canvas_helper_shape(bad):
+    c = next(iter(canvases_of({0: {1: (10, 10, 3)}})()))[1]
+    assert c.shape == (80, 80) and c.max() == 1
