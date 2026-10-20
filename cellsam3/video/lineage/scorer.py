@@ -99,7 +99,7 @@ class EventScorer(nn.Module):
 
 def cand_params_key(cfg: dict) -> str:
     """Key of the candidate parameters recorded in a scorer checkpoint's config."""
-    from tracking.lineage.candidates import params_key
+    from cellsam3.video.lineage.candidates import params_key
 
     return params_key(cfg["cand"])
 

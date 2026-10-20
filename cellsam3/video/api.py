@@ -1,0 +1,224 @@
+"""Array API for video tracking: numpy frames in, a tracked label volume out.
+
+    from cellsam3.video import load_video_model, track_video, write_ctc
+
+    demo = load_video_model(detector="ckpt_final_step03500.pt", backbone="soup_15_34.pt",
+                            tracker="sam3.1_multiplex.pt", lineage="lineage.pt")  # optional
+    result = track_video(demo, frames, cell_diameter=30, text_prompt="nuclear")
+    result.labels   # (T, H, W) int32, ids persistent over time
+    write_ctc(result, "01_RES")
+
+The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
+attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
+it for one call. The model and SAM 3 are imported only when a function needs them.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from cellsam3.video.config import LineageConfig, TrackingConfig, Weights, preset
+
+#: CTC masks are uint16, so a sequence can carry at most this many track labels.
+MAX_CTC_LABEL = int(np.iinfo(np.uint16).max)
+
+
+@dataclass
+class TrackedVideo:
+    """The result of `track_video`.
+
+    `labels` is `(T, H, W)` int32 (0 = background, ids persistent over time); `rows` is the
+    `(N, 4)` int64 CTC track table `(label, first, last, parent)`, parent 0 = none; `report`
+    is the run report.
+    """
+
+    labels: np.ndarray
+    rows: np.ndarray
+    report: dict = field(default_factory=dict)
+
+    @property
+    def tracks(self) -> dict:
+        """`{id: (first frame, last frame)}`."""
+        return {int(i): (int(b), int(e)) for i, b, e, _ in self.rows.tolist()}
+
+    @property
+    def parents(self) -> dict:
+        """`{id: parent id}`, 0 = no parent."""
+        return {int(i): int(p) for i, _, _, p in self.rows.tolist()}
+
+    @property
+    def n_tracks(self) -> int:
+        return int(len(self.rows))
+
+    @property
+    def n_frames(self) -> int:
+        return int(len(self.labels))
+
+    def __repr__(self) -> str:
+        n_div = int((self.rows[:, 3] > 0).sum()) if len(self.rows) else 0
+        return (
+            f"TrackedVideo(frames={self.n_frames}, shape={tuple(self.labels.shape[1:])}, "
+            f"tracks={self.n_tracks}, with_parent={n_div})"
+        )
+
+
+def load_video_model(
+    detector: str,
+    backbone: str,
+    tracker: str,
+    lineage: str | None = None,
+    max_num_objects: int = 768,
+    use_fa3: bool = False,
+):
+    """Build the tracking model from its checkpoints (see `cellsam3.video.model.build_model`).
+
+    `lineage` is the optional lineage scorer checkpoint; it is stored on the returned model as
+    `lineage_ckpt`, and `track_video` then adds parent links. Requires SAM 3 and a CUDA GPU.
+    """
+    from cellsam3.video.model import build_model
+
+    demo = build_model(
+        Weights(detector=detector, backbone=backbone, tracker=tracker),
+        max_num_objects=max_num_objects,
+        use_fa3=use_fa3,
+    )
+    demo.lineage_ckpt = str(lineage) if lineage else None
+    return demo
+
+
+def _resolve_config(
+    preset_name, config, cell_diameter, text_prompt, overrides
+) -> TrackingConfig:
+    if config is not None and preset_name is not None:
+        raise ValueError("pass either config or preset, not both")
+    if config is not None:
+        base = config
+    elif preset_name is not None:
+        base = preset(preset_name)
+    else:
+        base = TrackingConfig()
+    cfg = base.with_overrides(diameter=cell_diameter, prompt=text_prompt, **overrides)
+    cfg.validate()
+    return cfg
+
+
+def track_video(
+    demo,
+    frames,
+    *,
+    preset: str | None = None,
+    cell_diameter: float | None = None,
+    text_prompt: str | None = None,
+    config: TrackingConfig | None = None,
+    lineage: str | None = None,
+    lineage_config: LineageConfig | None = None,
+    verbose: bool = True,
+    **overrides,
+) -> TrackedVideo:
+    """Track a sequence of 2D frames -> `TrackedVideo`.
+
+    `frames` is a `(T, H, W)` array or a sequence of `(H, W)` arrays of any dtype (scaled to
+    [0, 1] as in `frames.to_gray01`); a frame that is not 2D raises `ValueError`. The config is
+    `config`, else the CTC preset named `preset`, else `TrackingConfig()`; `cell_diameter`
+    (native pixels), `text_prompt` ("wholecell" or "nuclear") and any other `TrackingConfig`
+    field passed as a keyword override it. A diameter is required. Without a text prompt the
+    preset name must imply one (see `config.prompt_for`).
+
+    Parent links are added when `lineage` (a lineage scorer checkpoint) is given, else when
+    `demo.lineage_ckpt` is set (see `load_video_model`); `lineage_config` sets that step.
+
+    The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
+    1000 frames of 1024 x 1024).
+    """
+    from cellsam3.video.config import prompt_for
+    from cellsam3.video.frames import preprocess_grays, to_gray01
+
+    cfg = _resolve_config(preset, config, cell_diameter, text_prompt, overrides)
+    if cfg.prompt is None:
+        if preset is None:
+            raise ValueError("text_prompt ('wholecell' or 'nuclear') is required")
+        prompt = prompt_for(preset)
+    else:
+        prompt = cfg.prompt
+    if not isinstance(frames, np.ndarray):
+        frames = list(frames)  # an iterator is read twice: here and by the lineage step
+    if cfg.limit_frames:
+        frames = frames[: cfg.limit_frames]
+    if not len(frames):
+        raise ValueError("no frames to track")
+    # the [0, 1] grays are needed only to preprocess; do not hold them through the run
+    prepared = preprocess_grays([to_gray01(f) for f in frames])
+    ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
+    return _track(demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose)
+
+
+def _track(
+    demo, prepared, raw_frames, cfg, prompt, lineage_ckpt, lineage_config, verbose
+) -> TrackedVideo:
+    """Shared by `track_video` and the folder runner (`run.track`).
+
+    `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
+    the images the lineage node features read (the folder runner reads them from the files, as
+    stored).
+    """
+    from cellsam3.video.sequence import prepare_model, run_sequence
+
+    t0 = time.time()
+    prepare_model(demo, cfg)
+    # the pool is read at run time, so a preset's pool applies to a model built with another
+    old_pool = getattr(demo, "max_num_objects", None)
+    demo.max_num_objects = int(cfg.max_num_objects)
+    try:
+        labels, rows, report = run_sequence(
+            demo, prepared, cfg, prompt, verbose=verbose
+        )
+    finally:
+        demo.max_num_objects = old_pool
+    if lineage_ckpt:
+        from cellsam3.video.lineage import add_parent_links
+
+        labels, rows, report["lineage"] = add_parent_links(
+            labels,
+            raw_frames,
+            Path(lineage_ckpt),
+            lineage_config or LineageConfig(),
+            verbose=verbose,
+        )
+    report["seconds"]["total"] = round(time.time() - t0, 1)
+    return TrackedVideo(labels=labels, rows=rows, report=report)
+
+
+def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
+    """Write `result` as a CTC RES folder: `mask<NNN>.tif` (uint16, zlib) and `res_track.txt`.
+
+    `digits` is the zero padding of the mask numbers, by default `max(3, len(str(T - 1)))`.
+    An existing `out_dir` is replaced. Returns `out_dir`.
+    """
+    import shutil
+
+    import tifffile
+
+    out_dir = Path(out_dir)
+    labels, rows = result.labels, result.rows
+    if labels.size and int(labels.max()) > MAX_CTC_LABEL:
+        raise ValueError(
+            f"label {int(labels.max())} does not fit a uint16 CTC mask (max {MAX_CTC_LABEL})"
+        )
+    if digits is None:
+        digits = max(3, len(str(len(labels) - 1)))
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
+    for t in range(len(labels)):
+        tifffile.imwrite(
+            out_dir / f"mask{t:0{digits}d}.tif",
+            labels[t].astype(np.uint16),
+            compression="zlib",
+        )
+    lines = [f"{lab} {b} {e} {par}" for lab, b, e, par in rows.tolist()]
+    (out_dir / "res_track.txt").write_text("\n".join(lines) + "\n")
+    return out_dir

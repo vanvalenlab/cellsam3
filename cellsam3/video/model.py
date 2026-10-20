@@ -12,7 +12,7 @@ from collections import OrderedDict
 
 import torch
 
-from tracking.config import Weights
+from cellsam3.video.config import Weights
 
 #: cell-checkpoint key prefix -> (group, prefix in the deployed model)
 _ROUTES = [

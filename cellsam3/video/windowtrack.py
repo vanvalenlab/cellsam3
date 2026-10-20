@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from tracking.window import Window, read
+from cellsam3.video.window import Window, read
 
 #: Frames kept in the predictor's per-frame mask cache before release. It only has to exceed the
 #: reordering depth of the hotstart buffer.

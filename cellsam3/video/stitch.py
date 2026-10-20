@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from tracking.windowtrack import Shard
-from tracking.window import overlap_rect
+from cellsam3.video.windowtrack import Shard
+from cellsam3.video.window import overlap_rect
 
 
 class UnionFind:

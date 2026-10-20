@@ -1,18 +1,16 @@
-"""Track one sequence: windows -> per-window SAM 3.1 videos -> stitch -> RES."""
+"""Track one sequence: windows -> per-window SAM 3.1 videos -> stitch -> label volume."""
 
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import numpy as np
 
-from tracking.assemble import assemble, write_res
-from tracking.config import TrackingConfig, prompt_for
-from tracking.frames import load_frames
-from tracking.stitch import stitch
-from tracking.window import plan_windows
-from tracking.windowtrack import (
+from cellsam3.video.assemble import assemble, assemble_labels
+from cellsam3.video.config import TrackingConfig
+from cellsam3.video.stitch import stitch
+from cellsam3.video.window import plan_windows
+from cellsam3.video.windowtrack import (
     drain_cap_counter,
     install_cap_counter,
     install_chunk_bound_fix,
@@ -59,25 +57,23 @@ def gpu_budget_gib(cfg: TrackingConfig) -> float:
 
 def run_sequence(
     demo,
-    seq_dir: Path,
-    out_dir: Path,
+    frames: list,
     cfg: TrackingConfig,
-    dataset_name: str | None = None,
+    prompt: str,
     verbose: bool = True,
-) -> dict:
-    """Track `seq_dir` with a built model and write the tracker RES (parent 0) to `out_dir`.
+):
+    """Track preprocessed frames with a built model -> `(labels, rows, report)`.
 
-    Returns a report dict. Raises on an empty sequence or when a guard refuses the run.
+    `frames` are the `(H, W, 3)` uint8 frames of `preprocess_grays`, `prompt` is the text
+    prompt ("wholecell" or "nuclear"). `labels` is `(T, H, W)` int32 and `rows` the `(N, 4)`
+    track table `(label, first, last, parent)` with parent 0 (see `assemble_labels`). Raises on
+    an empty sequence or when a guard refuses the run.
     """
     cfg.validate()
-    seq_dir, out_dir = Path(seq_dir), Path(out_dir)
     t_start = time.time()
-    frames, stems = load_frames(seq_dir, limit=cfg.limit_frames)
-    if not frames:
-        raise FileNotFoundError(f"no .tif frames in {seq_dir}")
-    prompt = cfg.prompt or prompt_for(dataset_name or seq_dir.resolve().parent.name)
+    if not len(frames):
+        raise ValueError("no frames to track")
     H, W = frames[0].shape[:2]
-    digits = max(3, len(stems[0]) - 1)
     print(f"  prompt={prompt!r}  {H}x{W}  {len(frames)} frames", flush=True)
 
     d_native = float(cfg.diameter)
@@ -172,9 +168,8 @@ def run_sequence(
     labels_map, audit = stitch(
         shards, iou_thresh=cfg.stitch_iou, min_coobs=cfg.min_coobs, verbose=verbose
     )
-    stats = write_res(
-        out_dir,
-        lambda: assemble(
+    labels, rows, stats = assemble_labels(
+        assemble(
             shards,
             labels_map,
             plan,
@@ -183,17 +178,15 @@ def run_sequence(
             owner_hysteresis=cfg.owner_hysteresis,
             min_area_canvas=cfg.min_area_canvas,
         ),
-        stems,
-        digits,
+        (len(frames), H, W),
         bridge_max_gap=cfg.bridge_max_gap,
         bridge_max_move=cfg.bridge_max_move * d_native,
         verbose=verbose,
     )
 
-    return {
+    report = {
         "native": [H, W],
         "frames": len(frames),
-        "digits": digits,
         "prompt": prompt,
         "plan": plan.to_dict(),
         "stitch": audit,
@@ -223,3 +216,4 @@ def run_sequence(
             "assemble": round(time.time() - t_track, 1),
         },
     }
+    return labels, rows, report

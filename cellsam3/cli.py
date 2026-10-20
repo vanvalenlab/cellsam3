@@ -1,8 +1,9 @@
 """Command-line entry point for CellSAM3 inference.
 
-    python cellsam3_infer.py segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
-    python cellsam3_infer.py track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
+    cellsam3 segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
+    cellsam3 track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
         --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage.pt] [--dataset NAME]
+    cellsam3 manifest
 
 Checkpoint names, sizes and checksums are listed in `deploy_manifest.json`; weights are not
 included in this repository.
@@ -13,9 +14,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from importlib import resources
 from pathlib import Path
 
-MANIFEST = Path(__file__).with_name("deploy_manifest.json")
+MANIFEST = resources.files("cellsam3") / "deploy_manifest.json"
 
 
 def _read_image(path: str):
@@ -31,7 +33,7 @@ def _read_image(path: str):
 def _segment(args: argparse.Namespace) -> int:
     import numpy as np
 
-    from inference.loader import load_model, segment
+    from cellsam3.model import load_model, segment
 
     model = load_model(args.checkpoint, device=args.device)
     labels = segment(
@@ -55,7 +57,7 @@ def _segment(args: argparse.Namespace) -> int:
 
 
 def _track(argv: list[str]) -> int:
-    from tracking.run import main
+    from cellsam3.video.run import main
 
     return main(argv)
 
@@ -83,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--device", default="cuda")
     s.add_argument("-o", "--output", default=None)
     s.set_defaults(fn=_segment)
-    sub.add_parser("track", help="track a CTC-format sequence (see tracking.run --help)")
+    sub.add_parser("track", help="track a CTC-format sequence (see cellsam3 track --help)")
     m = sub.add_parser("manifest", help="print the pinned model manifest")
     m.set_defaults(fn=_manifest)
     args = ap.parse_args(argv)

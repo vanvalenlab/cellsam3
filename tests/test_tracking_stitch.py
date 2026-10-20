@@ -1,14 +1,15 @@
-"""Cross-window stitching, canvas assembly and the RES writer, on synthetic label volumes."""
+"""Cross-window stitching, canvas assembly and the CTC writer, on synthetic label volumes."""
 
 import numpy as np
 import pytest
 import test_tracking_fakes as fk
 import tifffile
 
-from tracking.assemble import _segments, assemble, bridge_gaps, write_res
-from tracking.stitch import UnionFind, pair_agreement, stitch
-from tracking.window import SeqPlan, Window
-from tracking.windowtrack import Shard
+from cellsam3.video.api import TrackedVideo, write_ctc
+from cellsam3.video.assemble import _segments, assemble, assemble_labels, bridge_gaps
+from cellsam3.video.stitch import UnionFind, pair_agreement, stitch
+from cellsam3.video.window import SeqPlan, Window
+from cellsam3.video.windowtrack import Shard
 
 
 def make_shard(index, window, T, cells):
@@ -289,105 +290,76 @@ def canvases_of(script, h=80, w=80):
     return gen
 
 
-def test_write_res_bridges_a_short_gap_and_fills_it(tmp_path):
+def assembled(script, h=80, w=80, **kw):
+    """`assemble_labels` over a script -> (rows as tuples, list of label frames, stats)."""
+    T = max(script) + 1
+    labels, rows, stats = assemble_labels(
+        canvases_of(script, h, w)(), (T, h, w), verbose=False, **kw
+    )
+    assert labels.dtype == np.int32 and labels.shape == (T, h, w)
+    assert rows.dtype == np.int64 and rows.shape[1] == 4
+    return [tuple(r) for r in rows.tolist()], list(labels), stats
+
+
+def test_assemble_labels_bridges_a_short_gap_and_fills_it():
     script = {t: {1: (40, 30 + t * 0.2, 8)} for t in range(5)}
     script.update({t: {2: (40, 31.5 + t * 0.2, 8)} for t in range(8, 14)})
     script.update({t: {} for t in (5, 6, 7)})
-    out = tmp_path / "res"
-    stats = write_res(
-        out,
-        canvases_of(script),
-        [f"t{i:03d}" for i in range(14)],
-        3,
-        bridge_max_gap=8,
-        bridge_max_move=5.0,
-        verbose=False,
-    )
-    rows, masks = read_res(out)
+    rows, masks, stats = assembled(script, bridge_max_gap=8, bridge_max_move=5.0)
     assert rows == [(1, 0, 13, 0)]
     assert stats["bridged"] == 1 and stats["filled_px"] > 0 and len(masks) == 14
     assert (masks[6] == 1).any()  # the gap holds the last mask
     assert ((masks[6] == 1) == (masks[4] == 1)).all()
     assert_ctc_valid(rows, masks)
-    assert sorted(p.name for p in out.glob("mask*.tif"))[0] == "mask000.tif"
 
 
-def test_write_res_without_bridging_keeps_distinct_ids_apart(tmp_path):
+def test_assemble_labels_without_bridging_keeps_distinct_ids_apart():
     script = {t: {1: (40, 30, 8)} for t in (0, 1, 2)}
     script.update({t: {2: (40, 30, 8)} for t in (5, 6)})
     script.update({3: {}, 4: {}})
-    out = tmp_path / "res"
-    write_res(
-        out,
-        canvases_of(script),
-        [f"t{i:03d}" for i in range(7)],
-        3,
-        bridge_max_gap=0,
-        verbose=False,
-    )
-    rows, masks = read_res(out)
+    rows, masks, _ = assembled(script, bridge_max_gap=0)
     assert rows == [(1, 0, 2, 0), (2, 5, 6, 0)]
     assert_ctc_valid(rows, masks)
 
 
-def test_write_res_fills_a_gap_inside_one_global_id(tmp_path):
+def test_assemble_labels_fills_a_gap_inside_one_global_id():
     # the same global id returns after a gap: it stays one track and the gap is held open
     script = {t: {1: (40, 30, 8)} for t in (0, 1, 2, 5, 6)}
     script.update({3: {}, 4: {}})
-    out = tmp_path / "res"
-    stats = write_res(
-        out,
-        canvases_of(script),
-        [f"t{i:03d}" for i in range(7)],
-        3,
-        bridge_max_gap=0,
-        verbose=False,
-    )
-    rows, masks = read_res(out)
+    rows, masks, stats = assembled(script, bridge_max_gap=0)
     assert rows == [(1, 0, 6, 0)] and stats["filled_px"] > 0
     assert_ctc_valid(rows, masks)
 
 
-def test_write_res_does_not_bridge_distant_cells_and_never_overwrites_others(tmp_path):
+def test_assemble_labels_does_not_bridge_distant_cells_and_never_overwrites_others():
     script = {t: {1: (20, 20, 6)} for t in range(4)}
     script.update({t: {2: (60, 60, 6)} for t in range(5, 9)})
     script.update({4: {}})
-    out = tmp_path / "res"
-    write_res(
-        out,
-        canvases_of(script),
-        [f"t{i:03d}" for i in range(9)],
-        3,
-        bridge_max_gap=8,
-        bridge_max_move=2.0,
-        verbose=False,
-    )
-    rows, masks = read_res(out)
+    rows, masks, _ = assembled(script, bridge_max_gap=8, bridge_max_move=2.0)
     assert rows == [(1, 0, 3, 0), (2, 5, 8, 0)]
     # a fill never takes a pixel that another cell holds on that frame
     script = {t: {1: (40, 30, 8)} for t in range(3)}
     script.update({3: {3: (40, 30, 8)}})  # another cell sits where 1 was
     script.update({t: {1: (40, 31, 8)} for t in range(4, 6)})
-    out = tmp_path / "res2"
-    write_res(
-        out,
-        canvases_of(script),
-        [f"t{i:03d}" for i in range(6)],
-        3,
-        bridge_max_gap=8,
-        bridge_max_move=5.0,
-        verbose=False,
-    )
-    rows, masks = read_res(out)
+    rows, masks, _ = assembled(script, bridge_max_gap=8, bridge_max_move=5.0)
     assert_ctc_valid(rows, masks)
 
 
-def test_write_res_digits_and_overwrite(tmp_path):
+def test_assemble_labels_empty_sequence():
+    rows, masks, stats = assembled(
+        {0: {}, 1: {}}, bridge_max_gap=8, bridge_max_move=3.0
+    )
+    assert rows == [] and len(masks) == 2 and stats["tracks_written"] == 0
+
+
+def test_write_ctc_digits_overwrite_and_round_trip(tmp_path):
+    script = {t: {1: (40, 30 + t, 8), 2: (20, 60, 5)} for t in range(3)}
+    T = max(script) + 1
+    labels, rows, _ = assemble_labels(canvases_of(script)(), (T, 80, 80), verbose=False)
     out = tmp_path / "res"
     out.mkdir()
     (out / "stale.txt").write_text("x")
-    script = {t: {1: (40, 30, 8)} for t in range(3)}
-    write_res(out, canvases_of(script), ["a", "b", "c"], 4, verbose=False)
+    write_ctc(TrackedVideo(labels, rows), out, digits=4)
     assert not (out / "stale.txt").exists()
     assert sorted(p.name for p in out.glob("mask*.tif")) == [
         "mask0000.tif",
@@ -395,25 +367,27 @@ def test_write_res_digits_and_overwrite(tmp_path):
         "mask0002.tif",
     ]
     assert masks_dtype(out) == np.uint16
+    got_rows, got_masks = read_res(out)
+    assert got_rows == [tuple(r) for r in rows.tolist()]
+    assert all((m == lab).all() for m, lab in zip(got_masks, labels))
+    # default padding: at least 3 digits, more when the sequence needs them
+    write_ctc(TrackedVideo(labels, rows), out)
+    assert sorted(p.name for p in out.glob("mask*.tif"))[0] == "mask000.tif"
+    big = TrackedVideo(np.zeros((1001, 2, 2), np.int32), np.zeros((0, 4), np.int64))
+    write_ctc(big, tmp_path / "big")
+    assert (tmp_path / "big" / "mask1000.tif").exists()
+    assert (tmp_path / "big" / "res_track.txt").read_text().strip() == ""
+
+
+def test_write_ctc_refuses_labels_beyond_uint16(tmp_path):
+    labels = np.zeros((1, 2, 2), np.int32)
+    labels[0, 0, 0] = 70000
+    with pytest.raises(ValueError, match="uint16"):
+        write_ctc(TrackedVideo(labels, np.array([[70000, 0, 0, 0]])), tmp_path / "o")
 
 
 def masks_dtype(out):
     return tifffile.imread(next(iter(sorted(out.glob("mask*.tif"))))).dtype.type
-
-
-def test_write_res_empty_sequence(tmp_path):
-    out = tmp_path / "res"
-    write_res(
-        out,
-        canvases_of({0: {}, 1: {}}),
-        ["a", "b"],
-        3,
-        bridge_max_gap=8,
-        bridge_max_move=3.0,
-        verbose=False,
-    )
-    assert (out / "res_track.txt").read_text().strip() == ""
-    assert len(list(out.glob("mask*.tif"))) == 2
 
 
 @pytest.mark.parametrize("bad", [0])

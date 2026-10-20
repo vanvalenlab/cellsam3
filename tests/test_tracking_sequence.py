@@ -1,4 +1,5 @@
-"""run_sequence / track() end to end on a synthetic sequence with a stand-in predictor."""
+"""run_sequence / track_video / the folder runner end to end on synthetic sequences with a
+stand-in predictor."""
 
 import json
 
@@ -8,15 +9,16 @@ import test_tracking_fakes as fk
 import tifffile
 from scipy import ndimage
 
-from tracking import LineageConfig, TrackingConfig, Weights
-from tracking.run import track
-from tracking.sequence import (
+from cellsam3.video import LineageConfig, TrackingConfig, Weights, track_video
+from cellsam3.video.frames import preprocess_grays, to_gray01
+from cellsam3.video.run import track
+from cellsam3.video.sequence import (
     estimate_gpu_gib,
     gpu_budget_gib,
     prepare_model,
     run_sequence,
 )
-from tracking.windowtrack import install_chunk_bound_fix
+from cellsam3.video.windowtrack import install_chunk_bound_fix
 
 
 class ImageDemo(fk.FakeDemo):
@@ -51,6 +53,12 @@ def seq(tmp_path):
     return d
 
 
+@pytest.fixture(scope="module")
+def frames():
+    """The `seq` frames as the model sees them."""
+    return preprocess_grays([to_gray01(f) for f in fk.blob_frames(30, divide_at=15)])
+
+
 def parse(res):
     rows = [
         tuple(int(v) for v in ln.split())
@@ -60,17 +68,18 @@ def parse(res):
     return rows, masks
 
 
-def test_run_sequence_writes_a_valid_res(seq, tmp_path):
-    out = tmp_path / "res"
-    rep = run_sequence(ImageDemo(), seq, out, TrackingConfig(**CFG), verbose=False)
-    rows, masks = parse(out)
+def test_run_sequence_returns_a_valid_volume(frames):
+    masks, rows, rep = run_sequence(
+        ImageDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False
+    )
+    rows = [tuple(r) for r in rows.tolist()]
     assert len(masks) == 30 and rep["frames"] == 30 and rep["native"] == [128, 128]
     assert rep["plan"]["n_windows"] == 1 and rep["plan"]["side"] == 151
     # cell A all 30 frames, cell B all 30 frames (its tracker id continues into one daughter),
     # the other daughter is born at frame 15; parent column is 0 everywhere
     assert sorted((b, e) for _, b, e, _ in rows) == [(0, 29), (0, 29), (15, 29)]
     assert all(p == 0 for *_, p in rows)
-    assert masks[0].shape == (128, 128) and masks[0].dtype == np.uint16
+    assert masks.shape == (30, 128, 128) and masks.dtype == np.int32
     assert rep["restarts_total"] == 0 and not rep["windows_empty"]
     assert rep["write"]["tracks_written"] == 3
     # masks land where the discs are
@@ -78,31 +87,31 @@ def test_run_sequence_writes_a_valid_res(seq, tmp_path):
     assert masks[29][90, 98] != 0 and masks[29][90, 98] != masks[29][90, 82]
 
 
-def test_track_function_places_the_res_and_cleans_up(seq, tmp_path):
+def test_track_function_replaces_the_res(seq, tmp_path):
     out = tmp_path / "DS" / "01_RES"
     out.mkdir()
     (out / "old.txt").write_text("x")
-    work = tmp_path / "work"
     rep = track(
-        seq,
-        out,
-        Weights(),
-        TrackingConfig(**CFG),
-        demo=ImageDemo(),
-        work_dir=work,
-        verbose=False,
+        seq, out, Weights(), TrackingConfig(**CFG), demo=ImageDemo(), verbose=False
     )
     assert not (out / "old.txt").exists()
-    assert rep["output"] == {"dir": str(out), "masks": 30}
+    assert rep["output"] == {"dir": str(out), "masks": 30} and rep["digits"] == 3
     assert "total" in rep["seconds"] and "lineage" not in rep
     assert (out / "res_track.txt").exists()
-    assert not (work / "tracker_res").exists()  # moved into place
-
-
-def test_track_uses_a_temporary_work_dir_by_default(seq, tmp_path):
-    out = tmp_path / "res"
-    track(seq, out, Weights(), TrackingConfig(**CFG), demo=ImageDemo(), verbose=False)
     assert len(list(out.glob("mask*.tif"))) == 30
+
+
+def test_track_pads_the_mask_numbers_like_the_input_names(tmp_path):
+    d = tmp_path / "DS" / "01"
+    d.mkdir(parents=True)
+    for i, f in enumerate(fk.blob_frames(3)):
+        tifffile.imwrite(d / f"t{i:04d}.tif", f)
+    out = tmp_path / "res"
+    rep = track(
+        d, out, Weights(), TrackingConfig(**CFG), demo=ImageDemo(), verbose=False
+    )
+    assert rep["digits"] == 4
+    assert sorted(p.name for p in out.glob("mask*.tif"))[0] == "mask0000.tif"
 
 
 def test_prompt_comes_from_the_ctc_dataset_name(tmp_path):
@@ -110,12 +119,16 @@ def test_prompt_comes_from_the_ctc_dataset_name(tmp_path):
     fk.write_sequence(d, fk.blob_frames(12))
     demo = ImageDemo()
     cfg = TrackingConfig(diameter=12.0, chunk_when_capped=0, reseed_every=0)
-    run_sequence(
-        demo, d, tmp_path / "a", cfg, verbose=False
-    )  # N2D -> "nuclear": no error
+    rep = track(d, tmp_path / "a", Weights(), cfg, demo=demo, verbose=False)
+    assert rep["prompt"] == "nuclear"  # N2D -> nuclei
     with pytest.raises(ValueError, match="prompt"):
-        run_sequence(
-            demo, seq_with_name(tmp_path, "mydata"), tmp_path / "b", cfg, verbose=False
+        track(
+            seq_with_name(tmp_path, "mydata"),
+            tmp_path / "b",
+            Weights(),
+            cfg,
+            demo=demo,
+            verbose=False,
         )
 
 
@@ -125,32 +138,20 @@ def seq_with_name(tmp_path, name):
     return d
 
 
-def test_guards_refuse_before_tracking(seq, tmp_path):
+def test_guards_refuse_before_tracking(frames, tmp_path):
     demo = ImageDemo()
     with pytest.raises(ValueError, match="diameter"):
-        run_sequence(
-            demo, seq, tmp_path / "o", TrackingConfig(prompt="nuclear"), verbose=False
-        )
+        run_sequence(demo, frames, TrackingConfig(prompt="nuclear"), "nuclear")
     with pytest.raises(MemoryError, match="label store"):
-        run_sequence(
-            demo,
-            seq,
-            tmp_path / "o",
-            TrackingConfig(**CFG, max_store_gib=1e-6),
-            verbose=False,
-        )
+        run_sequence(demo, frames, TrackingConfig(**CFG, max_store_gib=1e-6), "nuclear")
     with pytest.raises(MemoryError, match="GPU"):
-        run_sequence(
-            demo,
-            seq,
-            tmp_path / "o",
-            TrackingConfig(**CFG, max_gpu_gib=1e-9),
-            verbose=False,
-        )
+        run_sequence(demo, frames, TrackingConfig(**CFG, max_gpu_gib=1e-9), "nuclear")
+    with pytest.raises(ValueError, match="no frames"):
+        run_sequence(demo, [], TrackingConfig(**CFG), "nuclear")
     empty = tmp_path / "empty"
     empty.mkdir()
     with pytest.raises(FileNotFoundError):
-        run_sequence(demo, empty, tmp_path / "o", TrackingConfig(**CFG), verbose=False)
+        track(empty, tmp_path / "o", Weights(), TrackingConfig(**CFG), demo=demo)
     assert demo.n_init == 0  # nothing reached the model
 
 
@@ -166,33 +167,32 @@ def test_gpu_estimate_and_budget():
     assert estimate_gpu_gib(chunked, 36, 1764, 243) == pytest.approx(65.0)
 
 
-def test_capped_window_is_retracked_in_chunks_and_the_pool_restored(seq, tmp_path):
+def test_capped_window_is_retracked_in_chunks_and_the_pool_restored(frames):
     demo = ImageDemo()
     demo.max_num_objects = 2  # the window mints 3 local ids -> pool "full"
     cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
-    rep = run_sequence(demo, seq, tmp_path / "res", cfg, verbose=False)
+    _, rows, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert rep["capped_windows"] == [0]
     assert demo.max_num_objects == 2
     # first pass is one 30-frame propagation, the re-track uses 10-frame chunks
     assert (1, 0, 30) in demo.propagations
     assert [p[2] for p in demo.propagations if p[0] > 1] == [10, 10, 10]
-    rows, _ = parse(tmp_path / "res")
     assert len(rows) >= 3
 
 
-def test_uncapped_window_keeps_the_single_pass(seq, tmp_path):
+def test_uncapped_window_keeps_the_single_pass(frames):
     demo = ImageDemo()
     cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
-    rep = run_sequence(demo, seq, tmp_path / "res", cfg, verbose=False)
+    _, _, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert rep["capped_windows"] == [] and demo.propagations == [(1, 0, 30)]
 
 
-def test_chunk_frames_mode(seq, tmp_path):
+def test_chunk_frames_mode(frames):
     demo = ImageDemo()
     cfg = TrackingConfig(**CFG, chunk_frames=12)
-    run_sequence(demo, seq, tmp_path / "res", cfg, verbose=False)
+    _, rows, _ = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert [(p[1], p[2]) for p in demo.propagations] == [(0, 12), (12, 12), (24, 6)]
-    rows, masks = parse(tmp_path / "res")
+    rows = [tuple(r) for r in rows.tolist()]
     # identities survive the seams, so still three tracks
     assert sorted((b, e) for _, b, e, _ in rows) == [(0, 29), (0, 29), (15, 29)]
 
@@ -230,9 +230,100 @@ def test_chunk_bound_fix_widens_by_one_and_clips_to_the_video():
     assert seen[-1]["max_frame_num_to_track"] == 10
 
 
-def test_report_is_json_serialisable(seq, tmp_path):
-    rep = run_sequence(
-        ImageDemo(), seq, tmp_path / "res", TrackingConfig(**CFG), verbose=False
+def test_report_is_json_serialisable(frames):
+    _, _, rep = run_sequence(
+        ImageDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False
     )
     json.dumps(rep, default=str)
     assert LineageConfig().bias == -1.0
+
+
+# ------------------------------------------------------------------ array API -------------
+def test_to_gray01_dtype_rules():
+    assert to_gray01(np.full((2, 2), 255, np.uint8)).max() == 1.0
+    assert to_gray01(np.full((2, 2), 65535, np.uint16)).max() == 1.0
+    assert to_gray01(np.full((2, 2), 32767, np.int16)).max() == 1.0
+    g = to_gray01(np.full((2, 2), 0.5, np.float64))  # float in [0, 1]: left alone
+    assert g.dtype == np.float32 and g.max() == 0.5
+    assert to_gray01(np.full((2, 2), 127.5, np.float32)).max() == 0.5  # /255
+    assert to_gray01(np.full((2, 2), 6553.5, np.float32)).max() == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="2D"):
+        to_gray01(np.zeros((2, 2, 3), np.uint8))
+
+
+def test_read_gray01_keeps_the_first_channel_of_a_file(tmp_path):
+    from PIL import Image
+
+    from cellsam3.video.frames import read_gray01
+
+    rgb = np.zeros((4, 4, 3), np.uint8)
+    rgb[..., 0] = 51
+    Image.fromarray(rgb).save(tmp_path / "t000.tif")
+    assert read_gray01(tmp_path / "t000.tif").max() == pytest.approx(0.2)
+
+
+def test_track_video_matches_the_folder_runner(seq, tmp_path):
+    blobs = fk.blob_frames(30, divide_at=15)
+    res = tmp_path / "res"
+    track(seq, res, Weights(), TrackingConfig(**CFG), demo=ImageDemo(), verbose=False)
+    rows, masks = parse(res)
+    for frames_in in (
+        np.stack(blobs),
+        blobs,
+        [b.astype(np.float32) / 65535 for b in blobs],
+    ):
+        out = track_video(
+            ImageDemo(), frames_in, config=TrackingConfig(**CFG), verbose=False
+        )
+        assert [tuple(r) for r in out.rows.tolist()] == rows
+        assert (out.labels == np.stack(masks)).all()
+    assert out.n_frames == 30 and out.n_tracks == 3 and out.tracks[1] == (0, 29)
+    assert set(out.parents.values()) == {0} and "TrackedVideo(frames=30" in repr(out)
+    assert "total" in out.report["seconds"]
+
+
+def test_track_video_arguments():
+    blobs = fk.blob_frames(12)
+    demo = ImageDemo()
+    kw = dict(chunk_when_capped=0, reseed_every=0, verbose=False)
+    with pytest.raises(ValueError, match="2D"):
+        track_video(
+            demo,
+            [np.zeros((128, 128, 3), "uint16")],
+            cell_diameter=12.0,
+            text_prompt="nuclear",
+            **kw,
+        )
+    with pytest.raises(ValueError, match="diameter"):
+        track_video(demo, blobs, text_prompt="nuclear", **kw)
+    with pytest.raises(ValueError, match="text_prompt"):
+        track_video(demo, blobs, cell_diameter=12.0, **kw)
+    with pytest.raises(ValueError, match="not both"):
+        track_video(demo, blobs, preset="PhC-C2DL-PSC", config=TrackingConfig(), **kw)
+    with pytest.raises(ValueError, match="no frames"):
+        track_video(demo, [], cell_diameter=12.0, text_prompt="nuclear", **kw)
+    assert demo.n_init == 0  # nothing reached the model
+    # a CTC preset gives the diameter and implies the prompt; keywords override it
+    out = track_video(demo, blobs, preset="Fluo-N2DL-HeLa", cell_diameter=12.0, **kw)
+    assert out.report["prompt"] == "nuclear" and out.n_tracks == 2
+    out = track_video(
+        ImageDemo(),
+        blobs,
+        cell_diameter=12.0,
+        text_prompt="nuclear",
+        limit_frames=5,
+        **kw,
+    )
+    assert out.labels.shape == (5, 128, 128)
+
+
+def test_track_video_runs_at_the_config_pool_and_restores_the_model(seq):
+    class PoolDemo(ImageDemo):
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            self.seen_pool = self.max_num_objects
+            return super().init_state(resource_path, offload_video_to_cpu)
+
+    demo = PoolDemo()  # built with the default pool of 768
+    frames = fk.blob_frames(30, divide_at=15)
+    track_video(demo, frames, config=TrackingConfig(**CFG, max_num_objects=384), verbose=False)
+    assert demo.seen_pool == 384 and demo.max_num_objects == 768

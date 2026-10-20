@@ -1,11 +1,10 @@
-"""Tests for inference.loader: preprocessing, tiling and stitching with a stub model.
+"""Tests for cellsam3.model: preprocessing, tiling and stitching with a stub model.
 
 The SAM 3 forward pass is replaced by a stub that "detects" bright disks in plane 2.
 Tests that need the real model are skipped when sam3 or weights are absent.
 """
 
 import os
-import sys
 
 import numpy as np
 import pytest
@@ -13,9 +12,7 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from inference import loader  # noqa: E402
+from cellsam3 import model as loader
 
 Q = 64
 MASK_RES = 288

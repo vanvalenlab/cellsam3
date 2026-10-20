@@ -4,23 +4,29 @@ import importlib
 import json
 import pkgutil
 import re
+import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-import test_tracking_fakes as fk  # puts the repo root on sys.path
+import test_tracking_fakes as fk
 
-import tracking
-from tracking import PRESETS, LineageConfig, TrackingConfig, Weights, preset
-from tracking.config import prompt_for
-from tracking.run import build_parser, config_from_args, main
+import cellsam3.video as tracking
+from cellsam3.video import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video.config import prompt_for
+from cellsam3.video.run import build_parser, config_from_args, main
 
 PKG_DIR = Path(tracking.__file__).parent
 
 
 def all_modules():
-    return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "tracking."))
+    return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video."))
+
+
+def test_the_package_imports_without_torch():
+    code = "import sys, cellsam3.video; assert 'torch' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=fk.ROOT)
 
 
 def test_every_module_imports_without_the_model_stack():
@@ -32,9 +38,13 @@ def test_every_module_imports_without_the_model_stack():
 
 
 def test_package_exports():
-    assert (fk.ROOT / "tracking").is_dir()
-    assert callable(tracking.track)
+    assert (fk.ROOT / "cellsam3" / "video").is_dir()
+    assert callable(tracking.track) and callable(tracking.track_video)
     assert set(tracking.__all__) >= {
+        "load_video_model",
+        "track_video",
+        "write_ctc",
+        "TrackedVideo",
         "track",
         "TrackingConfig",
         "LineageConfig",
@@ -196,7 +206,7 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
         )
         return {"ok": True}
 
-    monkeypatch.setattr("tracking.run.track", fake_track)
+    monkeypatch.setattr("cellsam3.video.run.track", fake_track)
     d = tmp_path / "PhC-C2DL-PSC" / "01"
     d.mkdir(parents=True)
     rep = tmp_path / "r" / "report.json"
@@ -228,7 +238,7 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     assert (
         captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
     )
-    assert captured["kw"]["work_dir"] == str(tmp_path / "w")
+    assert "work_dir" not in captured["kw"]  # accepted, but nothing uses it any more
     saved = json.loads(rep.read_text())
     assert saved["report"] == {"ok": True} and saved["config"] == asdict(
         captured["cfg"]
