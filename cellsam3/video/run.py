@@ -14,13 +14,26 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
-import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 
 from cellsam3.video.config import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+
+
+class _RawFrames:
+    """The raw frame files, read on demand (the lineage step reads each frame once)."""
+
+    def __init__(self, files):
+        self.files = list(files)
+
+    def __len__(self):
+        return len(self.files)
+
+    def __getitem__(self, t):
+        from cellsam3.video.frames import read_raw
+
+        return read_raw(self.files[t])
 
 
 def track(
@@ -32,17 +45,21 @@ def track(
     *,
     dataset: str | None = None,
     demo=None,
-    work_dir=None,
     verbose: bool = True,
 ) -> dict:
     """Track `input_dir` (a folder of `t*.tif` frames) and write the RES folder `output_dir`.
 
-    `weights.lineage` set -> parent links are added after tracking; unset -> every track has
-    parent 0. `demo` is an already-built model (see `cellsam3.video.model.build_model`); it is built
-    from `weights` when omitted. Intermediate files go to `work_dir` (a temporary folder by
-    default). Returns the run report.
+    The folder front end of `cellsam3.video.track_video`: frames are read from the files,
+    tracked in memory and written with `write_ctc`, the mask numbers padded like the input
+    names. `weights.lineage` set -> parent links are added after tracking; unset -> every
+    track has parent 0. `demo` is an already-built model (see
+    `cellsam3.video.model.build_model`); it is built from `weights` when omitted. The prompt is
+    `config.prompt`, else the one implied by `dataset` (default: the name of the input folder's
+    parent). Returns the run report.
     """
-    from cellsam3.video.sequence import prepare_model, run_sequence
+    from cellsam3.video.api import _track, write_ctc
+    from cellsam3.video.config import prompt_for
+    from cellsam3.video.frames import frame_number, list_frames, read_gray01
 
     config.validate()
     input_dir, output_dir = Path(input_dir), Path(output_dir)
@@ -51,44 +68,26 @@ def track(
         from cellsam3.video.model import build_model
 
         demo = build_model(weights, max_num_objects=config.max_num_objects)
-    prepare_model(demo, config)
+    files = list_frames(input_dir)
+    track_files = files[: config.limit_frames] if config.limit_frames else files
+    if not track_files:
+        raise FileNotFoundError(f"no .tif frames in {input_dir}")
+    grays = [read_gray01(f) for f in track_files]
+    prompt = config.prompt or prompt_for(dataset or input_dir.resolve().parent.name)
+    # the lineage step reads the raw files in frame-number order
+    raw = sorted(files, key=frame_number)
+    raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
-    own_tmp = None
-    if work_dir is None:
-        own_tmp = tempfile.TemporaryDirectory(prefix="tracking_")
-        work_dir = own_tmp.name
-    work_dir = Path(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        tracker_res = work_dir / "tracker_res"
-        report = run_sequence(
-            demo, input_dir, tracker_res, config, dataset_name=dataset, verbose=verbose
-        )
-        output_dir.parent.mkdir(parents=True, exist_ok=True)
-        if weights.lineage:
-            from cellsam3.video.lineage import add_parent_links
-
-            report["lineage"] = add_parent_links(
-                tracker_res,
-                input_dir,
-                Path(weights.lineage),
-                output_dir,
-                lineage or LineageConfig(),
-                verbose=verbose,
-                limit_frames=config.limit_frames,
-            )
-        else:
-            if output_dir.exists():
-                shutil.rmtree(output_dir)
-            shutil.move(str(tracker_res), str(output_dir))
-    finally:
-        if own_tmp is not None:
-            own_tmp.cleanup()
-    n_masks = len(list(output_dir.glob("mask*.tif")))
-    report["output"] = {"dir": str(output_dir), "masks": n_masks}
+    result = _track(demo, grays, raw, config, prompt, weights.lineage, lineage, verbose)
+    digits = max(3, len(track_files[0].stem) - 1)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    write_ctc(result, output_dir, digits=digits)
+    report = result.report
+    report["digits"] = digits
+    report["output"] = {"dir": str(output_dir), "masks": result.n_frames}
     report["seconds"]["total"] = round(time.time() - t0, 1)
     if verbose:
-        print(f"RES -> {output_dir} ({n_masks} masks)", flush=True)
+        print(f"RES -> {output_dir} ({result.n_frames} masks)", flush=True)
     return report
 
 
@@ -167,7 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="override the GPU memory guard (0 = 95%% of device 0)",
     )
-    g.add_argument("--work-dir", default=None, help="folder for intermediate files")
+    g.add_argument(
+        "--work-dir",
+        default=None,
+        help="unused (tracking keeps no intermediate files); accepted for old command lines",
+    )
     g.add_argument("--report", default=None, help="write the run report (JSON) here")
     return ap
 
@@ -216,7 +219,6 @@ def main(argv=None) -> int:
         cfg,
         LineageConfig(bias=a.lineage_bias),
         dataset=dataset,
-        work_dir=a.work_dir,
     )
     if a.report:
         Path(a.report).parent.mkdir(parents=True, exist_ok=True)

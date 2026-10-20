@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-from pathlib import Path
 
 import numpy as np
 
@@ -160,42 +158,22 @@ def _norm_img(img: np.ndarray) -> np.ndarray:
     return np.clip((g - lo) / max(hi - lo, 1e-6), 0.0, 1.0) * 255.0
 
 
-def _num(path: Path) -> int:
-    """Integer in the file name (mask012.tif -> 12), so 't10' sorts after 't9'."""
-    return int(re.findall(r"\d+", path.name)[-1])
-
-
-def _read_image(path: Path) -> np.ndarray:
-    import tifffile
-
-    try:
-        return tifffile.imread(str(path))
-    except Exception:  # e.g. LZW-compressed input without the imagecodecs package
-        from PIL import Image
-
-        return np.asarray(Image.open(str(path)))
-
-
 class FrameRows:
-    """`node_row(t, label)` over a RES directory and its raw images; one feature pass per frame."""
+    """`node_row(t, label)` over a label volume and its raw frames; one feature pass per frame.
 
-    def __init__(self, res_dir: Path, img_dir: Path, limit: int | None = None):
-        self.masks = sorted(Path(res_dir).glob("mask*.tif"), key=_num)
-        imgs = sorted(Path(img_dir).glob("t*.tif"), key=_num)
-        self.imgs = imgs or sorted(Path(img_dir).glob("*.tif"), key=_num)
-        if limit:  # the RES covers only the first `limit` frames (debug runs)
-            self.imgs = self.imgs[:limit]
-        if len(self.masks) != len(self.imgs):
-            raise ValueError(
-                f"{res_dir}: {len(self.masks)} masks vs {len(self.imgs)} images"
-            )
+    `raw_frames` is any sequence of the raw `(H, W)` (or `(H, W, C)`) images, indexable by
+    frame; the node features use their intensity.
+    """
+
+    def __init__(self, labels, raw_frames):
+        if len(labels) != len(raw_frames):
+            raise ValueError(f"{len(labels)} label frames vs {len(raw_frames)} images")
+        self.labels, self.raw_frames = labels, raw_frames
         self._cache: dict[int, np.ndarray] = {}
 
     def __call__(self, t: int, label: int) -> np.ndarray:
-        import tifffile
-
         if t not in self._cache:
-            lab = tifffile.imread(str(self.masks[t]))
-            img = _norm_img(_read_image(self.imgs[t]))
+            lab = self.labels[t]
+            img = _norm_img(np.asarray(self.raw_frames[t]))
             self._cache[t] = node_features(lab, img, n_rows=int(lab.max()))
         return self._cache[t][label - 1]

@@ -1,10 +1,8 @@
-"""Per-frame canvases from stitched windows, and the CTC RES writer."""
+"""Per-frame canvases from stitched windows, assembled into CTC-valid label volumes."""
 
 from __future__ import annotations
 
 import math
-import shutil
-from pathlib import Path
 
 import numpy as np
 
@@ -171,26 +169,6 @@ def bridge_gaps(spans: dict, max_gap: int, max_move: float, area_ratio: float = 
     return {g: uf.find(g) for g in spans}, n_bridged
 
 
-def _relabelled(make_canvases, remap_arr, active_by_frame):
-    """Canvases with bridged ids; a gap inside a bridged track is filled with the previous mask.
-
-    The fill never overwrites a pixel another cell claims on that frame.
-    """
-    prev = None
-    for t, canvas, conflicts in make_canvases():
-        out = remap_arr[canvas]
-        n_filled = 0
-        if prev is not None:
-            missing = active_by_frame.get(t, set()) - set(np.unique(out).tolist())
-            missing.discard(0)
-            if missing:
-                m = np.isin(prev, list(missing)) & (out == 0)
-                n_filled = int(m.sum())
-                out[m] = prev[m]
-        yield t, out, conflicts, n_filled
-        prev = out
-
-
 def _segments(ts):
     """Sorted frame list -> list of contiguous `(first, last)` runs."""
     ts = sorted(int(t) for t in ts)
@@ -206,43 +184,41 @@ def _segments(ts):
     return segs
 
 
-def write_res(
-    out_dir: Path,
-    make_canvases,
-    names: list,
-    digits: int,
+def assemble_labels(
+    canvases,
+    shape: tuple,
     bridge_max_gap: int = 0,
     bridge_max_move: float = 0.0,
     verbose: bool = True,
 ):
-    """Write `mask<NNN>.tif` and `res_track.txt` (parent column 0 on every track).
+    """Canvases -> `(labels, rows, stats)`: a CTC-valid label volume and its track table.
+
+    `canvases` yields `(t, canvas, conflicts)` for every frame (see `assemble`); `shape` is
+    `(T, H, W)`. `labels` is `(T, H, W)` int32 and `rows` is `(N, 4)` int64 with columns
+    `(label, first, last, parent)`, parent 0 on every track, sorted by label.
 
     A CTC track must be one unbroken run of frames. Fragments that agree across a short gap
     (`bridge_max_gap` frames, `bridge_max_move` pixels per frame) are joined and the gap is
     filled by holding the last mask; any remaining gap splits the track into two labels.
-    The track table is built from the masks actually emitted, never from what was intended.
+    The track table is built from the labels actually emitted, never from what was intended.
 
-    `make_canvases` is a callable returning a fresh generator: holding every canvas would cost
-    gigabytes on long sequences, and assembly is cheap to recompute.
+    The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
+    the volume is the only per-pixel state.
     """
-    import tifffile
+    labels = np.zeros(shape, "int32")
 
-    out_dir = Path(out_dir)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-
-    # pass 1: where each global id lives
+    # pass 1: store the canvases and record where each global id lives
     frames_of, first_c, last_c = {}, {}, {}
-    total_conflicts, n_written, max_id = 0, 0, 0
-    for t, canvas, conflicts in make_canvases():
+    total_conflicts, n_assembled, max_id = 0, 0, 0
+    for t, canvas, conflicts in canvases:
+        labels[t] = canvas
         for g, c in _frame_stats(canvas).items():
             frames_of.setdefault(g, []).append(t)
             first_c.setdefault(g, c)
             last_c[g] = c
             max_id = max(max_id, g)
         total_conflicts += conflicts
-        n_written += 1
+        n_assembled += 1
 
     # bridge fragments across short gaps
     n_bridged = 0
@@ -273,10 +249,20 @@ def write_res(
         for t in range(ts[0], ts[-1] + 1):
             active_by_frame.setdefault(t, set()).add(g)
 
-    # pass 2 (dry): the occupancy the fill actually produces
+    # pass 2: bridged ids, and a gap inside a bridged track filled with the previous frame's
+    # mask; the fill never overwrites a pixel another cell claims on that frame
     emitted, n_filled = {}, 0
-    for t, out, _, nf in _relabelled(make_canvases, remap_arr, active_by_frame):
-        n_filled += nf
+    for t in range(n_assembled):
+        out = remap_arr[labels[t]]
+        if t > 0:
+            missing = active_by_frame.get(t, set()) - set(np.unique(out).tolist())
+            missing.discard(0)
+            if missing:
+                prev = labels[t - 1]
+                m = np.isin(prev, list(missing)) & (out == 0)
+                n_filled += int(m.sum())
+                out[m] = prev[m]
+        labels[t] = out
         for g in np.unique(out).tolist():
             if g:
                 emitted.setdefault(int(g), []).append(t)
@@ -294,10 +280,11 @@ def write_res(
         for t in range(b, e + 1)
     }
 
-    # pass 3: write, reproducing pass 2 exactly
+    # pass 3: final labels
     n_dropped = 0
-    for t, out, _, _ in _relabelled(make_canvases, remap_arr, active_by_frame):
-        lut = np.zeros(int(out.max()) + 1, "uint16")
+    for t in range(n_assembled):
+        out = labels[t]
+        lut = np.zeros(int(out.max()) + 1, "int32")
         for g in np.unique(out).tolist():
             if not g:
                 continue
@@ -306,12 +293,12 @@ def write_res(
                 n_dropped += 1
                 continue
             lut[g] = lab
-        final = lut[out]
-        tifffile.imwrite(out_dir / f"mask{t:0{digits}d}.tif", final, compression="zlib")
+        labels[t] = lut[out]
 
-    lines = [f"{lab} {b} {e} 0" for segs in runs.values() for (lab, b, e) in segs]
-    lines.sort(key=lambda s: int(s.split()[0]))
-    (out_dir / "res_track.txt").write_text("\n".join(lines) + "\n")
+    rows = np.array(
+        sorted((lab, b, e, 0) for segs in runs.values() for (lab, b, e) in segs),
+        dtype=np.int64,
+    ).reshape(-1, 4)
 
     stats = {
         "tracks_written": next_label - 1,
@@ -325,9 +312,9 @@ def write_res(
     }
     if verbose:
         print(
-            f"  wrote {n_written} masks, {stats['tracks_written']} tracks "
+            f"  assembled {n_assembled} frames, {stats['tracks_written']} tracks "
             f"({len(remap)} ids -> {len(frames_of)} after {n_bridged} bridges, "
             f"{stats['fragments_from_gaps']} residual gap fragments, "
-            f"{stats['total_conflict_px']} seam-conflict px) -> {out_dir}"
+            f"{stats['total_conflict_px']} seam-conflict px)"
         )
-    return stats
+    return labels, rows, stats

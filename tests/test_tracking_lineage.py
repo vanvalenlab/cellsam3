@@ -1,13 +1,12 @@
-"""Parent-link step: candidates, decoding, legality, and the RES it writes."""
+"""Parent-link step: candidates, decoding, legality, and the volume and track table it emits."""
 
 import numpy as np
 import pytest
 import test_tracking_fakes as fk
-import tifffile
 import torch
 from test_tracking_sequence import ImageDemo, parse
 
-from cellsam3.video import LineageConfig, TrackingConfig, Weights
+from cellsam3.video import LineageConfig, TrackingConfig, Weights, track_video
 from cellsam3.video.lineage import add_parent_links
 from cellsam3.video.lineage.candidates import (
     MOTHER_DIM,
@@ -33,22 +32,21 @@ from cellsam3.video.run import track
 CAND = LineageConfig().cand
 
 
-def write_res(res, tracks, shape=(60, 60)):
-    """tracks: {label: {frame: (cy, cx, r)}} -> mask files + res_track.txt (parent 0)."""
-    res.mkdir(parents=True, exist_ok=True)
+def make_labels(tracks, shape=(60, 60)):
+    """tracks: {label: {frame: (cy, cx, r)}} -> `(T, H, W)` int32 volume, track rows (parent 0)."""
     T = 1 + max(t for tr in tracks.values() for t in tr)
+    labels = np.zeros((T, *shape), "int32")
     for t in range(T):
-        m = np.zeros(shape, "uint16")
         for lab, tr in tracks.items():
             if t in tr:
                 cy, cx, r = tr[t]
-                m[fk.disc(shape[0], cy, cx, r)[:, : shape[1]]] = lab
-        tifffile.imwrite(res / f"mask{t:03d}.tif", m, compression="zlib")
-    (res / "res_track.txt").write_text(
-        "\n".join(f"{lab} {min(tr)} {max(tr)} 0" for lab, tr in sorted(tracks.items()))
-        + "\n"
-    )
-    return T
+                labels[t][fk.disc(shape[0], cy, cx, r)[:, : shape[1]]] = lab
+    rows = [(lab, min(tr), max(tr), 0) for lab, tr in sorted(tracks.items())]
+    return labels, rows
+
+
+def as_tuples(rows):
+    return [tuple(r) for r in rows.tolist()]
 
 
 def dividing_tracks():
@@ -123,31 +121,23 @@ def test_node_features_means_what_the_names_say():
 
 
 # ------------------------------------------------------------------ statistics ------------
-def test_load_stats_and_lineage_roundtrip(tmp_path):
-    res = tmp_path / "res"
-    T = write_res(res, dividing_tracks())
-    stats, n = load_stats(res)
-    assert n == T == 12 and sorted(stats) == [1, 2, 3, 4]
+def test_load_stats_and_lineage_roundtrip():
+    labels, rows = make_labels(dividing_tracks())
+    stats, n = load_stats(labels)
+    assert n == len(labels) == 12 and sorted(stats) == [1, 2, 3, 4]
     assert (stats[1]["b"], stats[1]["e"]) == (0, 5) and len(stats[1]["a"]) == 6
     lin = Lineage(stats)
-    out = emit(res, tmp_path / "out", lin, n)
-    assert (out / "res_track.txt").read_text() == (res / "res_track.txt").read_text()
-    for t in range(n):
-        assert (
-            tifffile.imread(out / f"mask{t:03d}.tif")
-            == tifffile.imread(res / f"mask{t:03d}.tif")
-        ).all()
+    out, out_rows = emit(labels.copy(), lin)
+    assert as_tuples(out_rows) == rows and out_rows.dtype == np.int64
+    assert (out == labels).all()
 
 
-def test_load_stats_rejects_a_hole(tmp_path):
-    res = tmp_path / "res"
-    write_res(
-        res, {1: {0: (10, 10, 4), 1: (10, 10, 4), 3: (10, 10, 4)}, 2: {2: (30, 30, 4)}}
+def test_load_stats_rejects_a_hole():
+    labels, _ = make_labels(
+        {1: {0: (10, 10, 4), 1: (10, 10, 4), 3: (10, 10, 4)}, 2: {2: (30, 30, 4)}}
     )
     with pytest.raises(ValueError, match="contiguous"):
-        load_stats(res)
-    with pytest.raises(FileNotFoundError):
-        load_stats(tmp_path / "none")
+        load_stats(labels)
 
 
 def test_lineage_cut():
@@ -169,9 +159,8 @@ def test_lineage_cut():
 
 # ------------------------------------------------------------------ candidates ------------
 def candidate_arrays(tmp_path):
-    res = tmp_path / "res"
-    write_res(res, dividing_tracks())
-    stats, n = load_stats(res)
+    labels, _ = make_labels(dividing_tracks())
+    stats, n = load_stats(labels)
     lin = Lineage(stats)
     zero_row = lambda t, lab: np.zeros(N_FEATURES, np.float32)  # noqa: E731
     return stats, n, lin, build_groups(lin, stats, n, zero_row, dict(CAND))
@@ -204,15 +193,16 @@ def test_candidate_params_key_matches_the_checkpoint_helper(tmp_path):
     assert params_key({**CAND, "K": 9}) != params_key(CAND)
 
 
-def test_frame_rows_checks_counts_and_reads_images(tmp_path):
-    res, img = tmp_path / "res", tmp_path / "img"
-    write_res(res, dividing_tracks())
-    fk.write_sequence(img, [np.full((60, 60), 5, "uint16") for _ in range(12)])
-    rows = FrameRows(res, img)
+def test_frame_rows_checks_counts_and_reads_images():
+    labels, _ = make_labels(dividing_tracks())
+    img = np.zeros((12, 60, 60), "uint16")
+    img[:, :, :30] = 500  # the left half is bright
+    rows = FrameRows(labels, img)
+    F = {n: i for i, n in enumerate(FEATURE_NAMES)}
     assert rows(0, 1).shape == (N_FEATURES,) and rows(0, 1)[0] > 0
-    fk.write_sequence(tmp_path / "img3", [np.zeros((60, 60), "uint16")] * 3)
-    with pytest.raises(ValueError, match="masks vs"):
-        FrameRows(res, tmp_path / "img3")
+    assert rows(0, 4)[F["int_mean"]] == 0 and rows(0, 1)[F["int_mean"]] > 0
+    with pytest.raises(ValueError, match="label frames vs"):
+        FrameRows(labels, [np.zeros((60, 60), "uint16")] * 3)
 
 
 # ------------------------------------------------------------------ decoding --------------
@@ -280,8 +270,9 @@ def test_decode_sequence_writes_the_scripted_division(tmp_path):
     assert lin.segs[2]["parent"] == 1 and lin.segs[3]["parent"] == 1
     assert lin.segs[1]["parent"] == 0 and lin.segs[4]["parent"] == 0
     assert check_lineage(lin, stats) == []
-    out = emit(tmp_path / "res", tmp_path / "out", lin, n)
-    rows, masks = parse(out)
+    labels, _ = make_labels(dividing_tracks())
+    _, rows = emit(labels, lin)
+    rows = as_tuples(rows)
     assert (2, 6, 11, 1) in rows and (3, 6, 11, 1) in rows and (1, 0, 5, 0) in rows
     # a bias above the score removes the event
     lin, chosen, _ = decode_sequence(c, lg, stats, bias=6.0)
@@ -290,13 +281,12 @@ def test_decode_sequence_writes_the_scripted_division(tmp_path):
 
 def test_carry_event_cuts_a_living_mother(tmp_path):
     # mother 1 survives past frame 6 and a single newborn 2 appears next to her
-    res = tmp_path / "res"
     tracks = {
         1: {t: (30, 24, 8) for t in range(12)},
         2: {t: (30, 40, 6) for t in range(6, 12)},
     }
-    write_res(res, tracks)
-    stats, n = load_stats(res)
+    before, _ = make_labels(tracks)
+    stats, n = load_stats(before)
     lin0 = Lineage(stats)
     c = build_groups(
         lin0, stats, n, lambda t, lab: np.zeros(N_FEATURES, np.float32), dict(CAND)
@@ -312,12 +302,10 @@ def test_carry_event_cuts_a_living_mother(tmp_path):
         "parent": 1,
     }
     assert lin.segs[2]["parent"] == 1
-    out = emit(res, tmp_path / "out", lin, n)
-    rows, masks = parse(out)
-    assert sorted(rows) == [(1, 0, 5, 0), (2, 6, 11, 1), (3, 6, 11, 1)]
+    masks, rows = emit(before.copy(), lin)
+    assert as_tuples(rows) == [(1, 0, 5, 0), (2, 6, 11, 1), (3, 6, 11, 1)]
     # mask pixels did not move: only the tail's label changed
-    for t in range(n):
-        assert ((masks[t] > 0) == (tifffile.imread(res / f"mask{t:03d}.tif") > 0)).all()
+    assert ((masks > 0) == (before > 0)).all()
     assert (masks[8][fk.disc(60, 30, 24, 8)[:, :60]] == 3).all()
 
 
@@ -376,19 +364,21 @@ def test_predict_shapes_and_permutation_invariance(tmp_path):
 
 # ------------------------------------------------------------------ whole step ------------
 def test_add_parent_links_extreme_biases(tmp_path):
-    res, img, ck = tmp_path / "res", tmp_path / "img", tiny_ckpt(tmp_path / "ck.pt")
-    T = write_res(res, dividing_tracks())
-    fk.write_sequence(img, [np.full((60, 60), 7, "uint16") for _ in range(T)])
+    ck = tiny_ckpt(tmp_path / "ck.pt")
+    before, rows0 = make_labels(dividing_tracks())
+    img = np.full(before.shape, 7, "uint16")
     # a bias far above every score keeps all tracks parentless
-    out = tmp_path / "none"
-    info = add_parent_links(res, img, ck, out, LineageConfig(bias=1e4), verbose=False)
+    _, rows, info = add_parent_links(
+        before.copy(), img, ck, LineageConfig(bias=1e4), verbose=False
+    )
     assert info["events"] == 0 and info["groups"] > 0
-    assert (out / "res_track.txt").read_text() == (res / "res_track.txt").read_text()
+    assert as_tuples(rows) == rows0
     # a bias far below every score accepts every event the constraints allow
-    out = tmp_path / "all"
-    info = add_parent_links(res, img, ck, out, LineageConfig(bias=-1e4), verbose=False)
+    masks, rows, info = add_parent_links(
+        before.copy(), img, ck, LineageConfig(bias=-1e4), verbose=False
+    )
     assert info["events"] >= 1 and info["solver"] == "milp"
-    rows, masks = parse(out)
+    rows = as_tuples(rows)
     ids = {r[0] for r in rows}
     byid = {r[0]: r for r in rows}
     kids = {}
@@ -401,24 +391,20 @@ def test_add_parent_links_extreme_biases(tmp_path):
     assert kids and all(
         len(v) == 2 for v in kids.values()
     )  # each parent has exactly two children
-    for t, m in enumerate(masks):  # pixels unchanged
-        assert ((m > 0) == (tifffile.imread(res / f"mask{t:03d}.tif") > 0)).all()
+    assert ((masks > 0) == (before > 0)).all()  # pixels unchanged
     for lab, b, e, par in rows:  # tracks are contiguous and present
         for t, m in enumerate(masks):
             assert bool((m == lab).any()) == (b <= t <= e)
 
 
 def test_add_parent_links_rejects_a_mismatched_checkpoint(tmp_path):
-    res, img = tmp_path / "res", tmp_path / "img"
-    T = write_res(res, dividing_tracks())
-    fk.write_sequence(img, [np.zeros((60, 60), "uint16")] * T)
+    labels, _ = make_labels(dividing_tracks())
     ck = tiny_ckpt(tmp_path / "ck.pt")
     with pytest.raises(ValueError, match="candidate parameters"):
         add_parent_links(
-            res,
-            img,
+            labels,
+            np.zeros(labels.shape, "uint16"),
             ck,
-            tmp_path / "o",
             LineageConfig(cand={**CAND, "K": 5}),
             verbose=False,
         )
@@ -446,3 +432,26 @@ def test_track_with_a_lineage_checkpoint(tmp_path):
     assert any(par for *_, par in rows) and len(masks) == 30
     ids = {r[0] for r in rows}
     assert all(par in ids for *_, par in rows if par)
+
+
+def test_track_video_takes_the_lineage_from_the_model_or_the_argument(tmp_path):
+    frames = fk.blob_frames(30, divide_at=15)
+    ck = str(tiny_ckpt(tmp_path / "ck.pt"))
+    kw = dict(
+        cell_diameter=12.0,
+        text_prompt="nuclear",
+        chunk_when_capped=0,
+        reseed_every=0,
+        lineage_config=LineageConfig(bias=-1e4),
+        verbose=False,
+    )
+    plain = track_video(ImageDemo(), frames, **kw)
+    assert "lineage" not in plain.report and not any(plain.parents.values())
+    demo = ImageDemo()
+    demo.lineage_ckpt = ck  # what load_video_model(..., lineage=ck) stores
+    linked = track_video(demo, frames, **kw)
+    assert linked.report["lineage"]["events"] >= 1 and any(linked.parents.values())
+    assert set(linked.parents.values()) - {0} <= set(linked.tracks)
+    # the argument overrides the model's checkpoint
+    again = track_video(ImageDemo(), frames, lineage=ck, **kw)
+    assert (again.labels == linked.labels).all() and (again.rows == linked.rows).all()

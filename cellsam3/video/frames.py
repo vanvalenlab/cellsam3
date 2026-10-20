@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -13,20 +14,48 @@ NORM_SAMPLE = 12  # frames sampled to derive the sequence-wide intensity range
 CHANNEL = 2  # single-channel images go into plane 2 of the 3-plane input
 
 
-def read_gray01(path) -> np.ndarray:
-    """(H, W) float32 in [0, 1] from one frame, scaled by the range of its dtype.
+def to_gray01(a) -> np.ndarray:
+    """(H, W) float32 in [0, 1] from one 2D frame of any dtype.
 
-    Read through PIL so that LZW-compressed TIFFs open without extra codecs.
+    Integer frames are divided by the maximum of their dtype. Float frames whose maximum is at
+    most 1.5 are left alone; otherwise they are divided by 255, or by 65535 when the maximum
+    is above 255. Raises `ValueError` when the frame is not 2D.
     """
-    a = np.asarray(Image.open(str(path)))
-    if a.ndim == 3:
-        a = a[..., 0]
+    a = np.asarray(a)
+    if a.ndim != 2:
+        raise ValueError(f"expected a 2D (H, W) frame, got shape {a.shape}")
     if np.issubdtype(a.dtype, np.integer):
         return a.astype(np.float32) / float(np.iinfo(a.dtype).max)
     a = a.astype(np.float32)
     if a.max() > 1.5:  # float images already in [0, 1] are left alone
         a = a / 65535.0 if a.max() > 255 else a / 255.0
     return a
+
+
+def read_gray01(path) -> np.ndarray:
+    """`to_gray01` of one frame file; a multi-channel file gives its first channel.
+
+    Read through PIL so that LZW-compressed TIFFs open without extra codecs.
+    """
+    a = np.asarray(Image.open(str(path)))
+    if a.ndim == 3:
+        a = a[..., 0]
+    return to_gray01(a)
+
+
+def read_raw(path) -> np.ndarray:
+    """One frame file as stored (all channels), for the lineage node features."""
+    import tifffile
+
+    try:
+        return tifffile.imread(str(path))
+    except Exception:  # e.g. LZW-compressed input without the imagecodecs package
+        return np.asarray(Image.open(str(path)))
+
+
+def frame_number(path) -> int:
+    """Integer in the file name (t012.tif -> 12), so 't10' sorts after 't9'."""
+    return int(re.findall(r"\d+", Path(path).name)[-1])
 
 
 def _clahe_hwc(img_f32: np.ndarray) -> np.ndarray:
@@ -65,16 +94,7 @@ def preprocess_grays(grays, channel: int = CHANNEL) -> list:
     return out
 
 
-def load_frames(seq_dir, limit: int | None = None):
-    """CTC tif sequence -> (list of (H, W, 3) uint8 frames, list of file stems).
-
-    Frames keep their native resolution. Returns two empty lists when the folder has no tifs.
-    """
+def list_frames(seq_dir) -> list[Path]:
+    """The frame files of a CTC sequence folder: `t*.tif`, else any `*.tif`, sorted by name."""
     seq_dir = Path(seq_dir)
-    files = sorted(seq_dir.glob("t*.tif")) or sorted(seq_dir.glob("*.tif"))
-    if limit:
-        files = files[:limit]
-    if not files:
-        return [], []
-    frames = preprocess_grays([read_gray01(f) for f in files])
-    return frames, [f.stem for f in files]
+    return sorted(seq_dir.glob("t*.tif")) or sorted(seq_dir.glob("*.tif"))

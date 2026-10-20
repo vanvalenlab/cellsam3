@@ -1,4 +1,4 @@
-"""Track statistics and the editable lineage over a RES directory.
+"""Track statistics and the editable lineage over a `(T, H, W)` label volume.
 
 A lineage is a set of segments, each a contiguous frame range of one base label. A division
 only ever cuts a segment; mask pixels never move.
@@ -6,26 +6,17 @@ only ever cuts a segment; mask pixels never move.
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
-
 import numpy as np
 
 
-def load_stats(res_dir: Path):
-    """`({label: {'b','e','a','cy','cx'}}, n_frames)` from the `mask*.tif` files of a RES.
+def load_stats(labels):
+    """`({label: {'b','e','a','cy','cx'}}, n_frames)` from a `(T, H, W)` label volume.
 
     `a[i]`, `cy[i]`, `cx[i]` are the area and centroid at frame `b + i`. Tracks must be
     contiguous in time; a hole raises, because every array index downstream assumes it.
     """
-    import tifffile
-
-    tifs = sorted(Path(res_dir).glob("mask*.tif"))
-    if not tifs:
-        raise FileNotFoundError(f"no mask*.tif in {res_dir}")
     acc: dict[int, dict] = {}
-    for t, p in enumerate(tifs):
-        lab = tifffile.imread(str(p))
+    for t, lab in enumerate(labels):
         flat = lab.ravel()
         n = int(flat.max()) + 1 if flat.size else 1
         if n <= 1:
@@ -51,7 +42,7 @@ def load_stats(res_dir: Path):
         ts = [x[0] for x in fr]
         if ts != list(range(ts[0], ts[-1] + 1)):
             raise ValueError(
-                f"label {lab} is not contiguous in {res_dir}: {ts[:5]}..{ts[-5:]}"
+                f"label {lab} is not contiguous in time: {ts[:5]}..{ts[-5:]}"
             )
         stats[lab] = {
             "b": ts[0],
@@ -60,7 +51,7 @@ def load_stats(res_dir: Path):
             "cy": np.array([x[2] for x in fr]),
             "cx": np.array([x[3] for x in fr]),
         }
-    return stats, len(tifs)
+    return stats, len(labels)
 
 
 def A(stats, lab, t):
@@ -131,30 +122,20 @@ class Lineage:
         return np.array(rows, dtype=int)
 
 
-def emit(res_dir: Path, out_dir: Path, lin: Lineage, n_frames: int) -> Path:
-    """Write the RES that `lin` describes: relabelled masks and the track table."""
-    import tifffile
+def emit(labels, lin: Lineage):
+    """Apply `lin` to `labels` -> `(labels, rows)`: the relabelled volume and its track table.
 
-    out_dir = Path(out_dir)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-    tifs = sorted(Path(res_dir).glob("mask*.tif"))
-    mapf = lin.frame_map(n_frames)
-    for t, p in enumerate(tifs):
-        lab = tifffile.imread(str(p))
-        mt = mapf[t]
-        changed = {k: v for k, v in mt.items() if k != v}
+    `labels` is relabelled in place, frame by frame, so no second volume is allocated. `rows`
+    is `(N, 4)` int64 `(label, first, last, parent)`, sorted by label.
+    """
+    mapf = lin.frame_map(len(labels))
+    for t in range(len(labels)):
+        lab = labels[t]
+        changed = {k: v for k, v in mapf[t].items() if k != v}
         if changed:
             lut = np.arange(int(lab.max()) + 1, dtype=np.int64)
             for k, v in changed.items():
                 if k < len(lut):
                     lut[k] = v
-            lab = lut[lab]
-        tifffile.imwrite(
-            str(out_dir / p.name), lab.astype(np.uint16), compression="zlib"
-        )
-    with open(out_dir / "res_track.txt", "w") as fh:
-        for label, b, e, par in lin.comp_tracks().tolist():
-            fh.write(f"{label} {b} {e} {par}\n")
-    return out_dir
+            labels[t] = lut[lab]
+    return labels, lin.comp_tracks().astype(np.int64).reshape(-1, 4)

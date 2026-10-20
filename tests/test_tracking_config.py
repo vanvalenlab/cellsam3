@@ -4,6 +4,7 @@ import importlib
 import json
 import pkgutil
 import re
+import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -23,6 +24,11 @@ def all_modules():
     return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video."))
 
 
+def test_the_package_imports_without_torch():
+    code = "import sys, cellsam3.video; assert 'torch' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=fk.ROOT)
+
+
 def test_every_module_imports_without_the_model_stack():
     names = all_modules()
     assert len(names) >= 15
@@ -33,8 +39,12 @@ def test_every_module_imports_without_the_model_stack():
 
 def test_package_exports():
     assert (fk.ROOT / "cellsam3" / "video").is_dir()
-    assert callable(tracking.track)
+    assert callable(tracking.track) and callable(tracking.track_video)
     assert set(tracking.__all__) >= {
+        "load_video_model",
+        "track_video",
+        "write_ctc",
+        "TrackedVideo",
         "track",
         "TrackingConfig",
         "LineageConfig",
@@ -228,7 +238,7 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     assert (
         captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
     )
-    assert captured["kw"]["work_dir"] == str(tmp_path / "w")
+    assert "work_dir" not in captured["kw"]  # accepted, but nothing uses it any more
     saved = json.loads(rep.read_text())
     assert saved["report"] == {"ok": True} and saved["config"] == asdict(
         captured["cfg"]
