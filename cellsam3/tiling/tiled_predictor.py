@@ -6,7 +6,7 @@ Runs CellSAM3 inference on large images using tiling and stitching.
 
 import logging
 import numpy as np
-from typing import List, Optional, Tuple, Union, Callable, TYPE_CHECKING
+from typing import List, Tuple, Union, Callable, TYPE_CHECKING
 
 # Lazy import torch - only needed at runtime for actual inference
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ except ImportError:
         return iterable
 
 from .tile_generator import TileGenerator, TileInfo
-from .stitcher import MaskStitcher, TileResult, stitch_tile_masks
+from .stitcher import TileResult, stitch_tile_masks
 
 logger = logging.getLogger(__name__)
 

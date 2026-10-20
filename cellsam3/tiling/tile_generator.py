@@ -6,7 +6,7 @@ images larger than the model's native input size (1008x1008 for SAM3).
 """
 
 from dataclasses import dataclass
-from typing import List, Tuple, Iterator
+from typing import List, Tuple
 
 
 @dataclass

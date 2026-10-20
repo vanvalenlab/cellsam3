@@ -96,9 +96,9 @@ def track(
     return report
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Track a CTC image sequence and write a CTC RES folder."
+        prog=prog, description="Track a CTC image sequence and write a CTC RES folder."
     )
     ap.add_argument(
         "--input", required=True, help="sequence folder with the t*.tif frames"
@@ -206,8 +206,8 @@ def config_from_args(a: argparse.Namespace) -> tuple[TrackingConfig, str | None]
     return cfg, dataset
 
 
-def main(argv=None) -> int:
-    a = build_parser().parse_args(argv)
+def main(argv=None, prog: str | None = None) -> int:
+    a = build_parser(prog).parse_args(argv)
     cfg, dataset = config_from_args(a)
     # expandable segments avoid allocator fragmentation across the many windows of a sequence
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")

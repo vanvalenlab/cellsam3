@@ -8,7 +8,7 @@ by matching overlapping masks in adjacent tiles using IoU.
 import logging
 import numpy as np
 from dataclasses import dataclass
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple
 
 from .tile_generator import TileInfo, TileGenerator, OverlapRegion
 

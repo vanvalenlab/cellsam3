@@ -40,7 +40,7 @@ Correctness conditions
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, List, Tuple
 
 import numpy as np
 from scipy import ndimage
