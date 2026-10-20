@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 
-from tracking.window import (
+from cellsam3.video.window import (
     Window,
     coverage_gaps,
     interiority,
@@ -13,7 +13,7 @@ from tracking.window import (
     read,
     side_for_target,
 )
-from tracking.windowtrack import INIT_CANDIDATES, link_iou, track_window
+from cellsam3.video.windowtrack import INIT_CANDIDATES, link_iou, track_window
 
 SIDE = 64
 

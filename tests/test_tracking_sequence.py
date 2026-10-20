@@ -8,15 +8,15 @@ import test_tracking_fakes as fk
 import tifffile
 from scipy import ndimage
 
-from tracking import LineageConfig, TrackingConfig, Weights
-from tracking.run import track
-from tracking.sequence import (
+from cellsam3.video import LineageConfig, TrackingConfig, Weights
+from cellsam3.video.run import track
+from cellsam3.video.sequence import (
     estimate_gpu_gib,
     gpu_budget_gib,
     prepare_model,
     run_sequence,
 )
-from tracking.windowtrack import install_chunk_bound_fix
+from cellsam3.video.windowtrack import install_chunk_bound_fix
 
 
 class ImageDemo(fk.FakeDemo):

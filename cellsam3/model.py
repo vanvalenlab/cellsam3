@@ -44,8 +44,6 @@ CLAHE_TILE_GRID = (64, 64)
 ZOOM_RANGE = (0.1, 8.0)
 DEFAULT_PATCHES = ("fa3", "fused_mlp_dtype")
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-
 
 # ---------------------------------------------------------------------------
 # Paths and SAM 3 import
@@ -78,12 +76,9 @@ def _default_bpe_path(
 # ---------------------------------------------------------------------------
 def _apply_fa3() -> None:
     """Enable FlashAttention 3 in the image builder. Skipped on unsupported hardware."""
-    try:
-        fa3_patch = importlib.import_module("fa3_patch")
-    except ImportError:
-        sys.path.insert(0, str(_REPO_ROOT))
-        fa3_patch = importlib.import_module("fa3_patch")
-    fa3_patch.apply()
+    from cellsam3 import _fa3
+
+    _fa3.apply()
 
 
 def _apply_fused_mlp_dtype() -> None:
@@ -523,7 +518,7 @@ def segment(
     """
     import torch
 
-    from .halo_tiled_predictor import HaloTiledPredictor
+    from cellsam3.tiling.halo_tiled_predictor import HaloTiledPredictor
 
     img = to_three_channel(image)
     orig_hw = img.shape[:2]

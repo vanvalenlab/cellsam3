@@ -10,11 +10,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tracking.config import LineageConfig
-from tracking.lineage.candidates import FrameRows, build_groups, params_key
-from tracking.lineage.decode import decode_sequence
-from tracking.lineage.frontier import Lineage, emit, load_stats
-from tracking.lineage.scorer import cand_params_key, load_checkpoint, predict
+from cellsam3.video.config import LineageConfig
+from cellsam3.video.lineage.candidates import FrameRows, build_groups, params_key
+from cellsam3.video.lineage.decode import decode_sequence
+from cellsam3.video.lineage.frontier import Lineage, emit, load_stats
+from cellsam3.video.lineage.scorer import cand_params_key, load_checkpoint, predict
 
 
 def add_parent_links(

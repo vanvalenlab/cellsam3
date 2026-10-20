@@ -7,12 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
-from tracking.assemble import assemble, write_res
-from tracking.config import TrackingConfig, prompt_for
-from tracking.frames import load_frames
-from tracking.stitch import stitch
-from tracking.window import plan_windows
-from tracking.windowtrack import (
+from cellsam3.video.assemble import assemble, write_res
+from cellsam3.video.config import TrackingConfig, prompt_for
+from cellsam3.video.frames import load_frames
+from cellsam3.video.stitch import stitch
+from cellsam3.video.window import plan_windows
+from cellsam3.video.windowtrack import (
     drain_cap_counter,
     install_cap_counter,
     install_chunk_bound_fix,

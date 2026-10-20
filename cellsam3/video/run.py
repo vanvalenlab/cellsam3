@@ -1,6 +1,6 @@
 """Track a CTC-format image sequence and write a CTC RES folder.
 
-    python -m tracking.run --input DATA/Fluo-N2DL-HeLa/01 --output DATA/Fluo-N2DL-HeLa/01_RES \
+    python -m cellsam3.video.run --input DATA/Fluo-N2DL-HeLa/01 --output DATA/Fluo-N2DL-HeLa/01_RES \
         --weights detector.pt --backbone-ckpt backbone.pt --tracker-ckpt sam3.1_multiplex.pt \
         [--lineage-ckpt lineage.pt]
 
@@ -20,7 +20,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from tracking.config import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video.config import PRESETS, LineageConfig, TrackingConfig, Weights, preset
 
 
 def track(
@@ -38,17 +38,17 @@ def track(
     """Track `input_dir` (a folder of `t*.tif` frames) and write the RES folder `output_dir`.
 
     `weights.lineage` set -> parent links are added after tracking; unset -> every track has
-    parent 0. `demo` is an already-built model (see `tracking.model.build_model`); it is built
+    parent 0. `demo` is an already-built model (see `cellsam3.video.model.build_model`); it is built
     from `weights` when omitted. Intermediate files go to `work_dir` (a temporary folder by
     default). Returns the run report.
     """
-    from tracking.sequence import prepare_model, run_sequence
+    from cellsam3.video.sequence import prepare_model, run_sequence
 
     config.validate()
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     t0 = time.time()
     if demo is None:
-        from tracking.model import build_model
+        from cellsam3.video.model import build_model
 
         demo = build_model(weights, max_num_objects=config.max_num_objects)
     prepare_model(demo, config)
@@ -66,7 +66,7 @@ def track(
         )
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         if weights.lineage:
-            from tracking.lineage import add_parent_links
+            from cellsam3.video.lineage import add_parent_links
 
             report["lineage"] = add_parent_links(
                 tracker_res,

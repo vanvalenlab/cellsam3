@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from tracking.lineage.features import N_FEATURES, node_features
-from tracking.lineage.frontier import A, C, Lineage, diam
+from cellsam3.video.lineage.features import N_FEATURES, node_features
+from cellsam3.video.lineage.frontier import A, C, Lineage, diam
 
 MOTHER_DIM = N_FEATURES + 2
 OPT_DIM = N_FEATURES + 6

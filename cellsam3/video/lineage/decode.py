@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from tracking.lineage.frontier import Lineage
+from cellsam3.video.lineage.frontier import Lineage
 
 try:
     from scipy.optimize import Bounds, LinearConstraint, milp as _milp

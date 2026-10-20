@@ -5,10 +5,10 @@ import pytest
 import test_tracking_fakes as fk
 import tifffile
 
-from tracking.assemble import _segments, assemble, bridge_gaps, write_res
-from tracking.stitch import UnionFind, pair_agreement, stitch
-from tracking.window import SeqPlan, Window
-from tracking.windowtrack import Shard
+from cellsam3.video.assemble import _segments, assemble, bridge_gaps, write_res
+from cellsam3.video.stitch import UnionFind, pair_agreement, stitch
+from cellsam3.video.window import SeqPlan, Window
+from cellsam3.video.windowtrack import Shard
 
 
 def make_shard(index, window, T, cells):

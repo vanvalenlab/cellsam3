@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cellsam3"
+version = "0.1.0"
+authors = [{ name = "Van Valen Lab", email = "vanvalenlab@gmail.com" }]
+description = "SAM 3 fine-tuned for cell segmentation and tracking in microscopy"
+requires-python = ">=3.10"
+# BASE = enough to import the package, read the manifest and parse the CLI. Running the model
+# needs the `local` extra. SAM 3 itself is not on PyPI: install it separately (commit
+# 9f22cb9), or point CELLSAM3_SAM3_PATH at a source checkout.
+dependencies = [
+    "numpy",
+    "scipy",
+    "Pillow",
+    "tifffile",
+]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+
+[project.optional-dependencies]
+# Run the model in this process (CUDA). numpy is pinned <2 because SAM 3 requires it, which
+# cascades to opencv<4.10. Install the torch build that matches your CUDA first.
+local = [
+    "torch>=2.8",
+    "opencv-python-headless<4.10",
+    "scikit-image>=0.20",
+    "numpy<2",
+]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[project.scripts]
+cellsam3 = "cellsam3.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cellsam3*"]
+
+[tool.setuptools.package-data]
+cellsam3 = ["deploy_manifest.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

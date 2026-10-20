@@ -7,9 +7,9 @@ import tifffile
 import torch
 from test_tracking_sequence import ImageDemo, parse
 
-from tracking import LineageConfig, TrackingConfig, Weights
-from tracking.lineage import add_parent_links
-from tracking.lineage.candidates import (
+from cellsam3.video import LineageConfig, TrackingConfig, Weights
+from cellsam3.video.lineage import add_parent_links
+from cellsam3.video.lineage.candidates import (
     MOTHER_DIM,
     OPT_DIM,
     PAIR_DIM,
@@ -18,17 +18,17 @@ from tracking.lineage.candidates import (
     pair_feats,
     params_key,
 )
-from tracking.lineage.decode import (
+from cellsam3.video.lineage.decode import (
     apply_base_events,
     build_events,
     check_lineage,
     decode,
     decode_sequence,
 )
-from tracking.lineage.features import FEATURE_NAMES, N_FEATURES, node_features
-from tracking.lineage.frontier import Lineage, emit, load_stats
-from tracking.lineage.scorer import EventScorer, cand_params_key, predict
-from tracking.run import track
+from cellsam3.video.lineage.features import FEATURE_NAMES, N_FEATURES, node_features
+from cellsam3.video.lineage.frontier import Lineage, emit, load_stats
+from cellsam3.video.lineage.scorer import EventScorer, cand_params_key, predict
+from cellsam3.video.run import track
 
 CAND = LineageConfig().cand
 

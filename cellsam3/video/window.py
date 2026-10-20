@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from tracking.config import MODEL_INPUT, TARGET_DIAM
+from cellsam3.video.config import MODEL_INPUT, TARGET_DIAM
 
 MIN_SIDE = 64  # below this a window holds less than one cell
 MIN_OVERLAP = TARGET_DIAM / MODEL_INPUT  # overlap must exceed one cell diameter

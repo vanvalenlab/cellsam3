@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from tracking.stitch import UnionFind
-from tracking.window import SeqPlan, Window, interiority
+from cellsam3.video.stitch import UnionFind
+from cellsam3.video.window import SeqPlan, Window, interiority
 
 
 def _bbox_interiority(lab: np.ndarray, n_local: int, win: Window, H: int, W: int):
