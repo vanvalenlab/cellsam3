@@ -10,21 +10,32 @@
       "bytes": 3681350925,
       "sha256": "6e1c9d20549ec55796bcf8b51ebee2c6ab8c78961c5b4707d660186c7d459e84",
       "note": "Final-tier run (train+validation, 12,248 clips), step 3500, includes tracker.model.* weights. Passed as `--weights` to `track`.",
-      "used_by": ["track"]
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "detector"
     },
     "detector": {
       "file": "soup_15_34.pt",
       "bytes": 3489203611,
       "sha256": "a3f0443cd9f0af5c1349a84b07fe84ba4fdce0d4c31ed60abf7f5d0a9725a6a8",
       "note": "Weight average of epochs 15-34. Passed as `--backbone-ckpt` to `track` and `--checkpoint` to `segment`.",
-      "used_by": ["segment", "track"]
+      "used_by": [
+        "segment",
+        "track"
+      ],
+      "load_video_model_kwarg": "backbone",
+      "load_model_arg": "path"
     },
     "sam3_multiplex": {
       "file": "sam3.1_multiplex.pt",
       "source": "huggingface.co/facebook/sam3.1 (gated; accept Meta's license)",
       "sha256": null,
       "note": "Stock SAM 3.1 multiplex checkpoint. Passed as `--tracker-ckpt` to `track`.",
-      "used_by": ["track"]
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "tracker"
     },
     "lineage": {
       "file": "final_transformer/ckpt.pt",
@@ -32,7 +43,11 @@
       "version": "v3 fold F",
       "sha256": null,
       "note": "Optional. Without it every track has parent 0.",
-      "used_by": ["track"]
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "lineage"
     }
-  }
+  },
+  "naming_note": "Manifest keys name the training role; load_video_model kwargs name the slot in the deployed graph. They differ: see load_video_model_kwarg."
 }
