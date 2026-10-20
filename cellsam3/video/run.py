@@ -59,7 +59,12 @@ def track(
     """
     from cellsam3.video.api import _track, write_ctc
     from cellsam3.video.config import prompt_for
-    from cellsam3.video.frames import frame_number, list_frames, read_gray01
+    from cellsam3.video.frames import (
+        frame_number,
+        list_frames,
+        preprocess_grays,
+        read_gray01,
+    )
 
     config.validate()
     input_dir, output_dir = Path(input_dir), Path(output_dir)
@@ -72,13 +77,13 @@ def track(
     track_files = files[: config.limit_frames] if config.limit_frames else files
     if not track_files:
         raise FileNotFoundError(f"no .tif frames in {input_dir}")
-    grays = [read_gray01(f) for f in track_files]
+    prepared = preprocess_grays([read_gray01(f) for f in track_files])
     prompt = config.prompt or prompt_for(dataset or input_dir.resolve().parent.name)
     # the lineage step reads the raw files in frame-number order
     raw = sorted(files, key=frame_number)
     raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
-    result = _track(demo, grays, raw, config, prompt, weights.lineage, lineage, verbose)
+    result = _track(demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose)
     digits = max(3, len(track_files[0].stem) - 1)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     write_ctc(result, output_dir, digits=digits)

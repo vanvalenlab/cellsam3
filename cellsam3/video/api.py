@@ -135,7 +135,7 @@ def track_video(
     1000 frames of 1024 x 1024).
     """
     from cellsam3.video.config import prompt_for
-    from cellsam3.video.frames import to_gray01
+    from cellsam3.video.frames import preprocess_grays, to_gray01
 
     cfg = _resolve_config(preset, config, cell_diameter, text_prompt, overrides)
     if cfg.prompt is None:
@@ -144,24 +144,27 @@ def track_video(
         prompt = prompt_for(preset)
     else:
         prompt = cfg.prompt
+    if not isinstance(frames, np.ndarray):
+        frames = list(frames)  # an iterator is read twice: here and by the lineage step
     if cfg.limit_frames:
         frames = frames[: cfg.limit_frames]
-    grays = [to_gray01(f) for f in frames]
-    if not grays:
+    if not len(frames):
         raise ValueError("no frames to track")
+    # the [0, 1] grays are needed only to preprocess; do not hold them through the run
+    prepared = preprocess_grays([to_gray01(f) for f in frames])
     ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
-    return _track(demo, grays, frames, cfg, prompt, ckpt, lineage_config, verbose)
+    return _track(demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose)
 
 
 def _track(
-    demo, grays, raw_frames, cfg, prompt, lineage_ckpt, lineage_config, verbose
+    demo, prepared, raw_frames, cfg, prompt, lineage_ckpt, lineage_config, verbose
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
-    `grays` are the [0, 1] frames the tracker sees; `raw_frames` the images the lineage node
-    features read (the folder runner reads them from the files, as stored).
+    `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
+    the images the lineage node features read (the folder runner reads them from the files, as
+    stored).
     """
-    from cellsam3.video.frames import preprocess_grays
     from cellsam3.video.sequence import prepare_model, run_sequence
 
     t0 = time.time()
@@ -171,7 +174,7 @@ def _track(
     demo.max_num_objects = int(cfg.max_num_objects)
     try:
         labels, rows, report = run_sequence(
-            demo, preprocess_grays(grays), cfg, prompt, verbose=verbose
+            demo, prepared, cfg, prompt, verbose=verbose
         )
     finally:
         demo.max_num_objects = old_pool

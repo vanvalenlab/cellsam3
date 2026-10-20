@@ -132,7 +132,8 @@ Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 
 #### Frame input
 
-- `frames` is a `(T, H, W)` array, or a sequence of `(H, W)` arrays. Any dtype is permitted.
+- `frames` is a `(T, H, W)` array, or a list or iterator of `(H, W)` arrays. Any dtype is
+  permitted. The function reads an iterator into a list one time.
 - The function scales each frame to gray values in [0, 1]:
   - Integer frames are divided by the maximum value of their dtype.
   - Float frames are not changed if their maximum is 1.5 or less. Otherwise they are divided

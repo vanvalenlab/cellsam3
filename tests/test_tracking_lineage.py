@@ -455,3 +455,22 @@ def test_track_video_takes_the_lineage_from_the_model_or_the_argument(tmp_path):
     # the argument overrides the model's checkpoint
     again = track_video(ImageDemo(), frames, lineage=ck, **kw)
     assert (again.labels == linked.labels).all() and (again.rows == linked.rows).all()
+
+
+def test_track_video_takes_an_iterator_with_lineage_and_a_frame_limit(tmp_path):
+    frames = fk.blob_frames(30, divide_at=15)
+    ck = str(tiny_ckpt(tmp_path / "ck.pt"))
+    kw = dict(
+        cell_diameter=12.0,
+        text_prompt="nuclear",
+        chunk_when_capped=0,
+        reseed_every=0,
+        lineage=ck,
+        lineage_config=LineageConfig(bias=-1e4),
+        verbose=False,
+    )
+    want = track_video(ImageDemo(), frames[:20], **kw)
+    got = track_video(ImageDemo(), iter(frames), limit_frames=20, **kw)
+    assert (got.labels == want.labels).all() and (got.rows == want.rows).all()
+    gen = track_video(ImageDemo(), (f for f in frames[:20]), **kw)
+    assert (gen.labels == want.labels).all() and (gen.rows == want.rows).all()
