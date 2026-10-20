@@ -407,6 +407,12 @@ def make_predict_fn(
 
     Logits are clamped to +-10 before the sigmoid. Non-finite class logits are scored as
     absent and non-finite mask logits are set to zero.
+
+    Each image gets its own forward pass. SAM 3's forward is not independent across a batch:
+    on four different 1008 px tiles of one real image (soup_15_34.pt), one batched pass moved
+    single query scores by up to 0.62 against four single passes, and the tiled label map
+    agreed with the public-release ``segment_large`` (which runs one tile at a time) only to
+    F1 0.980. With one image per pass it is identical.
     """
     import torch
     import torch.nn.functional as F
@@ -422,17 +428,19 @@ def make_predict_fn(
                 if amp
                 else contextlib.nullcontext()
             )
-            with ctx:
-                class_logits, mask_logits = _run_model(model, x, text_prompt, device)
             results = []
             for i in range(x.shape[0]):
+                with ctx:
+                    class_logits, mask_logits = _run_model(
+                        model, x[i : i + 1], text_prompt, device
+                    )
                 if mask_logits is None:
                     results.append(
                         (np.zeros((0,) + size, bool), np.zeros(0, np.float32))
                     )
                     continue
                 cl = torch.nan_to_num(
-                    class_logits[i].float(),
+                    class_logits[0].float(),
                     nan=-LOGIT_CLAMP,
                     posinf=LOGIT_CLAMP,
                     neginf=-LOGIT_CLAMP,
@@ -445,7 +453,7 @@ def make_predict_fn(
                     )
                     continue
                 keep = keep[torch.argsort(scores[keep], descending=True)]
-                ml = torch.nan_to_num(mask_logits[i][keep].float(), nan=0.0)
+                ml = torch.nan_to_num(mask_logits[0][keep].float(), nan=0.0)
                 ml = ml.clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
                 if ml.shape[-2:] != size:
                     ml = F.interpolate(
@@ -505,7 +513,8 @@ def segment(
         score_threshold: Minimum query score.
         mask_threshold: Threshold on the mask probability.
         halo: Halo in pixels around each tile. Use at least the largest cell radius.
-        tile_batch_size: Tiles per forward pass for images larger than 1008 px.
+        tile_batch_size: Tiles per call of the predictor for images larger than 1008 px.
+            The model still runs one tile per forward pass (see ``make_predict_fn``).
         discard_border_touching: Drop detections clipped by an interior tile edge.
         preprocess: Apply the per-channel min-max stretch and CLAHE.
         apply_clahe: Apply CLAHE inside the preprocessing.
