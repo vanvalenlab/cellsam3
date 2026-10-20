@@ -41,11 +41,28 @@ def grid_frames(n=12, size=360, step=40):
     return frames
 
 
+def gap_frames(n=30, size=128, gap=(10, 12)):
+    """`blob_frames` with the right cell B missing on frames gap[0]..gap[1]-1. `ImageDemo` keys
+    cells left to right, so B keeps its tracker id across the gap; a short gap is filled, a long
+    one (> bridge_max_gap) splits the track."""
+    frames = fk.blob_frames(n, size)
+    for t in range(*gap):
+        img = np.full((size, size), 100, "uint16")
+        img[fk.disc(size, 40, 30 + t * 0.5, 9)] = 3000
+        frames[t] = img
+    return frames
+
+
 CASES = {
     "blob": (lambda: fk.blob_frames(30, divide_at=15), False, {}),
     "blob_lineage": (lambda: fk.blob_frames(30, divide_at=15), True, {}),
     "grid": (grid_frames, False, {}),
     "grid_chunked": (grid_frames, False, dict(chunk_frames=5)),
+    "gap_short": (lambda: gap_frames(gap=(10, 12)), False, {}),
+    "gap_long": (lambda: gap_frames(gap=(8, 20)), False, {}),
+    # the gap spans a re-initialisation, so B comes back under a new id: bridged / not bridged
+    "gap_bridge": (lambda: gap_frames(gap=(9, 12)), False, dict(chunk_frames=10)),
+    "gap_split": (lambda: gap_frames(gap=(5, 18)), False, dict(chunk_frames=10)),
 }
 
 

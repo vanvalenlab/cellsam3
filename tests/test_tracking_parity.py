@@ -32,6 +32,10 @@ CASES = {
     "blob_lineage": (True, {}),
     "grid": (False, {}),
     "grid_chunked": (False, dict(chunk_frames=5)),
+    "gap_short": (False, {}),
+    "gap_long": (False, {}),
+    "gap_bridge": (False, dict(chunk_frames=10)),
+    "gap_split": (False, dict(chunk_frames=10)),
 }
 
 
