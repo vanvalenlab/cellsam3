@@ -27,7 +27,7 @@ Install the packages in this order.
 uv venv --python 3.10 .venv && source .venv/bin/activate
 uv pip install "torch==2.10.0" "torchvision==0.25.0" --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
 git clone https://github.com/facebookresearch/sam3.git ../sam3 && git -C ../sam3 checkout 9f22cb9
-uv pip install -e ../sam3 einops iopath ftfy regex timm
+uv pip install -e ../sam3
 uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-latest-model"
 ```
 
@@ -47,7 +47,8 @@ python -c "import torch; print(torch.cuda.is_available())"
 The base install (`pip install cellsam3` without extras) needs no torch. It is sufficient to
 import the package, read the manifest and parse the CLI. To run the model, install the `local`
 extra. The `local` extra pins `numpy<2` and `opencv-python-headless<4.10`, because SAM 3
-requires `numpy<2`.
+requires `numpy<2`. It also installs the packages that SAM 3 imports but does not declare:
+`einops`, `psutil`, `pycocotools` and `setuptools<81` (for `pkg_resources`).
 
 `sam3.1_multiplex.pt` is gated. Only tracking needs it. To get it:
 
@@ -224,6 +225,9 @@ sizes and their sha256 checksums.
 - The detector checkpoint `soup_15_34.pt` loads into the SAM 3.1 image model with no
   missing-key warning. It segments a synthetic image. This is a smoke test only. We did not
   measure accuracy.
+- On 2026-10-20 the install steps above ran in a new Python 3.10 venv (torch 2.10.0+cu128,
+  SAM 3 at `9f22cb9`, `cellsam3[local]`) on an RTX 6000 Ada. `cellsam3.segment` found 36 of 36
+  synthetic discs in a 512 x 512 image and 324 of 324 in a tiled 1536 x 1536 image.
 - Tracking has not run on the real model.
 - The unit tests use stub models and synthetic data (`tests/`). A parity test compares
   `track_video` and `write_ctc` with saved outputs of the folder tracker before the package

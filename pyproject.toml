@@ -32,6 +32,11 @@ local = [
     "opencv-python-headless<4.10",
     "scikit-image>=0.20",
     "numpy<2",
+    # imported by SAM 3 (9f22cb9) but not declared in its dependencies
+    "einops",
+    "psutil",
+    "pycocotools",
+    "setuptools<81",  # pkg_resources, removed in setuptools 81
 ]
 dev = [
     "pytest",
