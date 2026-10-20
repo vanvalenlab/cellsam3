@@ -315,3 +315,15 @@ def test_track_video_arguments():
         **kw,
     )
     assert out.labels.shape == (5, 128, 128)
+
+
+def test_track_video_runs_at_the_config_pool_and_restores_the_model(seq):
+    class PoolDemo(ImageDemo):
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            self.seen_pool = self.max_num_objects
+            return super().init_state(resource_path, offload_video_to_cpu)
+
+    demo = PoolDemo()  # built with the default pool of 768
+    frames = fk.blob_frames(30, divide_at=15)
+    track_video(demo, frames, config=TrackingConfig(**CFG, max_num_objects=384), verbose=False)
+    assert demo.seen_pool == 384 and demo.max_num_objects == 768
