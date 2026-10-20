@@ -247,3 +247,19 @@ def test_real_model_smoke():
     img = disks(512, 512, grid_centres(512, 512, 64, 32), 12)
     lab = loader.segment(model, img)
     assert lab.shape == (512, 512) and lab.dtype == np.int32
+
+
+def test_predict_fn_runs_one_image_per_forward(monkeypatch):
+    # SAM 3's batched forward is not independent across images, so every image gets its own
+    # pass; the stub would also give the same answer batched, so check the calls themselves.
+    sizes = []
+
+    def recording(model, x, prompt, device):
+        sizes.append(x.shape[0])
+        return stub_run_model(model, x, prompt, device)
+
+    monkeypatch.setattr(loader, "_run_model", recording)
+    fn = loader.make_predict_fn(object(), device="cpu")
+    img = torch.from_numpy(disks(64, 64, [(32, 32)], 8))
+    out = fn(torch.stack([torch.stack([img] * 3)] * 3), "wholecell")
+    assert sizes == [1, 1, 1] and len(out) == 3 and all(len(m) == 1 for m, _ in out)

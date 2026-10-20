@@ -233,9 +233,24 @@ sizes and their sha256 checksums.
 - The unit tests use stub models and synthetic data (`tests/`). A parity test compares
   `track_video` and `write_ctc` with saved outputs of the folder tracker before the package
   change (`tests/fixtures/golden_tracking.npz`). These outputs also come from stub models.
-- These items are not verified against the real model: the SAM 3 forward pass, weight loading,
-  and numerical parity with the training repo.
-- Known unknowns in the segmentation path: the public-release segmentation code was not
-  available, so `cellsam3/model.py` is a reconstruction from the validation code of the training
-  repo. Compare these items with the training repo: two-channel input handling, the CLAHE tile
-  grid (64x64), the score threshold (0.5) and the overlap order.
+- Numerical parity with the training repo is not verified. Parity with `public-release` is
+  (see below).
+- SAM 3's batched forward is not independent across images. On four different tiles, one
+  batched pass moved single query scores by up to 0.62 against four single passes. So
+  `segment` runs one tile per forward pass (`tile_batch_size` only groups the tiles).
+- Segmentation parity with `public-release` (`cellsam3/model.py`) was measured on 2026-10-20
+  with `soup_15_34.pt`, on crops of a real multiplexed tissue image (HOECHST1, and HOECHST1 +
+  CD45). The script is `tests/verify_segment_parity.py`.
+  - Single window (1008 px, one channel and two channels): the preprocessed window, all 1024
+    query scores, the mask logits and the label maps are identical. So the two-channel layout,
+    the CLAHE settings and the paint order agree.
+  - `soup_15_34.pt` is a SAM 3.1 (Tri neck) checkpoint. `load_model` builds SAM 3's Dual neck,
+    which leaves `backbone.vision_backbone.convs.3` (4 tensors) at random values. The outputs
+    above are identical to those of the public release's Tri-neck build, so detection does not
+    use that level.
+  - Tiled (2000 px): 668 against 669 cells. The only cause is paint order. The public release
+    paints a tile's masks in query order. `segment` paints the higher score first in both paths,
+    as the public release does for one window.
+  - The default score threshold is different: 0.5 here and 0.6 in `public-release`. The
+    public-release value was tuned for its own flagship model. No threshold was tuned for
+    `soup_15_34.pt`. Give `score_threshold=` to change it.

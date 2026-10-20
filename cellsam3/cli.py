@@ -1,4 +1,4 @@
-"""Command-line entry point for CellSAM3 inference.
+r"""Command-line entry point for CellSAM3 inference.
 
     cellsam3 segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
     cellsam3 track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
@@ -59,7 +59,7 @@ def _segment(args: argparse.Namespace) -> int:
 def _track(argv: list[str]) -> int:
     from cellsam3.video.run import main
 
-    return main(argv)
+    return main(argv, prog="cellsam3 track")
 
 
 def _manifest(_: argparse.Namespace) -> int:
@@ -75,7 +75,9 @@ def main(argv: list[str] | None = None) -> int:
             rest = ["--input", rest[0], "--output", rest[1], *rest[2:]]
         return _track(rest)
 
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="cellsam3", description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("segment", help="segment one image (tiled when large)")
     s.add_argument("image")
