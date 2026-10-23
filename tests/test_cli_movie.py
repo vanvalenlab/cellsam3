@@ -66,6 +66,23 @@ def test_track_movie_cli_end_to_end(tmp_path, movie, monkeypatch):
     )
 
 
+def test_track_movie_cli_time_axis_reads_a_short_stack_as_frames(tmp_path):
+    path = tmp_path / "short.tif"
+    # a plain imwrite of (3, H, W) today: planar RGB with no axes labels, reported as SYX
+    frames = np.stack(fk.blob_frames(3))
+    tifffile.imwrite(path, frames, photometric="rgb", planarconfig="separate")
+    with tifffile.TiffFile(path) as tf:
+        assert tf.series[0].axes == "SYX"
+    out = tmp_path / "out"
+    argv = ["--input", str(path), "--output", str(out), *REQ, "--diameter", "12"]
+    argv += ["--chunk-when-capped", "0", "--time-axis", "S"]
+    assert run.main_movie(argv, prog="cellsam3 track-movie", demo=ImageDemo()) == 0
+    assert len(list((out / "RES").glob("mask*.tif"))) == 3
+    assert tifffile.imread(out / "labels.tif").shape == (3, 128, 128)
+    rep = json.loads((out / "report.json").read_text())
+    assert rep["movie"]["shape"] == [3, 128, 128] and rep["movie"]["time_axis"] == "S"
+
+
 def test_cli_dispatches_track_movie_with_positional_paths(tmp_path, monkeypatch):
     seen = {}
 

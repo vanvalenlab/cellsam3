@@ -123,6 +123,7 @@ def track_movie(
     lineage: LineageConfig | None = None,
     *,
     channel: int | None = None,
+    time_axis: str | None = None,
     overlay: bool = False,
     fps: int = 8,
     demo=None,
@@ -131,15 +132,16 @@ def track_movie(
     """Track one movie file and write everything a user looks at into `out_dir`.
 
     The file front end of `cellsam3.video.track_video`: `cellsam3.read_movie(movie_path,
-    channel)` gives the `(T, H, W)` frames, which are tracked with `config` (its `prompt` is
-    required: a movie has no CTC dataset name to imply one; diameter 0 = estimated). Writes
-    `out_dir/RES/` (CTC masks and `res_track.txt`), `out_dir/labels.tif` (the `(T, H, W)` int32
-    stack), `out_dir/report.json` and, with `overlay`, `out_dir/overlay.mp4` (`.gif` without
-    `imageio[ffmpeg]`). The arguments are checked and the movie is read before the model is
-    built, so a bad `fps` or a missing channel fails at once, not after the tracking.
-    `report.json` is written before the overlay (and again after it), so an overlay that
-    fails, e.g. for a missing encoder, never loses the report of a finished run. `demo` is an
-    already-built model, built from `weights` when omitted. Returns the run report.
+    channel, time_axis)` gives the `(T, H, W)` frames, which are tracked with `config` (its
+    `prompt` is required: a movie has no CTC dataset name to imply one; diameter 0 =
+    estimated). Writes `out_dir/RES/` (CTC masks and `res_track.txt`), `out_dir/labels.tif`
+    (the `(T, H, W)` int32 stack), `out_dir/report.json` and, with `overlay`,
+    `out_dir/overlay.mp4` (`.gif` without `imageio[ffmpeg]`). The arguments are checked and
+    the movie is read before the model is built, so a bad `fps` or a missing channel fails at
+    once, not after the tracking. `report.json` is written before the overlay (and again after
+    it), so an overlay that fails, e.g. for a missing encoder, never loses the report of a
+    finished run. `demo` is an already-built model, built from `weights` when omitted. Returns
+    the run report.
     """
     from cellsam3.io import read_movie
     from cellsam3.video.api import track_video, write_ctc
@@ -154,7 +156,9 @@ def track_movie(
         raise ValueError(f"fps must be > 0, got {fps!r}")
     out_dir = Path(out_dir)
     t0 = time.time()
-    frames = read_movie(movie_path, channel=channel, verbose=verbose)
+    frames = read_movie(
+        movie_path, channel=channel, time_axis=time_axis, verbose=verbose
+    )
     if demo is None:
         from cellsam3.video.model import build_model
 
@@ -173,6 +177,7 @@ def track_movie(
     report["movie"] = {
         "path": str(movie_path),
         "channel": channel,
+        "time_axis": time_axis,
         "shape": list(frames.shape),
         "dtype": str(frames.dtype),
     }
@@ -360,6 +365,12 @@ def build_movie_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="channel to track; required when the movie has more than one",
     )
     g.add_argument(
+        "--time-axis",
+        default=None,
+        help="TIFF axis letter to read as time, e.g. S for a 3- or 4-frame stack that "
+        "tifffile reports as SYX",
+    )
+    g.add_argument(
         "--overlay",
         action="store_true",
         help="also write overlay.mp4 (overlay.gif without imageio[ffmpeg])",
@@ -507,6 +518,7 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
             cfg,
             LineageConfig(bias=a.lineage_bias),
             channel=a.channel,
+            time_axis=a.time_axis,
             overlay=a.overlay,
             fps=a.fps,
             demo=demo,

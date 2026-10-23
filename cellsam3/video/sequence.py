@@ -30,6 +30,16 @@ from cellsam3.video.windowtrack import (
     track_window,
 )
 
+
+# kept for external importers of deploy-latest-model; the old name took `n_windows` too
+def estimate_gpu_gib(
+    cfg: TrackingConfig, n_windows: int, n_frames: int, side: int
+) -> float:
+    """`estimate_window_gib(cfg, n_frames, side)`. `n_windows` is not used: the peak is per
+    window, because the run tracks the windows one at a time."""
+    return estimate_window_gib(cfg, n_frames, side)
+
+
 #: A window that runs out of GPU memory is retried with half the frames per pass, at most this
 #: many times ...
 OOM_MAX_HALVINGS = 2

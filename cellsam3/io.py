@@ -22,6 +22,13 @@ import numpy as np
 TIME_AXES = "TQI"
 #: Axis labels read as channel: `C` (separate planes) or `S` (interleaved samples, e.g. RGB).
 CHANNEL_AXES = "CS"
+#: Added to the channel error of a 3-axis `SYX` TIFF. tifffile stores an unlabelled `(3, H, W)`
+#: or `(4, H, W)` stack as planar RGB, so a short test movie reads as 3 or 4 channels, and
+#: `channel=0` would give a movie of one frame.
+SYX_HINT = (
+    "a 3- or 4-frame stack without axis labels is reported as SYX; "
+    "pass time_axis='S' if the first axis is time (CLI: --time-axis S)"
+)
 
 
 def read_movie(
@@ -45,7 +52,9 @@ def read_movie(
     does not apply.
 
     A channel axis longer than 1 with `channel=None` raises `ValueError`: there is no default
-    channel. A movie without a channel axis counts as one channel, so `channel=0` is accepted.
+    channel. For a TIFF reported as `SYX` (an unlabelled 3- or 4-frame stack) the message also
+    names `time_axis='S'`. A movie without a channel axis counts as one channel, so `channel=0`
+    is accepted.
     Prints one line saying how the file was read, e.g.
     `movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0`.
     """
@@ -89,10 +98,11 @@ def _in_memory(a) -> np.ndarray:
     return np.ascontiguousarray(a, dtype=native)
 
 
-def _check_channel(n: int, channel: int | None) -> None:
-    """Refuse a missing or out-of-range channel for an axis of `n` channels."""
+def _check_channel(n: int, channel: int | None, hint: str = "") -> None:
+    """Refuse a missing or out-of-range channel for an axis of `n` channels. `hint` is added
+    to the missing-channel message."""
     if channel is None:
-        raise ValueError(f"the movie has {n} channels; pass channel=<index>")
+        raise ValueError(f"the movie has {n} channels; pass channel=<index>{hint}")
     if not 0 <= channel < n:
         raise ValueError(
             f"channel={channel} is out of range: the movie has {n} channels"
@@ -151,7 +161,8 @@ def _read_tiff(path: Path, channel: int | None, time_axis: str | None, verbose: 
         c_ax = next((a for a in CHANNEL_AXES if a in axes and a != t_ax), None)
         ch = None
         if c_ax is not None and size[c_ax] > 1:
-            _check_channel(size[c_ax], channel)
+            syx = c_ax == "S" and t_ax is None and len(axes) == 3
+            _check_channel(size[c_ax], channel, f"; {SYX_HINT}" if syx else "")
             ch = channel
         elif channel:
             _check_channel(1, channel)

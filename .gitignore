@@ -114,3 +114,11 @@ sam3/
 # =============================================================================
 # Pip artifacts
 =*
+
+# NFS silly-rename files, agent work folders and the local container test runner
+# (.local-test.log is covered by *.log above)
+.nfs*
+.superpowers/
+.worktrees/
+.local-test.sh
+.local-test.jobid

@@ -114,3 +114,21 @@ def test_read_movie_time_axis_override(tmp_path):
     np.testing.assert_array_equal(read_movie(path, time_axis="c", verbose=False), a)
     with pytest.raises(ValueError, match="time_axis"):
         read_movie(path, time_axis="Q", verbose=False)
+
+
+def test_read_movie_syx_error_names_time_axis(tmp_path):
+    path = tmp_path / "short.tif"
+    a = stack(3, H, W)
+    # what a plain imwrite of (3, H, W) gives: planar RGB, no axes labels (explicit here,
+    # because tifffile plans to change that default)
+    tifffile.imwrite(path, a, photometric="rgb", planarconfig="separate")
+    with tifffile.TiffFile(path) as tf:
+        assert tf.series[0].axes == "SYX"
+    with pytest.raises(ValueError, match=r"3 channels; pass channel=.*time_axis='S'"):
+        read_movie(path, verbose=False)
+    np.testing.assert_array_equal(read_movie(path, time_axis="S", verbose=False), a)
+    # a labelled channel axis gets the plain message only
+    tifffile.imwrite(path, stack(T, 2, H, W), metadata={"axes": "TCYX"}, **GRAY)
+    with pytest.raises(ValueError) as e:
+        read_movie(path, verbose=False)
+    assert "time_axis" not in str(e.value)

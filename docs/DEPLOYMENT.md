@@ -123,8 +123,8 @@ is a `.tif`, `.tiff` or `.npy` file.
 - A `Z` axis gives plane 0 only when the movie also has a time axis (for example `TZYX`).
   `read_movie` then prints a note.
 - tifffile reports an unlabelled stack of 3 or 4 frames, `(3, H, W)` or `(4, H, W)`, as planar
-  RGB (`SYX`). To read it as a movie, give `time_axis="S"`. The CLI has no flag for this: use
-  the Python API's `time_axis=`.
+  RGB (`SYX`). To read it as a movie, give `time_axis="S"` (on the CLI, `--time-axis S`). If you
+  do not give a channel, the error message for `SYX` tells you to do this.
 - Any other axis longer than 1 causes a `ValueError`. If it is the time axis, give
   `time_axis=<letter>`.
 - `.npy`: a 3D array is `(T, H, W)`. A 4D array has its channel on the last axis when that axis
@@ -172,8 +172,8 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
 - Lineage runs when you give `lineage=` (a lineage checkpoint) to `track_video`, or when you
   load `demo` with a `lineage` checkpoint. The `track_video` argument has priority. Without a
   checkpoint, every track has parent 0. `lineage_config` is a `LineageConfig`.
-- The run uses the object pool of the config (`max_num_objects`; a preset or the GPU fitter can
-  set it). After the run, the model gets its initial pool again.
+- The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
+  the run, the model gets its initial pool again.
 
 Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 `Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
@@ -364,6 +364,7 @@ The command takes the weight, tracking and run flags of `cellsam3 track`: `--wei
 | flag | meaning |
 |---|---|
 | `--channel` | channel to track; required when the movie has more than one |
+| `--time-axis` | TIFF axis to read as time (`read_movie(time_axis=)`), for example `S` for a 3- or 4-frame stack that tifffile reports as `SYX` |
 | `--prompt` | `wholecell` (default) or `nuclear` |
 | `--overlay` | also write `overlay.mp4` (`overlay.gif` without `imageio[ffmpeg]`) |
 | `--fps` | overlay frame rate, default 8 |
@@ -372,8 +373,8 @@ The command takes the weight, tracking and run flags of `cellsam3 track`: `--wei
   estimates the diameter from the frames.
 - The command reads the movie before it loads the model. Thus a missing `--channel` fails at
   once.
-- There is no time-axis flag. To read a 3- or 4-frame stack that tifffile reports as `SYX`,
-  use the Python API's `time_axis=` (see [Read a movie](#read-a-movie)).
+- To read a 3- or 4-frame stack that tifffile reports as `SYX`, give `--time-axis S` (see
+  [Read a movie](#read-a-movie)).
 
 ### `cellsam3 manifest`
 

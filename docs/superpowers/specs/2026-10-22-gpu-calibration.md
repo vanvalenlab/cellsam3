@@ -104,7 +104,7 @@ every row.
 |---|---|---|---|---|
 | 24 GB | 22.8 | does not fit. The run says so before tracking. It stops at the first window, exit 1. With `--no-auto-fit` it is refused before tracking | measured, 23 GiB cap | none |
 | 32 GB | ~30 | the estimate says it does not fit. The fitter chunks to 16 frames, and the run completes with a changed result | measured, 30 GiB cap | none |
-| 40 GB | 38.0 | fits, no lever (2 GiB of margin) | computed from the estimate | ~105 frames |
+| 40 GB | 38.0 | fits, no lever (under 1 GiB of margin on a card that reports 39.5 GiB; the OOM retry covers it) | computed from the estimate | ~105 frames |
 | 48 GB | 45.6 | fits, no lever | measured, 45 GiB cap | ~505 frames |
 | 80 GB | 75.6 | fits, no lever | computed from the estimate | ~2080 frames |
 | 141 GB (H200) | 133.4 | fits, no lever | computed from the estimate (the 64-frame movie also ran on an uncapped H200) | ~5100 frames |

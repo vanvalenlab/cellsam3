@@ -99,6 +99,13 @@ def test_calibrated_estimate_ignores_pool_side_and_offload():
     assert not hasattr(fit, "PEAK_K_GIB")
 
 
+def test_old_estimate_name_is_the_per_window_estimate():
+    from cellsam3.video.sequence import estimate_gpu_gib
+
+    # the old signature took the window count; the peak is per window, so it is not used
+    assert estimate_gpu_gib(MOVIE, 16, N, SIDE) == estimate_window_gib(MOVIE, N, SIDE)
+
+
 def test_fit_applies_only_the_chunk_lever():
     c32 = est(replace(MOVIE, chunk_frames=32, chunk_when_capped=0))
     c40 = est(replace(MOVIE, chunk_frames=40, chunk_when_capped=0))

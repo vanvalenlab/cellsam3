@@ -266,6 +266,13 @@ approved; these lines change it.
 - An out-of-memory error in the diameter estimate (it runs before the fit) is raised as
   `OutOfGPUMemory` with the frame size and "give --diameter (CLI) or cell_diameter= (API)".
 
+**Amendment (2026-10-23, final review).** `user_set` protects a `config=` by value, not every
+field. The fitter keeps the fields in `cfg.user_set` (keywords and CLI flags, also at the
+default value) and every field whose value is not the `TrackingConfig()` default
+(`fit.user_fields`). Reason: a preset run can then still be chunked. The seven standard presets
+keep the default `chunk_frames` and `chunk_when_capped`; the two `BF-` presets set
+`chunk_frames=441`, and the fitter keeps it.
+
 ## Part 3 — movies in, pictures out
 
 ### `cellsam3/io.py`
