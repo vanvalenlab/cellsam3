@@ -1,0 +1,880 @@
+{
+ "3t3_death_1/fov1": {
+  "estimated": 117.78,
+  "recorded": 99.2,
+  "rel_err": 0.1873,
+  "within_tol": false,
+  "ok": true,
+  "n_instances": 85,
+  "probe_calls": 16,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 5.4,
+  "gpu_peak_gib": 19.61,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2867,
+    "n_instances": 101
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2867,
+    "n_instances": 101,
+    "d_native": 132.54,
+    "apparent": 46.6,
+    "next_side": 1670,
+    "residual": 0.5404,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1670,
+    "n_instances": 110,
+    "d_native": 117.67,
+    "apparent": 71.03,
+    "next_side": 1483,
+    "residual": 0.1188,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1483,
+    "n_instances": 85,
+    "d_native": 117.78,
+    "apparent": 80.06,
+    "next_side": 1484,
+    "residual": 0.0007,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 117.78,
+   "recorded": 99.2,
+   "rel_err": 0.1873,
+   "within_tol": false,
+   "ok": true,
+   "n_instances": 85,
+   "probe_calls": 16,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 3.9,
+   "gpu_peak_gib": 19.61,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2867,
+     "n_instances": 101
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2867,
+     "n_instances": 101,
+     "d_native": 132.54,
+     "apparent": 46.6,
+     "next_side": 1670,
+     "residual": 0.5404,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1670,
+     "n_instances": 110,
+     "d_native": 117.67,
+     "apparent": 71.03,
+     "next_side": 1483,
+     "residual": 0.1188,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1483,
+     "n_instances": 85,
+     "d_native": 117.78,
+     "apparent": 80.06,
+     "next_side": 1484,
+     "residual": 0.0007,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 3.9
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/3t3_death_1/fovs/full_scale/registered/fov1.tiff",
+  "shape": [
+   64,
+   2867,
+   2867
+  ],
+  "dtype": "uint16",
+  "read_s": 5.0,
+  "peak_rss_gib_so_far": 10.13
+ },
+ "3t3_death_1/fov2": {
+  "estimated": 124.07,
+  "recorded": 108.9,
+  "rel_err": 0.1393,
+  "within_tol": false,
+  "ok": true,
+  "n_instances": 118,
+  "probe_calls": 16,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 4.8,
+  "gpu_peak_gib": 22.37,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2867,
+    "n_instances": 123
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2867,
+    "n_instances": 123,
+    "d_native": 135.5,
+    "apparent": 47.64,
+    "next_side": 1707,
+    "residual": 0.5185,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1707,
+    "n_instances": 154,
+    "d_native": 121.1,
+    "apparent": 71.51,
+    "next_side": 1526,
+    "residual": 0.1121,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1526,
+    "n_instances": 118,
+    "d_native": 124.07,
+    "apparent": 81.95,
+    "next_side": 1563,
+    "residual": 0.024,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 125.36,
+   "recorded": 108.9,
+   "rel_err": 0.1512,
+   "within_tol": false,
+   "ok": true,
+   "n_instances": 120,
+   "probe_calls": 16,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 4.7,
+   "gpu_peak_gib": 22.1,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2867,
+     "n_instances": 121
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2867,
+     "n_instances": 121,
+     "d_native": 135.4,
+     "apparent": 47.61,
+     "next_side": 1706,
+     "residual": 0.5191,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1706,
+     "n_instances": 152,
+     "d_native": 122.36,
+     "apparent": 72.3,
+     "next_side": 1542,
+     "residual": 0.1011,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1542,
+     "n_instances": 120,
+     "d_native": 125.36,
+     "apparent": 81.95,
+     "next_side": 1580,
+     "residual": 0.0243,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 3.9
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/3t3_death_1/fovs/full_scale/registered/fov2.tiff",
+  "shape": [
+   64,
+   2867,
+   2867
+  ],
+  "dtype": "uint16",
+  "read_s": 5.0,
+  "peak_rss_gib_so_far": 10.31
+ },
+ "3t3_death_2/fov1": {
+  "estimated": 107.58,
+  "recorded": 93.0,
+  "rel_err": 0.1568,
+  "within_tol": false,
+  "ok": true,
+  "n_instances": 242,
+  "probe_calls": 16,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 8.3,
+  "gpu_peak_gib": 41.7,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2867,
+    "n_instances": 240
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2867,
+    "n_instances": 240,
+    "d_native": 128.17,
+    "apparent": 45.06,
+    "next_side": 1615,
+    "residual": 0.5739,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1615,
+    "n_instances": 300,
+    "d_native": 111.89,
+    "apparent": 69.84,
+    "next_side": 1410,
+    "residual": 0.1357,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1410,
+    "n_instances": 242,
+    "d_native": 107.58,
+    "apparent": 76.91,
+    "next_side": 1356,
+    "residual": 0.0391,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 105.8,
+   "recorded": 93.0,
+   "rel_err": 0.1377,
+   "within_tol": false,
+   "ok": true,
+   "n_instances": 240,
+   "probe_calls": 16,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 8.2,
+   "gpu_peak_gib": 41.7,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2867,
+     "n_instances": 237
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2867,
+     "n_instances": 237,
+     "d_native": 128.22,
+     "apparent": 45.08,
+     "next_side": 1616,
+     "residual": 0.5733,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1616,
+     "n_instances": 305,
+     "d_native": 110.07,
+     "apparent": 68.66,
+     "next_side": 1387,
+     "residual": 0.1528,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1387,
+     "n_instances": 240,
+     "d_native": 105.8,
+     "apparent": 76.89,
+     "next_side": 1333,
+     "residual": 0.0397,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 3.9
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/3t3_death_2/fovs/full_scale/registered/fov1.tiff",
+  "shape": [
+   64,
+   2867,
+   2867
+  ],
+  "dtype": "uint16",
+  "read_s": 4.8,
+  "peak_rss_gib_so_far": 10.33
+ },
+ "3t3_death_2/fov2": {
+  "estimated": 106.08,
+  "recorded": 98.7,
+  "rel_err": 0.0748,
+  "within_tol": true,
+  "ok": true,
+  "n_instances": 189,
+  "probe_calls": 16,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 7.8,
+  "gpu_peak_gib": 39.21,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2867,
+    "n_instances": 236
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2867,
+    "n_instances": 236,
+    "d_native": 126.3,
+    "apparent": 44.41,
+    "next_side": 1591,
+    "residual": 0.5889,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1591,
+    "n_instances": 244,
+    "d_native": 107.98,
+    "apparent": 68.41,
+    "next_side": 1361,
+    "residual": 0.1561,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1361,
+    "n_instances": 189,
+    "d_native": 106.08,
+    "apparent": 78.57,
+    "next_side": 1337,
+    "residual": 0.0178,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 106.08,
+   "recorded": 98.7,
+   "rel_err": 0.0748,
+   "within_tol": true,
+   "ok": true,
+   "n_instances": 189,
+   "probe_calls": 16,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 8.0,
+   "gpu_peak_gib": 39.21,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2867,
+     "n_instances": 236
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2867,
+     "n_instances": 236,
+     "d_native": 126.3,
+     "apparent": 44.41,
+     "next_side": 1591,
+     "residual": 0.5889,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1591,
+     "n_instances": 244,
+     "d_native": 107.98,
+     "apparent": 68.41,
+     "next_side": 1361,
+     "residual": 0.1561,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1361,
+     "n_instances": 189,
+     "d_native": 106.08,
+     "apparent": 78.57,
+     "next_side": 1337,
+     "residual": 0.0178,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 3.9
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/3t3_death_2/fovs/full_scale/registered/fov2.tiff",
+  "shape": [
+   64,
+   2867,
+   2867
+  ],
+  "dtype": "uint16",
+  "read_s": 4.9,
+  "peak_rss_gib_so_far": 10.33
+ },
+ "3t3_death_2/fov3": {
+  "estimated": 113.61,
+  "recorded": 98.3,
+  "rel_err": 0.1558,
+  "within_tol": false,
+  "ok": true,
+  "n_instances": 160,
+  "probe_calls": 10,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 2.2,
+  "gpu_peak_gib": 11.5,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 1946,
+    "n_instances": 82
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 1946,
+    "n_instances": 82,
+    "d_native": 121.22,
+    "apparent": 62.79,
+    "next_side": 1527,
+    "residual": 0.2425,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1527,
+    "n_instances": 160,
+    "d_native": 113.61,
+    "apparent": 75.0,
+    "next_side": 1432,
+    "residual": 0.0642,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 119.64,
+   "recorded": 98.3,
+   "rel_err": 0.2171,
+   "within_tol": false,
+   "ok": true,
+   "n_instances": 148,
+   "probe_calls": 10,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 2.1,
+   "gpu_peak_gib": 11.63,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 1946,
+     "n_instances": 83
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 1946,
+     "n_instances": 83,
+     "d_native": 119.72,
+     "apparent": 62.01,
+     "next_side": 1508,
+     "residual": 0.255,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1508,
+     "n_instances": 148,
+     "d_native": 119.64,
+     "apparent": 79.97,
+     "next_side": 1507,
+     "residual": 0.0007,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 1.7
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/3t3_death_2/fovs/full_scale/registered/fov3.tiff",
+  "shape": [
+   64,
+   1945,
+   1946
+  ],
+  "dtype": "uint16",
+  "read_s": 2.4,
+  "peak_rss_gib_so_far": 10.33
+ },
+ "no_death/fov1": {
+  "estimated": 101.56,
+  "recorded": 97.2,
+  "rel_err": 0.0449,
+  "within_tol": true,
+  "ok": true,
+  "n_instances": 117,
+  "probe_calls": 22,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 5.3,
+  "gpu_peak_gib": 25.42,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2868,
+    "n_instances": 132
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2868,
+    "n_instances": 132,
+    "d_native": 134.58,
+    "apparent": 47.3,
+    "next_side": 1696,
+    "residual": 0.5253,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1696,
+    "n_instances": 184,
+    "d_native": 111.0,
+    "apparent": 65.97,
+    "next_side": 1399,
+    "residual": 0.1925,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1399,
+    "n_instances": 143,
+    "d_native": 100.33,
+    "apparent": 72.29,
+    "next_side": 1264,
+    "residual": 0.1015,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 3,
+    "side": 1264,
+    "n_instances": 117,
+    "d_native": 101.56,
+    "apparent": 80.99,
+    "next_side": 1280,
+    "residual": 0.0126,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 103.68,
+   "recorded": 97.2,
+   "rel_err": 0.0666,
+   "within_tol": true,
+   "ok": true,
+   "n_instances": 117,
+   "probe_calls": 22,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 5.4,
+   "gpu_peak_gib": 25.15,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2868,
+     "n_instances": 131
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2868,
+     "n_instances": 131,
+     "d_native": 134.72,
+     "apparent": 47.35,
+     "next_side": 1697,
+     "residual": 0.5248,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1697,
+     "n_instances": 184,
+     "d_native": 111.0,
+     "apparent": 65.93,
+     "next_side": 1399,
+     "residual": 0.1931,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1399,
+     "n_instances": 142,
+     "d_native": 100.72,
+     "apparent": 72.57,
+     "next_side": 1269,
+     "residual": 0.0975,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 3,
+     "side": 1269,
+     "n_instances": 117,
+     "d_native": 103.68,
+     "apparent": 82.35,
+     "next_side": 1306,
+     "residual": 0.0287,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 4.0
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/no_death/fovs/full_scale/registered/fov1.tiff",
+  "shape": [
+   64,
+   2867,
+   2868
+  ],
+  "dtype": "uint16",
+  "read_s": 5.1,
+  "peak_rss_gib_so_far": 10.33
+ },
+ "no_death/fov2": {
+  "estimated": 118.72,
+  "recorded": 117.2,
+  "rel_err": 0.0129,
+  "within_tol": true,
+  "ok": true,
+  "n_instances": 172,
+  "probe_calls": 16,
+  "converged": true,
+  "n_frames_probed": 2,
+  "reason": null,
+  "wall_s": 5.7,
+  "gpu_peak_gib": 27.34,
+  "trail": [
+   {
+    "phase": "search",
+    "side": 2867,
+    "n_instances": 151
+   },
+   {
+    "phase": "refine",
+    "iter": 0,
+    "side": 2867,
+    "n_instances": 151,
+    "d_native": 139.45,
+    "apparent": 49.03,
+    "next_side": 1757,
+    "residual": 0.4897,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 1,
+    "side": 1757,
+    "n_instances": 202,
+    "d_native": 124.58,
+    "apparent": 71.47,
+    "next_side": 1570,
+    "residual": 0.1125,
+    "damped": false
+   },
+   {
+    "phase": "refine",
+    "iter": 2,
+    "side": 1570,
+    "n_instances": 172,
+    "d_native": 118.72,
+    "apparent": 76.22,
+    "next_side": 1496,
+    "residual": 0.0483,
+    "damped": false
+   }
+  ],
+  "via_track": {
+   "estimated": 117.2,
+   "recorded": 117.2,
+   "rel_err": 0.0,
+   "within_tol": true,
+   "ok": true,
+   "n_instances": 166,
+   "probe_calls": 16,
+   "converged": true,
+   "n_frames_probed": 2,
+   "reason": null,
+   "wall_s": 5.7,
+   "gpu_peak_gib": 27.34,
+   "trail": [
+    {
+     "phase": "search",
+     "side": 2867,
+     "n_instances": 151
+    },
+    {
+     "phase": "refine",
+     "iter": 0,
+     "side": 2867,
+     "n_instances": 151,
+     "d_native": 138.57,
+     "apparent": 48.72,
+     "next_side": 1746,
+     "residual": 0.4959,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 1,
+     "side": 1746,
+     "n_instances": 201,
+     "d_native": 123.02,
+     "apparent": 71.02,
+     "next_side": 1550,
+     "residual": 0.1191,
+     "damped": false
+    },
+    {
+     "phase": "refine",
+     "iter": 2,
+     "side": 1550,
+     "n_instances": 166,
+     "d_native": 117.2,
+     "apparent": 76.22,
+     "next_side": 1477,
+     "residual": 0.0482,
+     "damped": false
+    }
+   ],
+   "preprocess_s": 3.9
+  },
+  "path": "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death/no_death/fovs/full_scale/registered/fov2.tiff",
+  "shape": [
+   64,
+   2867,
+   2867
+  ],
+  "dtype": "uint16",
+  "read_s": 5.0,
+  "peak_rss_gib_so_far": 10.33
+ },
+ "_gate": {
+  "api": {
+   "n": 7,
+   "expected": 7,
+   "pass": false,
+   "failed": [
+    "3t3_death_1/fov1",
+    "3t3_death_1/fov2",
+    "3t3_death_2/fov1",
+    "3t3_death_2/fov3"
+   ],
+   "worst_movie": "3t3_death_1/fov1",
+   "worst_abs_rel_err": 0.1873
+  },
+  "track": {
+   "n": 7,
+   "expected": 7,
+   "pass": false,
+   "failed": [
+    "3t3_death_1/fov1",
+    "3t3_death_1/fov2",
+    "3t3_death_2/fov1",
+    "3t3_death_2/fov3"
+   ],
+   "worst_movie": "3t3_death_2/fov3",
+   "worst_abs_rel_err": 0.2171
+  },
+  "all_seven": true,
+  "pass": false
+ },
+ "_meta": {
+  "cellsam3_file": "/home/xwang3/Projects/cellsam3-deploy/.worktrees/verify/cellsam3/__init__.py",
+  "commit": "fa96ab6",
+  "host": "hpc-sm-01-11.cm.cluster",
+  "gpu": "NVIDIA H200",
+  "torch": "2.8.0+cu129",
+  "prompt": "wholecell",
+  "modes": [
+   "api",
+   "track"
+  ],
+  "tolerance": 0.1,
+  "started": "2026-10-23 05:51:20 PDT",
+  "weights": {
+   "detector": "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/ckpt_final_step03500.pt",
+   "backbone": "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/experiments/retrain_cont_final/soup_15_34.pt",
+   "tracker": "/resnick/groups/vanvalenlab/etsou/hf_cache/sam3.1_multiplex.pt"
+  },
+  "model_build_s": 14.1,
+  "peak_rss_gib": 10.33,
+  "elapsed_s": 149.9
+ }
+}

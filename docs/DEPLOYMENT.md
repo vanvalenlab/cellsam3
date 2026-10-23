@@ -316,9 +316,9 @@ folder, runs the same code as `track_video` and writes the result with `write_ct
 | `--chunk-when-capped` | track a window again in chunks of N frames when its object pool fills |
 | `--capped-pool` | object pool for that second pass |
 | `--limit-frames` | debug: track only the first N frames |
-| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to (0 = 95% of device 0) |
+| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of device 0) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
-| `--offload` | keep the video and the tracker state in host memory; slower, fits a smaller GPU |
+| `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
 | `--work-dir` | not used; accepted for old command lines |
 | `--report` | write the config and the run report (JSON) to this path |
 
@@ -387,7 +387,25 @@ sizes and their sha256 checksums.
 ## Which GPU do I need
 
 The run fits itself to the GPU that it runs on. This applies to `track_video`, `cellsam3 track`
-and `cellsam3 track-movie`.
+and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
+
+- The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
+  frames. Each frame of one propagation pass adds approximately 0.02 GiB.
+- A GPU with approximately 40 GiB or more of free memory tracks the 64-frame macrophage movie
+  with the default config. The fitter changes nothing.
+- For a long movie on a smaller GPU, chunks are the lever: the fitter makes the pass shorter. A
+  smaller object pool and offload do not decrease the peak.
+- With chunks of 16 frames, a window of the macrophage movie peaked at only 28.3 GiB. The
+  prediction does not know this (it says 36.3 GiB). On the H200 capped at 30 GiB, the run said
+  that the budget was too small, tried, and completed. But the chunks changed the result: 168
+  tracks against 139.
+- A 24 GB GPU did not run the macrophage movie (simulated with the H200 capped at 23 GiB). The
+  run told this before it started to track, and it stopped at the first window with exit code
+  1, also at 8 frames per pass.
+- The diameter estimate is not part of the fit. If you do not give a diameter, the estimate
+  runs before the tracking, and its first probe is the whole frame. On the seven macrophage
+  movies (2867 x 2867, 82 to 240 cells in the first probe) it peaked at 11.5 to 41.7 GiB. On a
+  GPU with less free memory than that, give the diameter (`--diameter`).
 
 ### The budget and the estimate
 
@@ -400,37 +418,63 @@ prints it:
 ```
 
 - The budget is `max_gpu_gib` (`--max-gpu-gib`). If it is 0 (the default), the budget is 95% of
-  the memory of CUDA device 0.
-- The prediction is `BASE_GIB + PEAK_K_GIB x frames per pass x max_num_objects x side^2`.
-  `side` is the native window side, which follows from the cell diameter. The constants are in
-  `cellsam3/video/fit.py`.
-- The constants are placeholders until the calibration refits them. Fitted values:
-  _(filled by Task 6)_
-- The prediction does not include the saving of the offload lever yet.
+  the memory of CUDA device 0. If other processes use the same GPU, give `--max-gpu-gib`.
+- The prediction is `BASE_GIB + FRAME_GIB x frames per pass`, with `BASE_GIB = 36.0` and
+  `FRAME_GIB = 0.019` (`cellsam3/video/fit.py`). The frames per pass are the frames of the
+  movie, or `chunk_frames` if that is smaller.
+- The calibration measured a per-window peak of approximately 35 GiB (33.9 to 36.9 GiB in 120
+  windows). The peak did not change with the window side (294 to 1250 px), the frames per pass
+  (32 to 92), the objects in a window (16 to 169), the object pool (384 or 768) or offload.
+- Two windows that lost all their objects and detected them again peaked at 39.7 and 43.9 GiB.
+  The prediction does not include such peaks. The out-of-memory retry below is for them.
+- The frame term comes from a long run of the training repository: 1764 frames per pass peaked
+  at 68.4 GiB. The record is
+  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
 
-### The levers, in order
+### What fits which GPU
 
-If the prediction is more than the budget, the fitter changes the config. It applies these
-levers in this order, and it stops when the prediction fits:
+| GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | longest pass without chunks |
+|---|---|---|---|
+| 24 GB | 22.8 | does not fit: at 23 GiB the run stopped at window 0, exit 1 (simulated) | none |
+| 32 GB | 30.1 | the fitter chunks to 16 frames; the run completes, but the result changes (simulated at 30 GiB) | none |
+| 40 GB | 38.0 | fits, the fitter changes nothing; give `--diameter` (the estimate of a dense frame can need more) | ~105 frames |
+| 48 GB | 45.6 | fits, the fitter changes nothing | ~505 frames |
+| 80 GB | 75.6 | fits, the fitter changes nothing | ~2080 frames |
+| 141 GB (H200) | 133.4 | fits, the fitter changes nothing | ~5100 frames |
 
-1. A smaller object pool: `max_num_objects` 768 -> 384. `capped_pool` follows, so it is never
-   larger than the pool. The pool limits the tracklets that one window can hold. The capped
-   re-track (`chunk_when_capped`) stays the safety net for a window that fills its pool.
-2. Offload: `offload_video=True` and `offload_state=True`. The video frames and the tracker
-   state stay in host memory. The output is the same, but the run is slower. The prediction
-   does not include this saving yet. Thus, when lever 1 is not sufficient, lever 3 follows.
-3. Chunks: `chunk_frames` = the largest multiple of 8 frames that fits, but not less than 16.
+The longest pass without chunks is (budget - 36.0) / 0.019 frames. A longer movie is tracked in
+chunks.
+
+### The lever
+
+If the prediction is more than the budget, the fitter changes one setting:
+
+1. Chunks: `chunk_frames` = the largest multiple of 8 frames that fits, but not less than 16.
    This sets `chunk_when_capped=0`, because the two settings are exclusive. At a chunk seam,
-   identities can switch. Thus chunks are the last lever.
-4. If the prediction is still more than the budget at 16 frames, the run continues. It prints
-   a warning (`fit: over budget even at chunk 16 ...`) and relies on the out-of-memory retry
-   below.
+   identities can switch. Thus the fitter uses the longest chunk that fits.
+2. If the prediction is still more than the budget at 16 frames, the run continues. Before it
+   tracks, it prints this line, and the out-of-memory retry below stops the run at the first
+   window that does not fit:
+
+   ```text
+     fit: GPU budget <B> GiB is below the <E> GiB this run needs even in chunks of 16 frames; the run will try and stop at the first window that does not fit
+   ```
+
+   The prediction is pessimistic for chunks this short: at 16 frames per pass, a window of the
+   macrophage movie peaked at 28.3 GiB, not 36.3 GiB. Thus a run on a budget between
+   approximately 29 and 36 GiB can complete after this line.
+
+The fitter does not change the object pool (`max_num_objects`) or offload (`offload_video`,
+`offload_state`). The calibration measured that they do not decrease the peak: pool 384 and
+pool 768 gave the same peak in 40 of 40 windows, and offload decreased it by only 1.0 to 1.4%.
+You can set them yourself.
 
 A field that you set is final. The fitter does not change a field that you gave as a keyword
 or a CLI flag. It also does not change a field of a `config=` or a preset whose value is not the
-default. The fitter skips a lever whose field is final.
+default. Thus the fitter does not chunk if you set `chunk_frames`, or if you set
+`chunk_when_capped` to a value that is not 0.
 
-The run prints one line for each lever that it applies:
+The run prints one line for each field that the fitter changes:
 
 ```text
   fit: <field> <old> -> <new> (est <E1> -> <E2> GiB, budget <B> GiB)
@@ -442,39 +486,64 @@ It stores the record in `report["fit"]`: `budget_gib`, `device`, `estimate_gib_b
 
 ### Out-of-memory retry
 
-The prediction is a model. One window can need more memory than predicted, for example a dense
-region. If a window runs out of GPU memory, the run empties the cache and tracks that window
-again with half the frames per pass. It prints:
+The prediction is a model. One window can need more memory than predicted, for example a window
+that detects its cells again. If a window runs out of GPU memory, the run empties the cache and
+tracks that window again with half the frames per pass. It prints:
 
 ```text
     win <i>: CUDA OOM at <n> frames/pass -> retry at <n/2>
 ```
 
 - The run halves the frames per pass of a window two times at most, and never to less than 8.
-  After that, it raises `RuntimeError`. The message names the levers to set.
+  After that, it raises `OutOfGPUMemory` (a `RuntimeError`). The message tells how much memory
+  a window needs.
 - Only the window that ran out of memory gets the extra seams.
 - The retries are recorded in `report["fit"]["oom_retries"]`.
+- `cellsam3 track` and `cellsam3 track-movie` then print the traceback and, as the last line,
+  `<command>: stopped: <message>`. The exit code is 1.
 
 ### Turn the fitter off
 
 Give `auto_fit=False` (`--no-auto-fit`). The run then uses the config as given. If the
 prediction is more than the budget, the run raises `MemoryError` before tracking. The message
-lists the options. An out-of-memory error is not caught.
+lists the options. An out-of-memory error is not caught. On the command line, both end with one
+line `<command>: stopped: <message>` and the exit code 1.
 
 ### Measured sizes
 
-On one H200 (141 GB), on 2026-10-23, the macrophage movie `3t3_death_1/fov1` (64 frames of
-2867 x 2867, diameter 99.2 px, window side 1250, 16 windows) at the default pool 768, without
-chunks or offload, peaked at 34 to 36 GiB per window. The run finished in 9 minutes. See
-[docs/examples/macrophages.md](examples/macrophages.md).
+One H200 (141 GB), 2026-10-23, `scripts/calibrate_gpu.slurm` (jobs 5314795 and 5323475):
 
-| movie | frames per pass | pool | offload | window side | peak per window (GiB) |
-|---|---|---|---|---|---|
-| _(filled by Task 6)_ | | | | | |
+| movie | frames per pass | pool | offload | window side | windows | peak per window, min / median / max (GiB) |
+|---|---|---|---|---|---|---|
+| macrophage `3t3_death_1/fov1` (`--diameter 99.2`) | 64 | 768 | no | 1250 | 16 | 33.9 / 35.1 / 35.9 |
+| macrophage | 64 | 384 | no | 1250 | 16 | 33.9 / 35.1 / 35.9 |
+| macrophage | 32 (chunks) | 768 | no | 1250 | 16 | 35.4 / 36.4 / 36.9 |
+| macrophage | 64 | 384 | yes | 1250 | 16 | 33.6 / 34.7 / 35.5 |
+| macrophage (jobs 5329629, 5331885) | 16 (chunks) | 768 | no | 1250 | 16 | 28.1 / 28.3 / 28.4 |
+| `Fluo-N2DL-HeLa/02` (`--diameter 23.3`) | 92 | 768 | no | 294 | 24 | 34.1 / 35.1 / 43.9 |
+| HeLa | 92 | 384 | no | 294 | 24 | 34.1 / 35.1 / 43.9 |
+| HeLa | 32 (chunks) | 768 | no | 294 | 24 | 35.4 / 35.9 / 36.8 |
+| HeLa | 92 | 384 | yes | 294 | 24 | 33.6 / 34.5 / 42.9 |
 
-| GPU memory | what the fitter does on the macrophage movie |
-|---|---|
-| _(filled by Task 6)_ | |
+Run time on one H200: the macrophage movie with the default config took 8.5 minutes (the report
+total is 506 s: 123 s of tracking on the GPU and 350 s to assemble the 2867 x 2867 label volume
+on the host). HeLa/02 took 6.5 minutes.
+
+The same movie (`--diameter 99.2`) on a simulated smaller GPU: the H200 capped with
+`torch.cuda.set_per_process_memory_fraction` (`scripts/run_capped.py`, which first checks that
+the cap is enforced). Jobs 5329629 and 5331885, code `faa6deb`:
+
+| GPU cap | flags | result |
+|---|---|---|
+| 45 GiB (a 48 GB card) | `--max-gpu-gib 45` | Completes in 8.3 minutes. The fitter changes nothing (prediction 37.2 GiB): `report["fit"]["levers"]` is empty. Peaks 33.9 to 35.9 GiB. Identical to the 2026-10-06 run (139 tracks, all 64 masks identical). |
+| 45 GiB | `--max-gpu-gib 45 --no-auto-fit` | Completes. Identical to the 2026-10-06 run. |
+| 30 GiB | `--max-gpu-gib 30` | The fitter chunks to 16 frames and prints that the budget is below the 36.3 GiB prediction. Every window fits (28.1 to 28.4 GiB, no retry), and the run completes in 9.6 minutes. The chunks change the result: 168 tracks against 139, mean matched IoU 0.88. |
+| 30 GiB | `--max-gpu-gib 500 --no-auto-fit` (64 frames per pass) | Window 0 runs out of memory. The last line is `cellsam3.video.run: stopped: CUDA out of memory outside the per-window retry ...`, exit 1. |
+| 23 GiB (a 24 GB card) | `--max-gpu-gib 22.8` | The fitter chunks to 16 frames and prints the same line. Window 0 runs out of memory at 16 and at 8 frames per pass. The last line is `cellsam3.video.run: stopped: window 0 ran out of GPU memory at 8 frames per pass. ...`, exit 1. |
+
+Without the cap, chunks of 16 frames peak at the same 28.1 to 28.4 GiB, and the masks are
+identical to those of the capped 30 GiB run. Thus the cap does not change the run; the short
+pass decreases the peak.
 
 ## Verification status
 
@@ -487,22 +556,39 @@ chunks or offload, peaked at 34 to 36 GiB per window. The run finished in 9 minu
 - On 2026-10-23 the folder tracker (`cellsam3 track`) ran with the real weights on one H200
   (141 GB). It tracked the macrophage movie `3t3_death_1/fov1` (64 frames of 2867 x 2867,
   `--diameter 99.2`, window side 1250, 16 windows) at the default pool 768, without chunks or
-  offload. The peak was 34 to 36 GiB per window. The run finished in 9 minutes.
-- `estimate_diameter` on the seven macrophage movies, against the recorded diameters in
-  [docs/examples/macrophages.md](examples/macrophages.md) (gate: each within 10%):
-  _(filled by Task 6)_
+  offload. The peak was 33.9 to 35.9 GiB per window. The run took 8.5 minutes.
+- `estimate_diameter` on the seven macrophage movies (job 5324408, code `fa96ab6`), against
+  the pre-polish reference of the training repo (gate: each within 10%, for the direct call
+  and for the path that `track_video` takes): **PASS**. The worst ratio is 0.950
+  (`3t3_death_2/fov3`, direct call); on the `track_video` path all seven estimates are equal to
+  the reference (ratio 0.9997 to 1.0003; the reference has one decimal). The table is in
+  [docs/examples/macrophages.md](examples/macrophages.md). Against the diameters that the
+  2026-10-06 run tracked at, the estimates are 0 to 22% larger, because that run also applied a
+  density polish, which this package does not have.
 - Parity of `cellsam3 track` on `3t3_death_1/fov1` (`--diameter 99.2`) with the stored result
   of the training repo (gate: mean matched IoU per frame of 0.95 or more, and the same track
-  count within 5%): _(filled by Task 6)_
-- The same movie with `--max-gpu-gib 45` and the fitter on (gate: the run completes, and
-  `report["fit"]["levers"]` is not empty): _(filled by Task 6)_
-- The GPU calibration (the table in [Which GPU do I need](#which-gpu-do-i-need)), with job
-  ids: _(filled by Task 6)_
+  count within 5%): **PASS**. Mean matched IoU 1.0000 over 4288 pairs, 139 against 139 tracks,
+  64 of 64 frames identical pixel for pixel, `res_track.txt` identical. This is true for the
+  calibration run (code `aab8571`, job 5314795) and for a second run at `fa96ab6` (job
+  5324408). Both ran on an H200. Bit identity on other GPU types is not expected.
+- The same movie with `--max-gpu-gib 45` and the fitter on, on the H200 capped at 45 GiB (gate:
+  the run completes and matches the stored result): **PASS** (job 5329629, code `faa6deb`).
+  The fitter applied no lever, because the prediction (37.2 GiB) is less than 45 GiB:
+  `report["fit"]` has `levers` empty, `over_budget` false and no out-of-memory retry. Mean
+  matched IoU 1.0000, 139 against 139 tracks, 64 of 64 frames identical. The run with
+  `--no-auto-fit` also passes. Under a 30 GiB cap the run was expected to stop, but it
+  completed in chunks of 16 frames (see [Measured sizes](#measured-sizes)); under a 23 GiB cap
+  it stopped with one clear last line and exit code 1.
+- The GPU calibration (the tables in [Which GPU do I need](#which-gpu-do-i-need)): 8 runs, jobs
+  5314795 (runs 0-5, code `aab8571`) and 5323475 (runs 6-7, code `4356439`). The record is
+  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
+  The reports of the real-model runs are in
+  [docs/superpowers/specs/2026-10-22-real-model-runs/](superpowers/specs/2026-10-22-real-model-runs/).
 - The unit tests use stub models and synthetic data (`tests/`). A parity test compares
   `track_video` and `write_ctc` with saved outputs of the folder tracker before the package
   change (`tests/fixtures/golden_tracking.npz`). These outputs also come from stub models.
-- Numerical parity with the training repo is not verified. Parity with `public-release` is
-  (see below).
+- Tracking parity with the training repo is verified on one movie (above). Segmentation parity
+  with `public-release` is verified (below).
 - SAM 3's batched forward is not independent across images. On four different tiles, one
   batched pass moved single query scores by up to 0.62 against four single passes. So
   `segment` runs one tile per forward pass (`tile_batch_size` only groups the tiles).

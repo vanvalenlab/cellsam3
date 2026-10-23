@@ -96,15 +96,39 @@ longest pass that fits unchunked is (budget - 36.0) / 0.019 frames.
 
 | GPU memory | budget (GiB, about) | default config, 64-frame macrophage movie (estimate 37.2 GiB) | longest unchunked pass |
 |---|---|---|---|
-| 24 GB | 22.8 | does not fit: the floor is above the budget. The run says so before tracking and stops at the first window (exit 1); with `--no-auto-fit` it is refused before tracking | none |
+| 24 GB | 22.8 | does not fit. The run says so before tracking and stops at the first window (exit 1; measured with the H200 capped at 23 GiB); with `--no-auto-fit` it is refused before tracking | none |
+| 32 GB | ~30 | the estimate says it does not fit; the fitter chunks to 16 frames, and the run completes (measured with the cap at 30 GiB), with a changed result | none |
 | 40 GB | 38.0 | fits, no lever (2 GiB of margin) | ~105 frames |
 | 48 GB | 45.6 | fits, no lever | ~505 frames |
 | 80 GB | 75.6 | fits, no lever | ~2080 frames |
 | 141 GB (H200) | 133.4 | fits, no lever | ~5100 frames |
 
 A longer movie on a smaller card is chunked to the longest multiple of 8 frames that fits (not
-less than 16). The capped-GPU check of this calibration (one H200 capped at 45 and at 30 GiB) is
-in `2026-10-22-real-model-runs/README.md`.
+less than 16). The capped-GPU check of this calibration (one H200 capped at 45, 30 and 23 GiB)
+is in `2026-10-22-real-model-runs/README.md`.
+
+## Check after the calibration: 16 frames per pass (jobs 5329629 and 5331885)
+
+The capped-GPU check found a point outside the calibrated range. With the H200 capped at
+30 GiB and `--max-gpu-gib 30`, the fitter chunked the macrophage movie to 16 frames (estimate
+36.3 GiB, over budget) and printed the over-budget line. Every window then peaked at 28.1 to
+28.4 GiB, and the run completed. The same run without the cap (`--chunk-frames 16`) peaked at
+the same values (allocator `num_ooms` 0) and wrote identical masks. Thus the short pass, not the
+cap, lowers the peak.
+
+| frames per pass | runs | measured peak min / median / max (GiB) | estimate (GiB) |
+|---|---|---|---|
+| 16 (chunks) | macrophage, c2 and d1 | 28.1 / 28.3 / 28.4 | 36.3 |
+| 32 (chunks) | macrophage arm 2 | 35.4 / 36.4 / 36.9 | 36.6 |
+| 64 | macrophage arms 0, 1 | 33.9 / 35.1 / 35.9 | 37.2 |
+
+The peak against the frames per pass is not linear: ~28 GiB at 16, ~35 to 36 GiB from 32 to
+92, 68.4 GiB at 1764. The shipped estimate is ~8 GiB pessimistic at 16 frames. It was not
+refitted (the ruling above stands until the controller decides). The effect: on a budget of
+approximately 29 to 36 GiB the run says that the budget is below what it needs, and then
+completes in chunks of 16 frames (on fov1: 168 tracks against 139 unchunked, mean matched IoU
+0.88). With the cap at 23 GiB (a 24 GB card) the run stopped at window 0, also at 8 frames per
+pass.
 
 ## Output of `scripts/calib_fit.py` (2026-10-23, all 8 arms)
 

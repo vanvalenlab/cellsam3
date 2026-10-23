@@ -6,29 +6,55 @@ Nothing in the package is specific to these movies. Read
 
 ## The movies
 
-Each movie is one TIFF file:
+Each movie is one TIFF file. On 2026-10-23, `read_movie` read all seven files and found the
+same layout:
 
-- tifffile reports the axes as `QYXS`. `Q` is the page stack, which `read_movie` reads as time.
-  `S` is the sample axis, which `read_movie` reads as the channel axis.
+- tifffile reports the axes as `QYXS`, with shape `(64, H, W, 3)`. `Q` is the page stack,
+  which `read_movie` reads as time. `S` is the sample axis (3 samples), which `read_movie`
+  reads as the channel axis.
 - Each movie has 64 frames of uint16.
 - The macrophages are in sample 0. Give `channel=0` (`--channel 0`).
 - The prompt is `wholecell`.
 
-| movie | frames | frame size (px) | recorded diameter (px) |
-|---|---|---|---|
-| `3t3_death_1/fov1` | 64 | 2867 x 2867 | 99.2 |
-| `3t3_death_1/fov2` | 64 | 2867 x 2867 | 108.9 |
-| `3t3_death_2/fov1` | 64 | 2867 x 2867 | 93.0 |
-| `3t3_death_2/fov2` | 64 | 2867 x 2867 | 98.7 |
-| `3t3_death_2/fov3` | 64 | 1945 x 1945 | 98.3 |
-| `no_death/fov1` | 64 | 2867 x 2867 | 97.2 |
-| `no_death/fov2` | 64 | 2867 x 2867 | 117.2 |
+| movie | frames | frame size, height x width (px) |
+|---|---|---|
+| `3t3_death_1/fov1` | 64 | 2867 x 2867 |
+| `3t3_death_1/fov2` | 64 | 2867 x 2867 |
+| `3t3_death_2/fov1` | 64 | 2867 x 2867 |
+| `3t3_death_2/fov2` | 64 | 2867 x 2867 |
+| `3t3_death_2/fov3` | 64 | 1945 x 1946 |
+| `no_death/fov1` | 64 | 2867 x 2868 |
+| `no_death/fov2` | 64 | 2867 x 2867 |
 
-The recorded diameters come from the training repository's runs on these movies. They were
-measured with the estimator that `estimate_diameter` ports. Use them as a sanity check. The
-verification gate is that each estimate of this package is within 10% of the recorded value.
+### The cell diameters
 
-Estimates of this package: _(filled by Task 6)_
+The estimates of this package (`estimate_diameter`, job 5324408 on one H200, 2026-10-23), in
+native pixels. "Direct call" is `estimate_diameter(demo, frames, "wholecell")`; "track path" is
+what `track_video` and `cellsam3 track-movie` do before they track (the whole movie is
+normalized first), and it is the number that they print.
+
+| movie | reference: pre-polish, 2026-10-06 | estimate, direct call | estimate, track path | ratio to the reference (direct / track) | tracked at on 2026-10-06 (polished) |
+|---|---|---|---|---|---|
+| `3t3_death_1/fov1` | 117.8 | 117.8 | 117.8 | 1.000 / 1.000 | 99.2 |
+| `3t3_death_1/fov2` | 125.4 | 124.1 | 125.4 | 0.989 / 1.000 | 108.9 |
+| `3t3_death_2/fov1` | 105.8 | 107.6 | 105.8 | 1.017 / 1.000 | 93.0 |
+| `3t3_death_2/fov2` | 106.1 | 106.1 | 106.1 | 1.000 / 1.000 | 98.7 |
+| `3t3_death_2/fov3` | 119.6 | 113.6 | 119.6 | 0.950 / 1.000 | 98.3 |
+| `no_death/fov1` | 103.7 | 101.6 | 103.7 | 0.979 / 1.000 | 97.2 |
+| `no_death/fov2` | 117.2 | 118.7 | 117.2 | 1.013 / 1.000 | 117.2 |
+
+- The reference is the result of the training repository's estimator on 2026-10-06 before its
+  last step, a density polish. This package ports the estimator without the polish (the
+  training repository also removed it later that day, because it mis-scales sparse fields).
+  The 2026-10-06 run tracked these movies at the polished diameters in the last column.
+- The verification gate is that each estimate is within 10% of the reference, in both columns.
+  It passes: the worst ratio is 0.950. On the track path, the estimates are the reference.
+- Thus a run without `--diameter` tracks `3t3_death_1/fov1` at approximately 118 px, not at
+  99.2 px. The masks are then not the same as the masks of the 2026-10-06 run. To get those
+  masks (identical pixel for pixel on an H200), give `--diameter 99.2`.
+
+The data: [docs/superpowers/specs/2026-10-22-real-model-runs/](../superpowers/specs/2026-10-22-real-model-runs/)
+(`diameters.json`).
 
 ## One command
 
@@ -56,7 +82,8 @@ movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0
 ```
 
 Later, it prints the estimated diameter (`scale: d_native=...`). For this movie, compare it with
-99.2 px in the table above. To skip the estimate, give `--diameter 99.2`.
+the track-path estimate in the table above (117.8 px). To skip the estimate, give a diameter,
+for example `--diameter 99.2` to get the masks of the 2026-10-06 run.
 
 If you omit `--channel`, the command stops before it loads the model:
 
@@ -88,7 +115,16 @@ write_overlay(frames, result, "fov1_out/overlay.mp4")
 
 At a diameter of 99.2 px, the window side is 1250 px, and a 2867 x 2867 frame has 16 windows.
 On one H200 (141 GB), on 2026-10-23, `3t3_death_1/fov1` at the default pool 768, without chunks
-or offload, peaked at 34 to 36 GiB per window. The run finished in 9 minutes.
+or offload, peaked at 33.9 to 35.9 GiB per window. The run took 8.5 minutes: 2 minutes of
+tracking on the GPU and 6 minutes to assemble the label volume on the host.
+
+The prediction for this movie is 37.2 GiB (36.0 + 0.019 x 64 frames). It does not use the
+window side: the measured peak did not change from a side of 294 px to 1250 px.
+
+Without `--diameter`, the diameter estimate runs first, and the fit does not include it. It
+peaked at 19.6 GiB on `3t3_death_1/fov1` and at 41.7 GiB on the densest movie,
+`3t3_death_2/fov1` (all seven: 11.5 to 41.7 GiB). On a GPU with less free memory, give
+`--diameter`.
 
 On a smaller GPU, the run fits itself to the GPU (see
 [Which GPU do I need](../DEPLOYMENT.md#which-gpu-do-i-need)). To see what it does on a smaller
@@ -96,4 +132,28 @@ card, give `--max-gpu-gib` the budget of that card.
 
 ## What a 48 GB run prints
 
-_(filled by Task 6)_
+On 2026-10-23 the H200 was capped at 45 GiB (`scripts/run_capped.py`), which is the budget of a
+48 GB card, and `cellsam3 track` ran on the CTC copy of `3t3_death_1/fov1` with
+`--diameter 99.2 --prompt wholecell --max-gpu-gib 45` (job 5329629). It printed (windows 1 to
+14 left out):
+
+```text
+  prompt='wholecell'  2867x2867  64 frames
+  d_native=99.2  side=1250  windows=16  apparent=80.0  label store 2.98 GiB
+  predicted per-window GPU peak ~37 GiB (budget 45 GiB)
+    win   0 @(    0,    0) side=1250  objects=   23  per-frame med=   9  overlap_px=0  peak=34.4GiB
+    ...
+    win  15 @( 1617, 1617) side=1250  objects=   26  per-frame med=  14  overlap_px=0  peak=35.5GiB
+  stitch: 461 tracklets over 64 seams -> 148 global tracks (313 merges, 30 refused as co-existing)
+  assembled 64 frames, 139 tracks (148 ids -> 138 after 10 bridges, 1 residual gap fragments, 5471958 seam-conflict px)
+```
+
+- There is no `fit:` line. The prediction (37 GiB) is less than the budget, so the fitter
+  changes nothing. `report["fit"]` is `{"budget_gib": 45.0, "estimate_gib_before": 37.216,
+  "estimate_gib_after": 37.216, "levers": [], "over_budget": false, "oom_retries": []}`
+  (and `device`).
+- The peaks were 33.9 to 35.9 GiB per window. The run took 8.3 minutes.
+- The masks and the tracks are identical to those of the 2026-10-06 run.
+- `cellsam3 track-movie` without `--diameter` first prints the `movie:` line and the
+  `scale: d_native=...` line, and then tracks at approximately 118 px. That run was not done
+  on the capped GPU.
