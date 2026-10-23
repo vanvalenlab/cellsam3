@@ -1,0 +1,152 @@
+"""The diameter estimator (`scale.py`) and tracking without a diameter, on synthetic discs with
+the stand-in detector `ImageDemo`. Its masks come back in window pixels, as SAM 3's do, so the
+measured diameter is the painted one at every window size."""
+
+import numpy as np
+import pytest
+import test_tracking_fakes as fk
+from test_tracking_fakes import ImageDemo
+
+from cellsam3.video import TrackedVideo, TrackingConfig, Weights, track_video
+from cellsam3.video.frames import preprocess_grays, to_gray01
+from cellsam3.video.run import build_parser, config_from_args, track
+from cellsam3.video.scale import (
+    MISSING_DIAMETER_HINT,
+    Prober,
+    equivalent_diameters,
+    estimate,
+    estimate_diameter,
+    search_ladder,
+)
+
+R = 6  # disc radius: a 12 px diameter
+KW = {
+    "text_prompt": "nuclear",
+    "chunk_when_capped": 0,
+    "reseed_every": 0,
+    "verbose": False,
+}
+
+
+def grid_masks(size: int, spacing: int = 32) -> np.ndarray:
+    """`(N, size, size)` masks of radius-`R` discs on a square grid."""
+    c = np.arange(spacing // 2, size - R, spacing)
+    return np.stack([fk.disc(size, y, x, R) for y in c for x in c])
+
+
+def paint(masks: np.ndarray, n: int, with_cells=None) -> list:
+    """`n` uint16 frames, bright where `masks` are on the frames in `with_cells` (default all),
+    background only on the others."""
+    on = masks.any(0)
+    out = []
+    for t in range(n):
+        img = np.full(on.shape, 100, np.uint16)
+        if with_cells is None or t in with_cells:
+            img[on] = 3000
+        out.append(img)
+    return out
+
+
+def true_diameter(masks: np.ndarray) -> float:
+    return float(np.median(equivalent_diameters(masks)))
+
+
+def prepare(frames) -> list:
+    return preprocess_grays([to_gray01(f) for f in frames])
+
+
+def test_estimate_recovers_disc_diameter():
+    masks = grid_masks(384)
+    est = estimate(
+        Prober(ImageDemo(), "nuclear"), prepare(paint(masks, 2)), verbose=False
+    )
+    assert est["ok"] and est["converged"] and est["reason"] is None
+    assert abs(est["d_native"] / true_diameter(masks) - 1) < 0.10
+    # it started at the whole frame, which is far too wide for 12 px cells, and moved in
+    refine = [t for t in est["trail"] if t["phase"] == "refine"]
+    assert est["trail"][0]["side"] == 384 and refine[0]["side"] == 384
+    assert refine[-1]["side"] < 200 and len(refine) >= 2
+
+
+def test_estimate_fails_on_empty_field():
+    black = prepare([np.zeros((128, 128), np.uint16)] * 2)
+    est = estimate(Prober(ImageDemo(), "nuclear"), black, verbose=False)
+    assert est["ok"] is False and est["d_native"] is None
+    assert ">= 6" in est["reason"]
+    assert all(t["phase"] == "search" for t in est["trail"])
+
+
+def test_estimate_diameter_retries_with_more_frames():
+    # two cells in opposite corners, only on frames 20-29: the default probe frames (0 and 29)
+    # pool at most 2 instances on any window side, 8 frames (21, 25 and 29 with cells) pool 6
+    masks = np.stack([fk.disc(128, 10, 10, R), fk.disc(128, 117, 117, R)])
+    frames = paint(masks, 30, with_cells=range(20, 30))
+    est = estimate_diameter(ImageDemo(), frames, "nuclear", n_frames=2, verbose=False)
+    assert est.ok and est.n_frames == 8
+    assert abs(est.d_native / true_diameter(masks) - 1) < 0.10
+    phases = [t["phase"] for t in est.trail]
+    i = phases.index("retry")
+    assert "search" in phases[:i] and "search" in phases[i + 1 :]
+    assert est.trail[i]["n_frames"] == 8 and ">= 6" in est.trail[i]["reason"]
+    assert est.reason.startswith("retried on 8 frames after 2")
+    assert est.to_dict()["trail"] == est.trail
+
+
+def test_search_ladder_goes_both_ways():
+    assert search_ladder(512, 512)[:3] == [512, 320, 819]
+
+
+def test_track_video_estimates_when_no_diameter():
+    frames = paint(grid_masks(160), 6)
+    out = track_video(ImageDemo(), frames, **KW)
+    assert isinstance(out, TrackedVideo) and out.report["scale"]["ok"]
+    d = out.report["scale"]["d_native"]
+    assert out.report["plan"]["d_native"] == d
+    want = track_video(ImageDemo(), frames, cell_diameter=d, **KW)
+    assert "scale" not in want.report
+    assert (out.labels == want.labels).all() and (out.rows == want.rows).all()
+    assert out.n_tracks == 25
+
+
+def test_track_video_raises_named_error_without_cells():
+    demo = ImageDemo()
+    with pytest.raises(ValueError) as e:
+        track_video(demo, np.zeros((4, 128, 128), np.uint16), **KW)
+    msg = str(e.value)
+    assert msg.startswith("could not estimate the cell diameter")
+    assert msg.endswith(MISSING_DIAMETER_HINT)
+    assert demo.propagations == []  # nothing was tracked
+
+
+def test_folder_runner_estimates_when_no_diameter(tmp_path):
+    seq = tmp_path / "mydata" / "01"
+    fk.write_sequence(seq, paint(grid_masks(160), 6))
+    cfg = TrackingConfig(prompt="nuclear", chunk_when_capped=0, reseed_every=0)
+    rep = track(seq, tmp_path / "res", Weights(), cfg, demo=ImageDemo(), verbose=False)
+    assert rep["scale"]["ok"] and rep["plan"]["d_native"] == rep["scale"]["d_native"]
+
+
+def test_cli_diameter_auto_equals_omitted(tmp_path):
+    req = [
+        "--output",
+        "o",
+        "--weights",
+        "w",
+        "--backbone-ckpt",
+        "b",
+        "--tracker-ckpt",
+        "t",
+    ]
+
+    def cfg(folder, *argv):
+        return config_from_args(
+            build_parser().parse_args(["--input", str(folder), *req, *argv])
+        )[0]
+
+    d = tmp_path / "mydata" / "01"
+    d.mkdir(parents=True)
+    assert cfg(d, "--diameter", "auto").diameter == cfg(d).diameter == 0.0
+    # on a preset folder an omitted flag keeps the preset's diameter; auto asks for the estimate
+    p = tmp_path / "PhC-C2DL-PSC" / "01"
+    p.mkdir(parents=True)
+    assert cfg(p).diameter == 12.0 and cfg(p, "--diameter", "AUTO").diameter == 0.0

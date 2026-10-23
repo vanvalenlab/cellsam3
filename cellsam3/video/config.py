@@ -27,7 +27,8 @@ class TrackingConfig:
     """Every tracking parameter. Defaults reproduce the standard CTC command line."""
 
     # --- per-dataset -------------------------------------------------------------------
-    diameter: float = 0.0  # median cell diameter in native pixels (required)
+    # median cell diameter in native pixels; 0 = estimate from the frames (see scale.py)
+    diameter: float = 0.0
     max_num_objects: int = 768  # tracker object pool per window
     chunk_frames: int = 0  # >0: re-initialise the tracker every N frames
     chunk_when_capped: int = (
@@ -65,9 +66,12 @@ class TrackingConfig:
     offload_state: bool = False
 
     def validate(self) -> None:
-        if self.diameter <= 0:
+        # 0 is valid: `track_video` and `run.track` estimate it from the frames, and
+        # `run_sequence` refuses a config whose diameter is still 0
+        if self.diameter < 0:
             raise ValueError(
-                "diameter (median cell diameter in pixels) is required and must be > 0"
+                "diameter (median cell diameter in pixels) must be >= 0 "
+                "(0 = estimate from the frames)"
             )
         if self.chunk_frames > 0 and self.chunk_when_capped > 0:
             raise ValueError(

@@ -21,7 +21,9 @@ PKG_DIR = Path(tracking.__file__).parent
 
 
 def all_modules():
-    return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video."))
+    return sorted(
+        m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video.")
+    )
 
 
 def test_the_package_imports_without_torch():
@@ -91,8 +93,9 @@ def test_defaults_match_the_standard_ctc_command_line():
 
 def test_validation():
     TrackingConfig(diameter=5.0).validate()
+    TrackingConfig().validate()  # diameter 0 = estimate from the frames
     with pytest.raises(ValueError, match="diameter"):
-        TrackingConfig().validate()
+        TrackingConfig(diameter=-1.0).validate()
     with pytest.raises(ValueError, match="exclusive"):
         TrackingConfig(diameter=5.0, chunk_frames=10, chunk_when_capped=10).validate()
     with pytest.raises(ValueError, match="reseed"):
@@ -186,11 +189,15 @@ def test_cli_overrides_and_chunk_modes_replace_each_other(tmp_path):
     assert cfg.chunk_when_capped == 100 and cfg.chunk_frames == 0
 
 
-def test_cli_unknown_dataset_needs_a_diameter(tmp_path):
+def test_cli_unknown_dataset_takes_or_estimates_the_diameter(tmp_path):
     d = tmp_path / "mydata" / "01"
     d.mkdir(parents=True)
+    cfg, _ = config_from_args(parse("--input", str(d), *REQ))
+    assert cfg.diameter == 0.0  # estimated from the frames at run time
     with pytest.raises(ValueError, match="diameter"):
-        config_from_args(parse("--input", str(d), *REQ))
+        config_from_args(parse("--input", str(d), "--diameter", "-3", *REQ))
+    with pytest.raises(SystemExit):
+        parse("--input", str(d), "--diameter", "big", *REQ)
     cfg, ds = config_from_args(
         parse("--input", str(d), "--diameter", "20", "--prompt", "nuclear", *REQ)
     )

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 import tifffile
-from scipy import ndimage
+from test_tracking_fakes import ImageDemo
 
 from cellsam3.video import LineageConfig, TrackingConfig, Weights, track_video
 from cellsam3.video.frames import preprocess_grays, to_gray01
@@ -19,29 +19,6 @@ from cellsam3.video.sequence import (
     run_sequence,
 )
 from cellsam3.video.windowtrack import install_chunk_bound_fix
-
-
-class ImageDemo(fk.FakeDemo):
-    """Stand-in predictor that "segments" the bright discs of the images it is given and keeps
-    ids stable by the discs' left-to-right order."""
-
-    def __init__(self, **kw):
-        super().__init__(self._scene, **kw)
-        self._pils = None
-
-    def init_state(self, resource_path, offload_video_to_cpu=False):
-        self._pils = [np.asarray(p) for p in resource_path]
-        return super().init_state(resource_path, offload_video_to_cpu)
-
-    def _scene(self, f):
-        bright = self._pils[f][..., 2] > 200
-        lab, n = ndimage.label(bright)
-        comps = [
-            (ndimage.center_of_mass(lab == i)[1], lab == i) for i in range(1, n + 1)
-        ]
-        comps.sort(key=lambda c: c[0])
-        return [(k + 1, m) for k, (_, m) in enumerate(comps)]
-
 
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
 
@@ -294,8 +271,7 @@ def test_track_video_arguments():
             text_prompt="nuclear",
             **kw,
         )
-    with pytest.raises(ValueError, match="diameter"):
-        track_video(demo, blobs, text_prompt="nuclear", **kw)
+    # no diameter -> estimated from the frames: see test_scale.py
     with pytest.raises(ValueError, match="text_prompt"):
         track_video(demo, blobs, cell_diameter=12.0, **kw)
     with pytest.raises(ValueError, match="not both"):
@@ -325,5 +301,7 @@ def test_track_video_runs_at_the_config_pool_and_restores_the_model(seq):
 
     demo = PoolDemo()  # built with the default pool of 768
     frames = fk.blob_frames(30, divide_at=15)
-    track_video(demo, frames, config=TrackingConfig(**CFG, max_num_objects=384), verbose=False)
+    track_video(
+        demo, frames, config=TrackingConfig(**CFG, max_num_objects=384), verbose=False
+    )
     assert demo.seen_pool == 384 and demo.max_num_objects == 768

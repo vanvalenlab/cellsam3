@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 import tifffile
+from test_tracking_fakes import ImageDemo
 from test_tracking_lineage import tiny_ckpt
-from test_tracking_sequence import ImageDemo
 
 from cellsam3.video import (
     LineageConfig,

@@ -5,7 +5,8 @@
         [--lineage-ckpt lineage.pt]
 
 `--dataset` selects the per-dataset preset (diameter, object pool, chunking) of the 2D Cell
-Tracking Challenge sets; for any other data pass `--diameter` (and `--prompt`). Requires SAM 3
+Tracking Challenge sets; for any other data pass `--prompt`, and the diameter is estimated from
+the frames unless `--diameter` gives it (`--diameter auto` equals omitting it). Requires SAM 3
 (`sam3`) and a CUDA GPU.
 """
 
@@ -18,7 +19,13 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from cellsam3.video.config import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video.config import (
+    PRESETS,
+    LineageConfig,
+    TrackingConfig,
+    Weights,
+    preset,
+)
 
 
 class _RawFrames:
@@ -55,9 +62,10 @@ def track(
     track has parent 0. `demo` is an already-built model (see
     `cellsam3.video.model.build_model`); it is built from `weights` when omitted. The prompt is
     `config.prompt`, else the one implied by `dataset` (default: the name of the input folder's
-    parent). Returns the run report.
+    parent). `config.diameter == 0` -> the diameter is estimated from the frames as in
+    `track_video`, and recorded in `report["scale"]`. Returns the run report.
     """
-    from cellsam3.video.api import _track, write_ctc
+    from cellsam3.video.api import _fill_diameter, _track, write_ctc
     from cellsam3.video.config import prompt_for
     from cellsam3.video.frames import (
         frame_number,
@@ -83,17 +91,38 @@ def track(
     raw = sorted(files, key=frame_number)
     raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
-    result = _track(demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose)
+    config, est = _fill_diameter(demo, prepared, config, prompt, verbose)
+    result = _track(
+        demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose
+    )
     digits = max(3, len(track_files[0].stem) - 1)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     write_ctc(result, output_dir, digits=digits)
     report = result.report
+    if est is not None:
+        report["scale"] = est.to_dict()
     report["digits"] = digits
     report["output"] = {"dir": str(output_dir), "masks": result.n_frames}
     report["seconds"]["total"] = round(time.time() - t0, 1)
     if verbose:
         print(f"RES -> {output_dir} ({result.n_frames} masks)", flush=True)
     return report
+
+
+def diameter_arg(text: str) -> float:
+    """`--diameter` value: a number of native pixels, or `auto` (= 0.0, estimate it).
+
+    `auto` is 0.0 rather than None so that it also overrides a preset's diameter; an omitted
+    flag stays None and leaves the preset's (or the default 0.0, i.e. estimate) in place.
+    """
+    if text.strip().lower() == "auto":
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected a number of pixels or 'auto', got {text!r}"
+        ) from None
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -130,9 +159,10 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     g.add_argument(
         "--diameter",
-        type=float,
+        type=diameter_arg,
         default=None,
-        help="median cell diameter in native pixels (overrides the preset)",
+        help="median cell diameter in native pixels (overrides the preset), or 'auto' to "
+        "estimate it from the frames; omitted = the preset's, else estimated",
     )
     g.add_argument(
         "--max-num-objects", type=int, default=None, help="tracker object pool"

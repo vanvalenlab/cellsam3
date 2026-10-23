@@ -8,6 +8,7 @@ import numpy as np
 
 from cellsam3.video.assemble import assemble, assemble_labels
 from cellsam3.video.config import TrackingConfig
+from cellsam3.video.scale import MISSING_DIAMETER_HINT
 from cellsam3.video.stitch import stitch
 from cellsam3.video.window import plan_windows
 from cellsam3.video.windowtrack import (
@@ -70,6 +71,13 @@ def run_sequence(
     an empty sequence or when a guard refuses the run.
     """
     cfg.validate()
+    if cfg.diameter <= 0:
+        # a config may carry 0 ("estimate"), but only the callers estimate; tracking at a
+        # made-up scale would produce masks that look like a result
+        raise ValueError(
+            "run_sequence needs the cell diameter (config.diameter is 0; track_video "
+            f"estimates it from the frames); {MISSING_DIAMETER_HINT}"
+        )
     t_start = time.time()
     if not len(frames):
         raise ValueError("no frames to track")
