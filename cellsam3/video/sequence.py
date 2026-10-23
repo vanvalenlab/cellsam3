@@ -2,58 +2,133 @@
 
 from __future__ import annotations
 
+import gc
 import time
 
 import numpy as np
 
 from cellsam3.video.assemble import assemble, assemble_labels
 from cellsam3.video.config import TrackingConfig
+from cellsam3.video.fit import (
+    BASE_GIB,
+    estimate_window_gib,
+    fit_config,
+    gpu_budget_gib,  # also re-exported: it lived here before fit.py
+)
 from cellsam3.video.scale import MISSING_DIAMETER_HINT
 from cellsam3.video.stitch import stitch
 from cellsam3.video.window import plan_windows
 from cellsam3.video.windowtrack import (
+    Shard,
     drain_cap_counter,
     install_cap_counter,
     install_chunk_bound_fix,
     track_window,
 )
 
-#: Calibration for the GPU peak estimate `GiB = K * windows * frames * pool * side^2`, anchored
-#: on one whole-run measurement (36 windows, 1764 frames, pool 768, side 243 -> 260 GiB). It is
-#: an order-of-magnitude guard that catches "this cannot fit" before hours of tracking.
-_PEAK_K = 260.0 / (36 * 1764 * 768 * 243**2)
+#: A window that runs out of GPU memory is retried with half the frames per pass, at most this
+#: many times ...
+OOM_MAX_HALVINGS = 2
+#: ... and never below this many frames per pass.
+OOM_MIN_FRAMES = 8
 
 
 def prepare_model(demo, cfg: TrackingConfig) -> list[str]:
-    """Install the wrappers the chunked modes need on a built model."""
-    notes = []
-    if cfg.chunk_frames > 0 or cfg.chunk_when_capped > 0:
-        notes.append(install_chunk_bound_fix(demo))
+    """Install the wrappers the chunked modes need on a built model.
+
+    The chunk bound fix goes on every model, whatever `cfg` asks for: a window that runs out of
+    GPU memory is retried in chunks (`_track_window_with_retry`), and that retry needs it. For
+    a pass that runs to the end of the video the widened bound is clipped back to the video
+    length (`windowtrack.install_chunk_bound_fix`). The pool-cap counter is needed only for the
+    capped re-track.
+    """
+    notes = [install_chunk_bound_fix(demo)]
     if cfg.chunk_when_capped > 0:
         notes.append(install_cap_counter())
     return notes
 
 
-def estimate_gpu_gib(
-    cfg: TrackingConfig, n_windows: int, n_frames: int, side: int
-) -> float:
-    """Predicted per-window GPU peak for one propagation pass."""
-    pass_frames = min(n_frames, cfg.chunk_frames) if cfg.chunk_frames else n_frames
-    return _PEAK_K * n_windows * pass_frames * cfg.max_num_objects * side**2
-
-
-def gpu_budget_gib(cfg: TrackingConfig) -> float:
-    """The GPU budget: `max_gpu_gib` if set, otherwise 95% of device 0, otherwise 0 (no check)."""
-    if cfg.max_gpu_gib > 0:
-        return cfg.max_gpu_gib
+def _is_oom(e: BaseException) -> bool:
+    """True for a CUDA out-of-memory error, as torch's own type or as a plain RuntimeError."""
     try:
         import torch
 
-        if torch.cuda.is_available():
-            return torch.cuda.get_device_properties(0).total_memory / 2**30 * 0.95
-    except Exception:
+        if isinstance(e, torch.cuda.OutOfMemoryError):
+            return True
+    except (ImportError, AttributeError):
         pass
-    return 0.0
+    return isinstance(e, RuntimeError) and "out of memory" in str(e)
+
+
+def _track_window_with_retry(
+    demo, frames, w, prompt, i, cfg, kw, fit_info, *, chunk_frames=None
+) -> Shard:
+    """`track_window`, retried with half the frames per pass when it runs out of GPU memory.
+
+    The fitter's estimate is a model, and one window can need more than predicted (a dense
+    region, allocator fragmentation). The tracker's memory grows with the frames of one
+    propagation pass, so a shorter pass always needs less, and it changes only this window:
+    its seams cost identity switches here and nowhere else. `chunk_frames` is the pass the run
+    asked for (default `cfg.chunk_frames`; the capped re-track passes `cfg.chunk_when_capped`).
+    Each retry is printed and appended to `fit_info["oom_retries"]`. After
+    `OOM_MAX_HALVINGS` halvings, or at once when the pass is already at the floor
+    `OOM_MIN_FRAMES` (half of it would not be shorter), the error is re-raised with the levers
+    that fit a whole run.
+    """
+    chunk = cfg.chunk_frames if chunk_frames is None else int(chunk_frames)
+    halvings = 0
+    while True:
+        n_pass = min(chunk, len(frames)) if chunk else len(frames)
+        try:
+            return track_window(demo, frames, w, prompt, i, chunk_frames=chunk, **kw)
+        except Exception as e:
+            if not _is_oom(e):
+                raise
+            shorter = max(OOM_MIN_FRAMES, n_pass // 2)
+            # a retry that is not shorter repeats the pass that ran out of memory
+            if halvings >= OOM_MAX_HALVINGS or shorter >= n_pass:
+                raise RuntimeError(
+                    f"window {i} ran out of GPU memory at {n_pass} frames per pass; set "
+                    "max_num_objects, offload_video/offload_state or chunk_frames lower, or "
+                    "use a larger GPU"
+                ) from e
+        # Outside the handler the traceback is gone, and with it the frames that hold the
+        # failed pass's tensors; collect them before the cache can give their memory back.
+        gc.collect()
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        drain_cap_counter()  # pool refusals of the failed pass are not this window's
+        chunk = shorter
+        halvings += 1
+        fit_info["oom_retries"].append({"window": i, "frames_per_pass": chunk})
+        print(
+            f"    win {i:3d}: CUDA OOM at {n_pass} frames/pass -> retry at {chunk}",
+            flush=True,
+        )
+
+
+def _print_fit(fit_info: dict, cfg: TrackingConfig) -> None:
+    """One line per lever the fitter applied, and a warning when the run is still over budget."""
+    est, budget = fit_info["estimate_gib_before"], fit_info["budget_gib"]
+    for lv in fit_info["levers"]:
+        print(
+            f"  fit: {lv['field']} {lv['old']} -> {lv['new']} (est {est:.0f} -> "
+            f"{lv['estimate_gib']:.0f} GiB, budget {budget:.0f} GiB)",
+            flush=True,
+        )
+        est = lv["estimate_gib"]
+    if fit_info["over_budget"]:
+        at = (
+            f"chunk {cfg.chunk_frames}" if cfg.chunk_frames else "every lever left free"
+        )
+        print(
+            f"  fit: over budget even at {at} (est {est:.0f} GiB, budget {budget:.0f} "
+            "GiB); running anyway, a window that runs out of GPU memory is retried with "
+            "fewer frames per pass",
+            flush=True,
+        )
 
 
 def run_sequence(
@@ -69,6 +144,17 @@ def run_sequence(
     prompt ("wholecell" or "nuclear"). `labels` is `(T, H, W)` int32 and `rows` the `(N, 4)`
     track table `(label, first, last, parent)` with parent 0 (see `assemble_labels`). Raises on
     an empty sequence or when a guard refuses the run.
+
+    With `cfg.auto_fit` (the default) the config is first fitted to the GPU budget
+    (`fit.fit_config`: a smaller pool, then offload, then chunks, never a field the user set),
+    each lever is printed, the record is stored in `report["fit"]`, and a window that still
+    runs out of GPU memory is retried with fewer frames per pass. With `auto_fit=False` a run
+    whose estimate exceeds the budget raises `MemoryError` before tracking, and an
+    out-of-memory error is not caught: the run is exactly the config.
+
+    The model's object pool is set to `cfg.max_num_objects` for the run and restored after:
+    the pool is read at run time, so a preset's (or the fitter's) pool applies to a model built
+    with another.
     """
     cfg.validate()
     if cfg.diameter <= 0:
@@ -97,80 +183,47 @@ def run_sequence(
             f"label store {store_gib:.1f} GiB exceeds max_store_gib {cfg.max_store_gib}"
         )
 
-    est_gib = estimate_gpu_gib(cfg, plan.n_windows, len(frames), plan.side)
     budget = gpu_budget_gib(cfg)
+    fit_info = None
+    if cfg.auto_fit:
+        cfg, fit_info = fit_config(
+            cfg, n_frames=len(frames), side=plan.side, budget_gib=budget
+        )
+        cfg.validate()
+        est_gib = fit_info["estimate_gib_before"]
+    else:
+        est_gib = estimate_window_gib(cfg, len(frames), plan.side)
     print(
         f"  predicted per-window GPU peak ~{est_gib:.0f} GiB (budget {budget:.0f} GiB)",
         flush=True,
     )
-    if budget > 0 and est_gib > budget:
+    if fit_info is not None:
+        _print_fit(fit_info, cfg)
+    elif budget > 0 and est_gib > budget:
         pass_frames = (
             min(len(frames), cfg.chunk_frames) if cfg.chunk_frames else len(frames)
         )
-        fit_frames = int(budget / max(est_gib / max(pass_frames, 1), 1e-12))
+        per_frame = (est_gib - BASE_GIB) / max(pass_frames, 1)
+        fit_frames = int((budget - BASE_GIB) / max(per_frame, 1e-12))
         raise MemoryError(
             f"predicted per-window GPU peak ~{est_gib:.0f} GiB exceeds the budget "
-            f"{budget:.0f} GiB. Options: chunk_frames to bound the frames per pass, "
-            f"limit_frames={max(fit_frames, 1)} (tracks a prefix), a smaller max_num_objects, "
+            f"{budget:.0f} GiB. Options: auto_fit=True to choose the levers below, "
+            f"chunk_frames to bound the frames per pass, limit_frames={max(fit_frames, 1)} "
+            f"(tracks a prefix), a smaller max_num_objects, offload_video/offload_state, "
             f"or max_gpu_gib to override this guard."
         )
 
-    kw = dict(
-        offload_video=cfg.offload_video,
-        offload_state=cfg.offload_state,
-        seam_iou=cfg.link_iou,
-        reseed_every=cfg.reseed_every,
-        verbose=verbose,
-    )
-    shards, capped_windows = [], []
-    for i, w in enumerate(plan.windows):
-        sh = track_window(
-            demo, frames, w, prompt, i, chunk_frames=cfg.chunk_frames, **kw
+    built_pool = getattr(demo, "max_num_objects", None)
+    demo.max_num_objects = int(cfg.max_num_objects)
+    # pool-cap warnings logged before window 0 (e.g. by a diameter probe in this process) must
+    # not be charged to window 0, where they would force a needless capped re-track
+    drain_cap_counter()
+    try:
+        shards, capped_windows = _track_windows(
+            demo, frames, plan, prompt, cfg, fit_info, verbose
         )
-        if cfg.chunk_when_capped > 0:
-            # The pool bounds the cumulative masklets per window. A window that minted as many
-            # local ids as the pool holds (or logged a refusal) is re-tracked in chunks at a
-            # larger-pool setting; windows that never filled the pool keep the single pass.
-            n_refused = drain_cap_counter()
-            minted = len(sh.local_to_obj)
-            old_pool = int(demo.max_num_objects)
-            if minted >= old_pool or n_refused:
-                print(
-                    f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
-                    f"{old_pool} ({n_refused} logged refusals); re-tracking in chunks of "
-                    f"{cfg.chunk_when_capped} at pool {cfg.capped_pool}",
-                    flush=True,
-                )
-                demo.max_num_objects = int(cfg.capped_pool)
-                try:
-                    sh = track_window(
-                        demo,
-                        frames,
-                        w,
-                        prompt,
-                        i,
-                        chunk_frames=cfg.chunk_when_capped,
-                        **kw,
-                    )
-                finally:
-                    demo.max_num_objects = old_pool
-                drain_cap_counter()
-                per_seg = {}
-                for seg, _oid in sh.obj_to_local:
-                    per_seg[seg] = per_seg.get(seg, 0) + 1
-                busiest = max(per_seg.values()) if per_seg else 0
-                print(
-                    f"    win {i:3d}: re-tracked -> {len(sh.local_to_obj)} local ids over "
-                    f"{len(per_seg) or 1} segment(s), busiest segment {busiest}"
-                    + (
-                        f" (at the pool cap {cfg.capped_pool})"
-                        if busiest >= cfg.capped_pool
-                        else ""
-                    ),
-                    flush=True,
-                )
-                capped_windows.append(i)
-        shards.append(sh)
+    finally:
+        demo.max_num_objects = built_pool
     t_track = time.time()
 
     labels_map, audit = stitch(
@@ -224,4 +277,98 @@ def run_sequence(
             "assemble": round(time.time() - t_track, 1),
         },
     }
+    if fit_info is not None:
+        report["fit"] = fit_info
     return labels, rows, report
+
+
+def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> bool:
+    """True when the capped re-track of a window would repeat its first pass exactly.
+
+    That is when it runs at the same pool as the first pass (`pool`) and its chunk
+    (`chunk_when_capped`) is no shorter than the movie, so it is one pass over all frames. A
+    larger `capped_pool` can hold more objects and a smaller one changes the result, so both
+    still re-track.
+    """
+    return int(cfg.capped_pool) == int(pool) and (
+        cfg.chunk_when_capped == 0 or cfg.chunk_when_capped >= n_frames
+    )
+
+
+def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
+    """Track every window of `plan` -> `(shards, capped window indices)`.
+
+    `fit_info` None (auto_fit off) tracks each window once as configured; otherwise every pass
+    goes through `_track_window_with_retry`, which records its retries in `fit_info`. A capped
+    window whose re-track would repeat its first pass (`_retrack_repeats_the_pass`) is warned
+    about and listed as capped, but not tracked again.
+    """
+    kw = dict(
+        offload_video=cfg.offload_video,
+        offload_state=cfg.offload_state,
+        seam_iou=cfg.link_iou,
+        reseed_every=cfg.reseed_every,
+        verbose=verbose,
+    )
+
+    def track(w, i, chunk_frames):
+        if fit_info is None:
+            return track_window(
+                demo, frames, w, prompt, i, chunk_frames=chunk_frames, **kw
+            )
+        return _track_window_with_retry(
+            demo, frames, w, prompt, i, cfg, kw, fit_info, chunk_frames=chunk_frames
+        )
+
+    shards, capped_windows = [], []
+    for i, w in enumerate(plan.windows):
+        sh = track(w, i, cfg.chunk_frames)
+        if cfg.chunk_when_capped > 0:
+            # The pool bounds the cumulative masklets per window. A window that minted as many
+            # local ids as the pool holds (or logged a refusal) is re-tracked in chunks at a
+            # larger-pool setting; windows that never filled the pool keep the single pass.
+            n_refused = drain_cap_counter()
+            minted = len(sh.local_to_obj)
+            old_pool = int(demo.max_num_objects)
+            capped = minted >= old_pool or n_refused > 0
+            if capped and _retrack_repeats_the_pass(cfg, old_pool, len(frames)):
+                # e.g. after the fitter's pool lever (pool == capped_pool == 384) on a movie
+                # shorter than one 441-frame chunk: the re-track would be this pass again
+                print(
+                    f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
+                    f"{old_pool} ({n_refused} logged refusals); not re-tracked: chunks of "
+                    f"{cfg.chunk_when_capped} at pool {cfg.capped_pool} repeat this "
+                    f"{len(frames)}-frame pass",
+                    flush=True,
+                )
+                capped_windows.append(i)
+            elif capped:
+                print(
+                    f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
+                    f"{old_pool} ({n_refused} logged refusals); re-tracking in chunks of "
+                    f"{cfg.chunk_when_capped} at pool {cfg.capped_pool}",
+                    flush=True,
+                )
+                demo.max_num_objects = int(cfg.capped_pool)
+                try:
+                    sh = track(w, i, cfg.chunk_when_capped)
+                finally:
+                    demo.max_num_objects = old_pool
+                drain_cap_counter()
+                per_seg = {}
+                for seg, _oid in sh.obj_to_local:
+                    per_seg[seg] = per_seg.get(seg, 0) + 1
+                busiest = max(per_seg.values()) if per_seg else 0
+                print(
+                    f"    win {i:3d}: re-tracked -> {len(sh.local_to_obj)} local ids over "
+                    f"{len(per_seg) or 1} segment(s), busiest segment {busiest}"
+                    + (
+                        f" (at the pool cap {cfg.capped_pool})"
+                        if busiest >= cfg.capped_pool
+                        else ""
+                    ),
+                    flush=True,
+                )
+                capped_windows.append(i)
+        shards.append(sh)
+    return shards, capped_windows

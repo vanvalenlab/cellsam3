@@ -278,7 +278,8 @@ def add_run_args(g) -> None:
         "--max-gpu-gib",
         type=float,
         default=None,
-        help="override the GPU memory guard (0 = 95%% of device 0)",
+        help="GPU memory budget in GiB that the run is fitted to: pool, offload, chunking "
+        "(0 = 95%% of device 0); with auto_fit off, a run predicted above it is refused",
     )
     # TODO(merge): add --no-auto-fit here (-> TrackingConfig.auto_fit=False in
     # config_overrides) once TrackingConfig has the auto_fit field
@@ -443,7 +444,17 @@ def _write_report(path, cfg: TrackingConfig, report: dict) -> None:
         return
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
-        json.dump({"config": asdict(cfg), "report": report}, f, indent=2, default=str)
+        json.dump(
+            {"config": asdict(cfg), "report": report},
+            f,
+            indent=2,
+            default=_json_default,
+        )
+
+
+def _json_default(o):
+    """`config.user_set` is a frozenset: written as a sorted list so reports diff cleanly."""
+    return sorted(o) if isinstance(o, frozenset) else str(o)
 
 
 if __name__ == "__main__":

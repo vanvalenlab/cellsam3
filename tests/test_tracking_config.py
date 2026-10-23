@@ -142,6 +142,14 @@ def test_with_overrides_ignores_none():
         diameter=None, overlap=0.3, prompt=None
     )
     assert c.diameter == 5.0 and c.overlap == 0.3
+    # only the applied keys count as the user's; user_set itself cannot be passed
+    assert c.user_set == {"overlap"}
+    assert c.with_overrides(max_num_objects=768).user_set == {
+        "overlap",
+        "max_num_objects",
+    }
+    with pytest.raises(TypeError, match="user_set"):
+        c.with_overrides(user_set=frozenset({"diameter"}))
 
 
 # ------------------------------------------------------------------ CLI -------------------
@@ -237,6 +245,8 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
             str(tmp_path / "w"),
             "--report",
             str(rep),
+            "--max-num-objects",
+            "512",
         ]
     )
     assert rc == 0
@@ -247,9 +257,10 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     )
     assert "work_dir" not in captured["kw"]  # accepted, but nothing uses it any more
     saved = json.loads(rep.read_text())
-    assert saved["report"] == {"ok": True} and saved["config"] == asdict(
-        captured["cfg"]
-    )
+    cfg = captured["cfg"]
+    assert saved["report"] == {"ok": True}
+    assert saved["config"] == {**asdict(cfg), "user_set": sorted(cfg.user_set)}
+    assert saved["config"]["user_set"] == ["max_num_objects"]  # flags the user gave
 
 
 def test_help_runs_without_a_gpu_stack(capsys):

@@ -96,7 +96,17 @@ def test_search_ladder_goes_both_ways():
     assert search_ladder(512, 512)[:3] == [512, 320, 819]
 
 
-def test_track_video_estimates_when_no_diameter():
+def test_track_video_estimates_when_no_diameter(monkeypatch):
+    from cellsam3.video import sequence
+
+    # the report does not carry the config, so read the one run_sequence is given
+    seen, real = [], sequence.run_sequence
+
+    def spy(demo, frames, cfg, *a, **k):
+        seen.append(cfg)
+        return real(demo, frames, cfg, *a, **k)
+
+    monkeypatch.setattr(sequence, "run_sequence", spy)
     frames = paint(grid_masks(160), 6)
     out = track_video(ImageDemo(), frames, **KW)
     assert isinstance(out, TrackedVideo) and out.report["scale"]["ok"]
@@ -106,6 +116,9 @@ def test_track_video_estimates_when_no_diameter():
     assert "scale" not in want.report
     assert (out.labels == want.labels).all() and (out.rows == want.rows).all()
     assert out.n_tracks == 25
+    # a measured diameter is not the user's; cell_diameter= is
+    assert seen[0].diameter == d and "diameter" not in seen[0].user_set
+    assert seen[1].diameter == d and "diameter" in seen[1].user_set
 
 
 def test_track_video_raises_named_error_without_cells():
