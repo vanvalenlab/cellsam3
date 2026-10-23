@@ -4,10 +4,13 @@ Public API:
 
     load_model(checkpoint, device="cuda", patches=("fa3", "fused_mlp_dtype"))
     segment(model, image, cell_diameter=None, ...) -> (H, W) int32 instance map
+    estimate_image_diameter(model, image, text_prompt="wholecell", ...) -> dict
 
 ``segment`` accepts a single image of any size. An image that fits in one 1008 px
 window is resized to that window and run once. A larger image is cut into
 halo tiles (see ``HaloTiledPredictor``) and every cell is claimed by exactly one tile.
+``cell_diameter="auto"`` measures the cell size from the image first, with the same
+estimator that the video path uses (``cellsam3.video.scale.estimate``).
 
 SAM 3 is imported lazily. Point to a source checkout with the ``sam3_path`` argument or
 the ``CELLSAM3_SAM3_PATH`` environment variable. The tokenizer vocabulary is taken from
@@ -26,9 +29,12 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Iterable, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Iterable, Optional, Tuple, Union
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from cellsam3.video.window import Window
 
 logger = logging.getLogger(__name__)
 
@@ -322,9 +328,26 @@ def _resize_labels(lab: np.ndarray, size_hw: Tuple[int, int]) -> np.ndarray:
     return cv2.resize(lab.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST)
 
 
+def _window_tensor(window: np.ndarray):
+    """(S, S, 3) uint8 model window -> the (1, 3, S, S) float tensor in [0, 1] that the
+    predictor takes. ``segment`` and ``ImageProber`` both use it, so the scale probes
+    give the model the same input that the segmentation gives it."""
+    import torch
+
+    return torch.from_numpy(window.astype(np.float32) / 255.0).permute(2, 0, 1)[None]
+
+
 # ---------------------------------------------------------------------------
 # Model forward
 # ---------------------------------------------------------------------------
+def _model_device(model) -> str:
+    """Device of the model weights, or ``"cpu"`` for a model without parameters (a stub)."""
+    try:
+        return str(next(model.parameters()).device)
+    except (AttributeError, StopIteration):
+        return "cpu"
+
+
 def _move_to_device(obj, device):
     """Recursively move tensors inside dataclasses, dicts, lists and tuples."""
     import dataclasses
@@ -467,6 +490,111 @@ def make_predict_fn(
 
 
 # ---------------------------------------------------------------------------
+# Cell diameter from the image
+# ---------------------------------------------------------------------------
+class ImageProber:
+    """Runs the image model on ONE square crop and returns its masks in crop pixels.
+
+    This is the still-image counterpart of ``cellsam3.video.scale.Prober``. Any object
+    with this call signature and a ``calls`` counter is a prober to ``scale.estimate``.
+    Thus a still image gets the same fixed-point estimator as a movie, and the weights
+    that segment the image also measure its cells. If a different model measured the
+    scale, the result would be the cell size for that model, not for this one.
+
+    ``frame`` is the ``(H, W, 3)`` uint8 image that ``segment`` will see. The crop is read
+    with ``window.read`` (zero padding outside the image) and resized to the full model
+    input, as the single-window path of ``segment`` does. Each mask comes back at
+    ``side x side`` with nearest-neighbour resampling, because the estimator reads the
+    masks in NATIVE pixels (one window pixel is one native pixel). A mask at model
+    resolution would give the apparent diameter, not ``d_native``. Nearest-neighbour keeps
+    each mask binary. Its area error is in the boundary pixels only, and the estimator
+    needs the diameter to a few percent.
+    """
+
+    def __init__(
+        self,
+        model,
+        text_prompt: str,
+        score_threshold: float,
+        mask_threshold: float,
+        device: str,
+        amp: bool = False,
+    ):
+        self.text_prompt = text_prompt
+        self.predict_fn = make_predict_fn(
+            model, device, score_threshold, mask_threshold, amp
+        )
+        self.calls = 0
+
+    def __call__(self, frame: np.ndarray, w: Window) -> np.ndarray:
+        import cv2
+
+        from cellsam3.video.window import read
+
+        window = _resize_image(read(frame, w), (MODEL_INPUT, MODEL_INPUT))
+        masks, _ = self.predict_fn(_window_tensor(window), self.text_prompt)[0]
+        self.calls += 1
+        out = np.zeros((len(masks), w.side, w.side), bool)
+        for i, m in enumerate(masks):
+            out[i] = cv2.resize(
+                m.astype(np.uint8), (w.side, w.side), interpolation=cv2.INTER_NEAREST
+            ).astype(bool)
+        return out
+
+
+def estimate_image_diameter(
+    model,
+    image: np.ndarray,
+    text_prompt: str = "wholecell",
+    *,
+    preprocess: bool = True,
+    apply_clahe: bool = True,
+    verbose: bool = True,
+    **predict_kw,
+) -> dict:
+    """Median cell diameter of one image in native pixels, measured by the segmenting model.
+
+    Returns the dict of ``cellsam3.video.scale.estimate``: ``ok``, ``d_native`` (None on
+    failure), ``side``, ``apparent``, ``n_instances``, ``converged``,
+    ``converged_at_iter``, ``residual``, ``trail``, ``probe_calls`` and ``reason`` (None on
+    success). The trail is the evidence: it shows the probed window sides and what each
+    one saw.
+
+    ``image`` is any ``segment`` input. It is converted and preprocessed as ``segment``
+    does it (``preprocess``, ``apply_clahe``), so the probes see the pixels that the
+    segmentation will see. ``predict_kw`` are the predictor settings of ``segment``
+    (``score_threshold``, ``mask_threshold``, ``device``, ``amp``). They must agree with
+    the segmentation too: a different score threshold keeps different instances, and that
+    moves the median. ``verbose`` prints one line per probed window side.
+
+    There is only one image, so there is no retry on more frames as in
+    ``scale.estimate_diameter``. An image with fewer than ``scale.MIN_INSTANCES`` cells in
+    every probed window fails with ``ok=False``. There is no default diameter: the caller
+    must then give the diameter.
+    """
+    from cellsam3.video.scale import estimate
+
+    img = to_three_channel(image)
+    img_u8 = preprocess_like_training(img, apply_clahe) if preprocess else to_uint8(img)
+    kw = {
+        "score_threshold": DEFAULT_SCORE_THRESHOLD,
+        "mask_threshold": MASK_THRESHOLD,
+        "device": None,
+        "amp": False,
+        **predict_kw,
+    }
+    kw["device"] = kw["device"] or _model_device(model)
+    prober = ImageProber(model, text_prompt, **kw)
+    return estimate(
+        prober,
+        [img_u8],
+        target=TARGET_DIAMETER,
+        model_input=MODEL_INPUT,
+        verbose=verbose,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Segmentation
 # ---------------------------------------------------------------------------
 def _paint_single(masks: np.ndarray, size_hw: Tuple[int, int]) -> np.ndarray:
@@ -487,7 +615,7 @@ def _paint_single(masks: np.ndarray, size_hw: Tuple[int, int]) -> np.ndarray:
 def segment(
     model,
     image: np.ndarray,
-    cell_diameter: Optional[float] = None,
+    cell_diameter: float | str | None = None,
     text_prompt: str = "wholecell",
     score_threshold: float = DEFAULT_SCORE_THRESHOLD,
     mask_threshold: float = MASK_THRESHOLD,
@@ -508,7 +636,11 @@ def segment(
             scaled by dtype range. See the module docstring for the channel layout.
         cell_diameter: Median cell diameter in pixels. The image is rescaled so cells
             measure about 80 px, which is the size the model was trained at. None keeps
-            the native scale.
+            the native scale. ``"auto"`` measures the diameter from the image with
+            ``estimate_image_diameter``, prints it, and then continues as if that number
+            was given. If the estimate fails, ``ValueError`` tells what was searched and
+            asks for the diameter. There is no default diameter, because a guessed scale
+            gives masks, and masks look like a result.
         text_prompt: ``"wholecell"`` or ``"nuclear"``.
         score_threshold: Minimum query score.
         mask_threshold: Threshold on the mask probability.
@@ -520,14 +652,45 @@ def segment(
         apply_clahe: Apply CLAHE inside the preprocessing.
         device: Device for the input tensors. Defaults to the model's device.
         amp: Run the model under bfloat16 autocast.
-        show_progress: Show a tile progress bar.
+        show_progress: Show a tile progress bar. With ``cell_diameter="auto"``, also print
+            one line per probed window side.
 
     Returns:
         (H, W) int32 array. 0 is background, 1..N are cell ids.
     """
-    import torch
-
     from cellsam3.tiling.halo_tiled_predictor import HaloTiledPredictor
+
+    if isinstance(cell_diameter, str):
+        # resolve "auto" to a number first: resolve_zoom takes numbers only
+        if cell_diameter.lower() != "auto":
+            raise ValueError(
+                f"cell_diameter must be a number, None or 'auto', got {cell_diameter!r}"
+            )
+        from cellsam3.video.scale import MISSING_DIAMETER_HINT
+
+        est = estimate_image_diameter(
+            model,
+            image,
+            text_prompt,
+            preprocess=preprocess,
+            apply_clahe=apply_clahe,
+            verbose=show_progress,
+            score_threshold=score_threshold,
+            mask_threshold=mask_threshold,
+            device=device,
+            amp=amp,
+        )
+        if not est["ok"]:
+            raise ValueError(
+                f"could not estimate the cell diameter: {est['reason']}; "
+                f"{MISSING_DIAMETER_HINT}"
+            )
+        cell_diameter = est["d_native"]
+        print(
+            f"scale: d={cell_diameter:.1f} px ({est['n_instances']} cells, "
+            f"{'converged' if est['converged'] else 'not converged'})",
+            flush=True,
+        )
 
     img = to_three_channel(image)
     orig_hw = img.shape[:2]
@@ -539,17 +702,13 @@ def segment(
         img_u8 = _resize_image(img_u8, new_hw)
 
     if device is None:
-        try:
-            device = str(next(model.parameters()).device)
-        except (AttributeError, StopIteration):
-            device = "cpu"
+        device = _model_device(model)
     predict_fn = make_predict_fn(model, device, score_threshold, mask_threshold, amp)
 
     if max(img_u8.shape[:2]) <= MODEL_INPUT:
         # The whole frame is stretched to one model window.
         window = _resize_image(img_u8, (MODEL_INPUT, MODEL_INPUT))
-        x = torch.from_numpy(window.astype(np.float32) / 255.0).permute(2, 0, 1)[None]
-        masks, _ = predict_fn(x, text_prompt)[0]
+        masks, _ = predict_fn(_window_tensor(window), text_prompt)[0]
         return _paint_single(masks, orig_hw)
 
     predictor = HaloTiledPredictor(
