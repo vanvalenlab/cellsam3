@@ -38,6 +38,11 @@ local = [
     "pycocotools",
     "setuptools<81",  # pkg_resources, removed in setuptools 81
 ]
+# `.mp4` overlays (`write_overlay`, `cellsam3 track-movie --overlay`); without it the overlay is
+# a GIF written with Pillow
+overlay = [
+    "imageio[ffmpeg]",
+]
 dev = [
     "pytest",
     "ruff",

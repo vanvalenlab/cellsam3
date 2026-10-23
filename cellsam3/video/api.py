@@ -4,9 +4,12 @@
 
     demo = load_video_model(detector="ckpt_final_step03500.pt", backbone="soup_15_34.pt",
                             tracker="sam3.1_multiplex.pt", lineage="lineage.pt")  # optional
-    result = track_video(demo, frames, cell_diameter=30, text_prompt="nuclear")
+    result = track_video(demo, frames, text_prompt="nuclear")  # diameter estimated
     result.labels   # (T, H, W) int32, ids persistent over time
     write_ctc(result, "01_RES")
+
+Without `cell_diameter` (or a preset) the diameter is measured from the frames by the same
+detector that tracks (`scale.estimate_diameter`); `cell_diameter=30` skips that step.
 
 The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
 attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
@@ -16,7 +19,7 @@ it for one call. The model and SAM 3 are imported only when a function needs the
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -125,8 +128,15 @@ def track_video(
     [0, 1] as in `frames.to_gray01`); a frame that is not 2D raises `ValueError`. The config is
     `config`, else the CTC preset named `preset`, else `TrackingConfig()`; `cell_diameter`
     (native pixels), `text_prompt` ("wholecell" or "nuclear") and any other `TrackingConfig`
-    field passed as a keyword override it. A diameter is required. Without a text prompt the
-    preset name must imply one (see `config.prompt_for`).
+    field passed as a keyword override it. Without a text prompt the preset name must imply one
+    (see `config.prompt_for`).
+
+    When the resolved diameter is 0 (no `cell_diameter`, no preset, or `cell_diameter=0`), it is
+    estimated from the frames with `scale.estimate_diameter`: the scale then comes from the same
+    detector weights that track. The estimate is printed and stored in `report["scale"]`. If it
+    fails (fewer than `scale.MIN_INSTANCES` cells on every probed window, e.g. a sparse or empty
+    field), `ValueError` says what was searched and asks for `cell_diameter`; there is no
+    default diameter, because a guessed scale produces masks that look like a result.
 
     Parent links are added when `lineage` (a lineage scorer checkpoint) is given, else when
     `demo.lineage_ckpt` is set (see `load_video_model`); `lineage_config` sets that step.
@@ -152,8 +162,50 @@ def track_video(
         raise ValueError("no frames to track")
     # the [0, 1] grays are needed only to preprocess; do not hold them through the run
     prepared = preprocess_grays([to_gray01(f) for f in frames])
+    cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
     ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
-    return _track(demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose)
+    result = _track(demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose)
+    if est is not None:
+        result.report["scale"] = est.to_dict()
+    return result
+
+
+def _fill_diameter(demo, prepared, cfg, prompt, verbose):
+    """`(cfg, estimate)`: `cfg` with its diameter measured from `prepared` when it is 0.
+
+    Shared by `track_video` and the folder runner (`run.track`), so both estimate on the frames
+    the tracker will see. A set diameter is returned untouched with estimate None. Raises
+    `ValueError` ending in `scale.MISSING_DIAMETER_HINT` when the estimate fails, and
+    `sequence.OutOfGPUMemory` naming the diameter flags when it runs out of GPU memory: the
+    first probe is the whole frame, the estimate runs before the GPU fit, and no retry covers
+    it, so a given diameter is the way out.
+    """
+    from cellsam3.video.scale import MISSING_DIAMETER_HINT, estimate_diameter
+    from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
+
+    if cfg.diameter > 0:
+        return cfg, None
+    try:
+        est = estimate_diameter(demo, prepared, prompt, verbose=verbose, prepared=True)
+    except Exception as e:
+        if not _is_oom(e):
+            raise
+        h, w = prepared[0].shape[:2]
+        raise OutOfGPUMemory(
+            f"the diameter estimate ran out of GPU memory on a {h}x{w} frame; give "
+            "--diameter (CLI) or cell_diameter= (API)"
+        ) from e
+    if not est.ok:
+        raise ValueError(
+            f"could not estimate the cell diameter: {est.reason}; {MISSING_DIAMETER_HINT}"
+        )
+    print(
+        f"scale: d_native={est.d_native:.1f} px ({est.n_frames} frames, "
+        f"{est.n_instances} cells, {'converged' if est.converged else 'not converged'})",
+        flush=True,
+    )
+    # replace, not with_overrides: a measured diameter is not one the user set (cfg.user_set)
+    return replace(cfg, diameter=est.d_native), est
 
 
 def _track(
@@ -169,15 +221,8 @@ def _track(
 
     t0 = time.time()
     prepare_model(demo, cfg)
-    # the pool is read at run time, so a preset's pool applies to a model built with another
-    old_pool = getattr(demo, "max_num_objects", None)
-    demo.max_num_objects = int(cfg.max_num_objects)
-    try:
-        labels, rows, report = run_sequence(
-            demo, prepared, cfg, prompt, verbose=verbose
-        )
-    finally:
-        demo.max_num_objects = old_pool
+    # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
+    labels, rows, report = run_sequence(demo, prepared, cfg, prompt, verbose=verbose)
     if lineage_ckpt:
         from cellsam3.video.lineage import add_parent_links
 

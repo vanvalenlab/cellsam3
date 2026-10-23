@@ -5,13 +5,19 @@
     model = cellsam3.load_model("soup_15_34.pt")
     labels = cellsam3.segment(model, image, cell_diameter=30)  # (H, W) int32
 
+    frames = cellsam3.read_movie("fov1.tiff", channel=0)  # (T, H, W), for track_video
+
 Video tracking is in `cellsam3.video`. The model functions are imported lazily, so that
 `import cellsam3` needs no torch.
 """
 
 __version__ = "0.1.0"
 
-_LAZY = {"load_model": "cellsam3.model", "segment": "cellsam3.model"}
+_LAZY = {
+    "load_model": "cellsam3.model",
+    "segment": "cellsam3.model",
+    "read_movie": "cellsam3.io",
+}
 
 
 def __getattr__(name):
@@ -26,4 +32,4 @@ def __dir__():
     return sorted(list(globals()) + list(_LAZY))
 
 
-__all__ = ["__version__", "load_model", "segment"]
+__all__ = ["__version__", "load_model", "read_movie", "segment"]

@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 import torch
-from test_tracking_sequence import ImageDemo, parse
+from test_tracking_fakes import ImageDemo
+from test_tracking_sequence import parse
 
 from cellsam3.video import LineageConfig, TrackingConfig, Weights, track_video
 from cellsam3.video.lineage import add_parent_links

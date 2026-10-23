@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +44,17 @@ class FakeDemo:
 
     def add_prompt(self, state, frame_idx, text_str):
         self.prompts.append((state["n"], frame_idx))
-        return frame_idx, {"out_obj_ids": self._ids(state, self.scene(frame_idx))}
+        objs = self.scene(frame_idx)
+        # the masks too, as SAM 3 returns them: the scale prober reduces them to their areas
+        masks = np.stack([m for _, m in objs]) if objs else np.zeros((0, 1, 1), bool)
+        return frame_idx, {
+            "out_obj_ids": self._ids(state, objs),
+            "out_binary_masks": masks,
+        }
+
+    def run_backbone_and_detection(self, *a, **k):
+        """The hook `prepare_model` wraps on every model; the scripted calls never reach it."""
+        raise AssertionError("not used by the fake")
 
     def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
         n = min(max_frame_num_to_track, state["T"] - start_frame_idx)
@@ -71,6 +82,28 @@ class FakeDemo:
                 )
 
         return gen()
+
+
+class ImageDemo(FakeDemo):
+    """Stand-in predictor that "segments" the bright discs of the images it is given and keeps
+    ids stable by the discs' left-to-right order."""
+
+    def __init__(self, **kw):
+        super().__init__(self._scene, **kw)
+        self._pils = None
+
+    def init_state(self, resource_path, offload_video_to_cpu=False):
+        self._pils = [np.asarray(p) for p in resource_path]
+        return super().init_state(resource_path, offload_video_to_cpu)
+
+    def _scene(self, f):
+        bright = self._pils[f][..., 2] > 200
+        lab, n = ndimage.label(bright)
+        comps = [
+            (ndimage.center_of_mass(lab == i)[1], lab == i) for i in range(1, n + 1)
+        ]
+        comps.sort(key=lambda c: c[0])
+        return [(k + 1, m) for k, (_, m) in enumerate(comps)]
 
 
 def disc(side: int, cy: float, cx: float, r: float) -> np.ndarray:

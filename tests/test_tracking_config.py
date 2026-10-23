@@ -21,7 +21,9 @@ PKG_DIR = Path(tracking.__file__).parent
 
 
 def all_modules():
-    return sorted(m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video."))
+    return sorted(
+        m.name for m in pkgutil.walk_packages([str(PKG_DIR)], "cellsam3.video.")
+    )
 
 
 def test_the_package_imports_without_torch():
@@ -91,8 +93,9 @@ def test_defaults_match_the_standard_ctc_command_line():
 
 def test_validation():
     TrackingConfig(diameter=5.0).validate()
+    TrackingConfig().validate()  # diameter 0 = estimate from the frames
     with pytest.raises(ValueError, match="diameter"):
-        TrackingConfig().validate()
+        TrackingConfig(diameter=-1.0).validate()
     with pytest.raises(ValueError, match="exclusive"):
         TrackingConfig(diameter=5.0, chunk_frames=10, chunk_when_capped=10).validate()
     with pytest.raises(ValueError, match="reseed"):
@@ -139,6 +142,14 @@ def test_with_overrides_ignores_none():
         diameter=None, overlap=0.3, prompt=None
     )
     assert c.diameter == 5.0 and c.overlap == 0.3
+    # only the applied keys count as the user's; user_set itself cannot be passed
+    assert c.user_set == {"overlap"}
+    assert c.with_overrides(max_num_objects=768).user_set == {
+        "overlap",
+        "max_num_objects",
+    }
+    with pytest.raises(TypeError, match="user_set"):
+        c.with_overrides(user_set=frozenset({"diameter"}))
 
 
 # ------------------------------------------------------------------ CLI -------------------
@@ -186,11 +197,15 @@ def test_cli_overrides_and_chunk_modes_replace_each_other(tmp_path):
     assert cfg.chunk_when_capped == 100 and cfg.chunk_frames == 0
 
 
-def test_cli_unknown_dataset_needs_a_diameter(tmp_path):
+def test_cli_unknown_dataset_takes_or_estimates_the_diameter(tmp_path):
     d = tmp_path / "mydata" / "01"
     d.mkdir(parents=True)
+    cfg, _ = config_from_args(parse("--input", str(d), *REQ))
+    assert cfg.diameter == 0.0  # estimated from the frames at run time
     with pytest.raises(ValueError, match="diameter"):
-        config_from_args(parse("--input", str(d), *REQ))
+        config_from_args(parse("--input", str(d), "--diameter", "-3", *REQ))
+    with pytest.raises(SystemExit):
+        parse("--input", str(d), "--diameter", "big", *REQ)
     cfg, ds = config_from_args(
         parse("--input", str(d), "--diameter", "20", "--prompt", "nuclear", *REQ)
     )
@@ -230,6 +245,8 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
             str(tmp_path / "w"),
             "--report",
             str(rep),
+            "--max-num-objects",
+            "512",
         ]
     )
     assert rc == 0
@@ -240,9 +257,10 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     )
     assert "work_dir" not in captured["kw"]  # accepted, but nothing uses it any more
     saved = json.loads(rep.read_text())
-    assert saved["report"] == {"ok": True} and saved["config"] == asdict(
-        captured["cfg"]
-    )
+    cfg = captured["cfg"]
+    assert saved["report"] == {"ok": True}
+    assert saved["config"] == {**asdict(cfg), "user_set": sorted(cfg.user_set)}
+    assert saved["config"]["user_set"] == ["max_num_objects"]  # flags the user gave
 
 
 def test_help_runs_without_a_gpu_stack(capsys):
