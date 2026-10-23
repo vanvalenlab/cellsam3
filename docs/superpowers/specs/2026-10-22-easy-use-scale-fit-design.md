@@ -117,7 +117,10 @@ Resolution order of the diameter, in `api._resolve_config` / `track_video`:
 `TrackingConfig.validate()` therefore no longer requires `diameter > 0`; it requires
 `diameter >= 0` and `track_video` enforces "a diameter must result" after estimation.
 `preset()` configs are unchanged. The folder runner `run.track` and the CLI get the same
-behaviour: `--diameter` becomes optional (`--diameter auto` is accepted and equals omission).
+behaviour: `--diameter` becomes optional, and `--diameter auto` means "estimate from the
+frames". On a folder whose parent is a CTC preset name, `auto` forces an estimate, while an
+omitted flag keeps the preset's diameter; on any other folder or a movie, both estimate.
+(Ruling from the Task 1 review; an earlier draft said `auto` equals omission.)
 
 ### `segment(model, image, cell_diameter="auto")`
 
@@ -209,9 +212,13 @@ read_movie(path, channel=None, time_axis=None) -> np.ndarray  # (T, H, W)
 `.npy` → `np.load`. `.tif/.tiff` → `tifffile.TiffFile(path).series[0]`, read lazily
 (`asarray(out="memmap")`, zarr fallback as `cleanroom/adhoc_msk0911.py` does). Axis handling:
 the series `axes` string decides. Time is the axis labelled `T`, `Q`, or `I` (tifffile reports
-page stacks as `Q`); channel is `C` or `S`; `Z` takes plane 0 with a printed note. A 3D array
-with no axes labels is `(T, H, W)`. If a channel axis exists and `channel is None`, raise
-`ValueError` naming the channel count and the flag. Always print one line:
+page stacks as `Q`); channel is `C` or `S`; `Z` takes plane 0 with a printed note only when a
+time axis is also present. A 3D TIFF labelled `ZYX` with no time label is read as a movie
+(ImageJ saves plain stacks that way), with a printed note. A 3D array with no axes labels is
+`(T, H, W)`, except that tifffile reports an unlabelled `(3|4, H, W)` TIFF stack as planar RGB
+`SYX`, so a 3- or 4-frame movie needs `time_axis="S"`. (Ruling from the Task 4 review.) If a
+channel axis exists and `channel is None`, raise `ValueError` naming the channel count and the
+flag. Always print one line:
 `movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0`.
 
 ### `cellsam3/video/overlay.py`
