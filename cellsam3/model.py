@@ -493,7 +493,7 @@ def make_predict_fn(
 # Cell diameter from the image
 # ---------------------------------------------------------------------------
 class ImageProber:
-    """Runs the image model on ONE square crop and returns its masks in crop pixels.
+    """Runs the image model on ONE square crop and returns its instance areas in crop pixels.
 
     This is the still-image counterpart of ``cellsam3.video.scale.Prober``. Any object
     with this call signature and a ``calls`` counter is a prober to ``scale.estimate``.
@@ -503,12 +503,16 @@ class ImageProber:
 
     ``frame`` is the ``(H, W, 3)`` uint8 image that ``segment`` will see. The crop is read
     with ``window.read`` (zero padding outside the image) and resized to the full model
-    input, as the single-window path of ``segment`` does. Each mask comes back at
-    ``side x side`` with nearest-neighbour resampling, because the estimator reads the
-    masks in NATIVE pixels (one window pixel is one native pixel). A mask at model
-    resolution would give the apparent diameter, not ``d_native``. Nearest-neighbour keeps
-    each mask binary. Its area error is in the boundary pixels only, and the estimator
-    needs the diameter to a few percent.
+    input, as the single-window path of ``segment`` does. The call returns the ``(N,)``
+    float64 area of each instance in NATIVE pixels^2 (one window pixel is one native
+    pixel), because the estimator measures ``d_native``; an area at model resolution would
+    give the apparent diameter instead. The masks come back at ``MODEL_INPUT`` x
+    ``MODEL_INPUT``, so each pixel count is scaled by ``(side / MODEL_INPUT) ** 2``. No mask
+    is resized back to ``side x side``: the first probe is the whole image, and N full-size
+    masks of a 10k px image would need ~40 GB of host memory. The scaled count is also the
+    exact area, while a nearest-neighbour resize (an earlier version) was biased: cv2 samples
+    each block at its top-left corner, and on the synthetic discs of the tests that counted
+    4-9 % less area (2-5 % less diameter).
     """
 
     def __init__(
@@ -527,19 +531,14 @@ class ImageProber:
         self.calls = 0
 
     def __call__(self, frame: np.ndarray, w: Window) -> np.ndarray:
-        import cv2
-
+        from cellsam3.video.scale import mask_areas
         from cellsam3.video.window import read
 
         window = _resize_image(read(frame, w), (MODEL_INPUT, MODEL_INPUT))
         masks, _ = self.predict_fn(_window_tensor(window), self.text_prompt)[0]
         self.calls += 1
-        out = np.zeros((len(masks), w.side, w.side), bool)
-        for i, m in enumerate(masks):
-            out[i] = cv2.resize(
-                m.astype(np.uint8), (w.side, w.side), interpolation=cv2.INTER_NEAREST
-            ).astype(bool)
-        return out
+        # pixel counts at model resolution (the predictor's input size) -> native pixels^2
+        return mask_areas(masks) * (w.side / MODEL_INPUT) ** 2
 
 
 def estimate_image_diameter(
@@ -554,10 +553,11 @@ def estimate_image_diameter(
 ) -> dict:
     """Median cell diameter of one image in native pixels, measured by the segmenting model.
 
-    Returns the dict of ``cellsam3.video.scale.estimate``: ``ok``, ``d_native`` (None on
-    failure), ``side``, ``apparent``, ``n_instances``, ``converged``,
-    ``converged_at_iter``, ``residual``, ``trail``, ``probe_calls`` and ``reason`` (None on
-    success). The trail is the evidence: it shows the probed window sides and what each
+    Returns the dict of ``cellsam3.video.scale.estimate``. On success: ``ok=True``,
+    ``d_native``, ``side``, ``apparent``, ``n_instances``, ``converged``,
+    ``converged_at_iter``, ``residual``, ``trail``, ``probe_calls`` and ``reason=None``. On
+    failure only ``ok=False``, ``d_native=None``, ``trail``, ``probe_calls`` and
+    ``reason``. The trail is the evidence: it shows the probed window sides and what each
     one saw.
 
     ``image`` is any ``segment`` input. It is converted and preprocessed as ``segment``
@@ -572,19 +572,41 @@ def estimate_image_diameter(
     every probed window fails with ``ok=False``. There is no default diameter: the caller
     must then give the diameter.
     """
-    from cellsam3.video.scale import estimate
-
     img = to_three_channel(image)
     img_u8 = preprocess_like_training(img, apply_clahe) if preprocess else to_uint8(img)
-    kw = {
-        "score_threshold": DEFAULT_SCORE_THRESHOLD,
-        "mask_threshold": MASK_THRESHOLD,
-        "device": None,
-        "amp": False,
-        **predict_kw,
-    }
-    kw["device"] = kw["device"] or _model_device(model)
-    prober = ImageProber(model, text_prompt, **kw)
+    return _estimate_prepared(
+        model, img_u8, text_prompt=text_prompt, verbose=verbose, **predict_kw
+    )
+
+
+def _estimate_prepared(
+    model,
+    img_u8: np.ndarray,
+    *,
+    text_prompt: str,
+    verbose: bool,
+    score_threshold: float = DEFAULT_SCORE_THRESHOLD,
+    mask_threshold: float = MASK_THRESHOLD,
+    device: str | None = None,
+    amp: bool = False,
+) -> dict:
+    """``estimate_image_diameter`` on an image that is already converted and preprocessed
+    (the ``(H, W, 3)`` uint8 that ``segment`` segments).
+
+    ``segment(cell_diameter="auto")`` calls this with its own preprocessed pixels, so the
+    image is converted and CLAHE'd once, and the probes cannot see different pixels from
+    the segmentation.
+    """
+    from cellsam3.video.scale import estimate
+
+    prober = ImageProber(
+        model,
+        text_prompt,
+        score_threshold,
+        mask_threshold,
+        device or _model_device(model),
+        amp,
+    )
     return estimate(
         prober,
         [img_u8],
@@ -660,20 +682,27 @@ def segment(
     """
     from cellsam3.tiling.halo_tiled_predictor import HaloTiledPredictor
 
-    if isinstance(cell_diameter, str):
-        # resolve "auto" to a number first: resolve_zoom takes numbers only
-        if cell_diameter.lower() != "auto":
-            raise ValueError(
-                f"cell_diameter must be a number, None or 'auto', got {cell_diameter!r}"
-            )
+    auto = isinstance(cell_diameter, str)
+    if auto and cell_diameter.lower() != "auto":
+        raise ValueError(
+            f"cell_diameter must be a number, None or 'auto', got {cell_diameter!r}"
+        )
+
+    img = to_three_channel(image)
+    orig_hw = img.shape[:2]
+    img_u8 = preprocess_like_training(img, apply_clahe) if preprocess else to_uint8(img)
+    if device is None:
+        device = _model_device(model)
+
+    if auto:
+        # resolve "auto" to a number first (resolve_zoom takes numbers only), measured on
+        # the pixels and with the predictor settings that segment below
         from cellsam3.video.scale import MISSING_DIAMETER_HINT
 
-        est = estimate_image_diameter(
+        est = _estimate_prepared(
             model,
-            image,
-            text_prompt,
-            preprocess=preprocess,
-            apply_clahe=apply_clahe,
+            img_u8,
+            text_prompt=text_prompt,
             verbose=show_progress,
             score_threshold=score_threshold,
             mask_threshold=mask_threshold,
@@ -692,17 +721,11 @@ def segment(
             flush=True,
         )
 
-    img = to_three_channel(image)
-    orig_hw = img.shape[:2]
-    img_u8 = preprocess_like_training(img, apply_clahe) if preprocess else to_uint8(img)
-
     zoom = resolve_zoom(cell_diameter)
     if zoom != 1.0:
         new_hw = (max(1, round(orig_hw[0] * zoom)), max(1, round(orig_hw[1] * zoom)))
         img_u8 = _resize_image(img_u8, new_hw)
 
-    if device is None:
-        device = _model_device(model)
     predict_fn = make_predict_fn(model, device, score_threshold, mask_threshold, amp)
 
     if max(img_u8.shape[:2]) <= MODEL_INPUT:

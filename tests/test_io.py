@@ -90,6 +90,20 @@ def test_read_movie_single_channel_accepts_channel_zero_only(tmp_path):
         read_movie(path, channel=1, verbose=False)
 
 
+def test_read_movie_returns_native_byte_order(tmp_path):
+    a = stack(T, H, W)
+    path = tmp_path / "big.tif"
+    # big-endian, as ImageJ writes by default
+    tifffile.imwrite(path, a, byteorder=">", metadata={"axes": "TYX"}, **GRAY)
+    with tifffile.TiffFile(path) as tf:
+        assert tf.byteorder == ">"  # the file really is big-endian
+    np.save(tmp_path / "big.npy", a.astype(">u2"))
+    for p in (path, tmp_path / "big.npy"):
+        out = read_movie(p, verbose=False)
+        assert out.dtype.isnative and out.dtype == np.uint16, p.name
+        np.testing.assert_array_equal(out, a)
+
+
 def test_read_movie_time_axis_override(tmp_path):
     path = tmp_path / "movie.tif"
     a = stack(T, H, W)

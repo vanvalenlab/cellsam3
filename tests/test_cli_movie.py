@@ -84,6 +84,67 @@ def test_cli_dispatches_track_movie_with_positional_paths(tmp_path, monkeypatch)
     assert seen["kw"]["fps"] == 8
 
 
+FIT_FLAGS = {"auto_fit", "offload_video", "offload_state"}
+
+
+def config_of(command, tmp_path, *flags) -> TrackingConfig:
+    """The config that `main` (`track`) or `main_movie` (`track-movie`) builds from `flags`."""
+    if command == "track":
+        seq = tmp_path / "mydata" / "01"
+        seq.mkdir(parents=True, exist_ok=True)
+        argv = ["--input", str(seq), "--output", "o", *REQ, *flags]
+        cfg, _ = run.config_from_args(run.build_parser().parse_args(argv))
+        return cfg
+    argv = ["--input", "movie.tif", "--output", "o", *REQ, *flags]
+    return run.movie_config_from_args(run.build_movie_parser().parse_args(argv))
+
+
+@pytest.mark.parametrize("command", ["track", "track-movie"])
+def test_no_auto_fit_and_offload_flags_are_the_users(tmp_path, command):
+    plain = config_of(command, tmp_path)
+    assert plain.auto_fit and not (plain.offload_video or plain.offload_state)
+    assert not FIT_FLAGS & plain.user_set  # omitted flags leave the fitter free
+    cfg = config_of(command, tmp_path, "--no-auto-fit", "--offload")
+    assert cfg.auto_fit is False and cfg.offload_video and cfg.offload_state
+    # given flags are the user's: the fitter must not undo them
+    assert FIT_FLAGS <= cfg.user_set
+    only = config_of(command, tmp_path, "--offload")
+    assert only.auto_fit and only.offload_video and only.offload_state
+    assert FIT_FLAGS & only.user_set == {"offload_video", "offload_state"}
+
+
+def test_track_movie_rejects_fps_before_reading_the_movie(tmp_path):
+    demo = ImageDemo()
+    with pytest.raises(ValueError, match="fps must be > 0"):
+        run.track_movie(
+            tmp_path / "missing.tif",  # never opened: the check comes first
+            tmp_path / "o",
+            Weights(),
+            TrackingConfig(prompt="nuclear"),
+            fps=0,
+            demo=demo,
+            verbose=False,
+        )
+    assert demo.n_init == 0 and not (tmp_path / "o").exists()
+
+
+def test_track_movie_writes_the_report_before_the_overlay(tmp_path, movie, monkeypatch):
+    def broken_overlay(*a, **k):
+        raise RuntimeError("no encoder")
+
+    monkeypatch.setattr("cellsam3.video.overlay.write_overlay", broken_overlay)
+    path, _ = movie
+    out = tmp_path / "out"
+    cfg = TrackingConfig(prompt="wholecell", diameter=12.0, chunk_when_capped=0)
+    with pytest.raises(RuntimeError, match="no encoder"):
+        run.track_movie(
+            path, out, Weights(), cfg, overlay=True, demo=ImageDemo(), verbose=False
+        )
+    rep = json.loads((out / "report.json").read_text())
+    assert rep["output"]["masks"] == 10 and "overlay" not in rep["output"]
+    assert rep["movie"]["shape"] == [10, 128, 128]
+
+
 def test_track_movie_needs_the_channel_before_building_a_model(tmp_path):
     path = tmp_path / "rgb.tif"
     tifffile.imwrite(path, np.zeros((4, 16, 16, 3), np.uint16), photometric="rgb")

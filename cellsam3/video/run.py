@@ -133,9 +133,11 @@ def track_movie(
     required: a movie has no CTC dataset name to imply one; diameter 0 = estimated). Writes
     `out_dir/RES/` (CTC masks and `res_track.txt`), `out_dir/labels.tif` (the `(T, H, W)` int32
     stack), `out_dir/report.json` and, with `overlay`, `out_dir/overlay.mp4` (`.gif` without
-    `imageio[ffmpeg]`). The movie is read before the model is built, so a missing channel
-    fails at once. `demo` is an already-built model, built from `weights` when omitted.
-    Returns the run report.
+    `imageio[ffmpeg]`). The arguments are checked and the movie is read before the model is
+    built, so a bad `fps` or a missing channel fails at once, not after the tracking.
+    `report.json` is written before the overlay (and again after it), so an overlay that
+    fails, e.g. for a missing encoder, never loses the report of a finished run. `demo` is an
+    already-built model, built from `weights` when omitted. Returns the run report.
     """
     from cellsam3.io import read_movie
     from cellsam3.video.api import track_video, write_ctc
@@ -146,6 +148,8 @@ def track_movie(
         raise ValueError(
             "config.prompt ('wholecell' or 'nuclear') is required for a movie"
         )
+    if not fps > 0:
+        raise ValueError(f"fps must be > 0, got {fps!r}")
     out_dir = Path(out_dir)
     t0 = time.time()
     frames = read_movie(movie_path, channel=channel, verbose=verbose)
@@ -176,14 +180,19 @@ def track_movie(
         "labels": str(write_labels_tif(result, out_dir / "labels.tif")),
         "masks": result.n_frames,
     }
+    report["output"] = output
+
+    def save_report():
+        report["seconds"]["total"] = round(time.time() - t0, 1)
+        with open(out_dir / "report.json", "w") as f:
+            json.dump(report, f, indent=2, default=str)
+
+    save_report()  # before the overlay: its failure must not lose the run's report
     if overlay:
         output["overlay"] = str(
             write_overlay(frames, result, out_dir / "overlay.mp4", fps=fps)
         )
-    report["output"] = output
-    report["seconds"]["total"] = round(time.time() - t0, 1)
-    with open(out_dir / "report.json", "w") as f:
-        json.dump(report, f, indent=2, default=str)
+        save_report()
     if verbose:
         print(f"RES, labels.tif, report.json -> {out_dir}", flush=True)
     return report
@@ -267,7 +276,9 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
 
 
 def add_run_args(g) -> None:
-    """The run flags (frame limit, GPU guard, report file), shared by both commands."""
+    """The run flags (frame limit, GPU budget and fit, offload, report file), shared by both
+    commands. `--no-auto-fit` and `--offload` go through `config_overrides`, so they count as
+    the user's choice (`TrackingConfig.user_set`) and the GPU fitter leaves them alone."""
     g.add_argument(
         "--limit-frames",
         type=int,
@@ -279,10 +290,22 @@ def add_run_args(g) -> None:
         type=float,
         default=None,
         help="GPU memory budget in GiB that the run is fitted to: pool, offload, chunking "
-        "(0 = 95%% of device 0); with auto_fit off, a run predicted above it is refused",
+        "(0 = 95%% of device 0); with --no-auto-fit, a run predicted above it is refused",
     )
-    # TODO(merge): add --no-auto-fit here (-> TrackingConfig.auto_fit=False in
-    # config_overrides) once TrackingConfig has the auto_fit field
+    g.add_argument(
+        "--no-auto-fit",
+        dest="auto_fit",
+        action="store_false",
+        default=None,  # None = not given: the config's auto_fit (True) stays
+        help="do not fit the run to the GPU: keep the config as given; a run predicted "
+        "above the budget is refused",
+    )
+    g.add_argument(
+        "--offload",
+        action="store_true",
+        help="offload_video and offload_state: keep the video and the tracker state in "
+        "host memory; slower, fits a smaller GPU",
+    )
     g.add_argument("--report", default=None, help="write the run report (JSON) here")
 
 
@@ -352,8 +375,11 @@ def config_overrides(a: argparse.Namespace) -> dict:
     """The `TrackingConfig` overrides given by the `add_config_args`/`add_run_args` flags.
 
     None = not given (the base config's value stays). Asking for `chunk_frames` turns off the
-    capped-window re-track, and vice versa, because the two are exclusive.
+    capped-window re-track, and vice versa, because the two are exclusive. `--offload` sets
+    both offload fields: the video and the tracker state are the two copies a smaller GPU
+    cannot hold.
     """
+    offload = True if a.offload else None
     kw = dict(
         diameter=a.diameter,
         max_num_objects=a.max_num_objects,
@@ -363,6 +389,9 @@ def config_overrides(a: argparse.Namespace) -> dict:
         prompt=a.prompt,
         limit_frames=a.limit_frames,
         max_gpu_gib=a.max_gpu_gib,
+        auto_fit=a.auto_fit,
+        offload_video=offload,
+        offload_state=offload,
     )
     # asking for chunk_frames replaces the preset's capped-window re-track, and vice versa
     if a.chunk_frames and a.chunk_when_capped is None:
@@ -383,21 +412,38 @@ def config_from_args(a: argparse.Namespace) -> tuple[TrackingConfig, str | None]
     return cfg, dataset
 
 
-def main(argv=None, prog: str | None = None) -> int:
-    a = build_parser(prog).parse_args(argv)
-    cfg, dataset = config_from_args(a)
-    # expandable segments avoid allocator fragmentation across the many windows of a sequence
+def movie_config_from_args(a: argparse.Namespace) -> TrackingConfig:
+    """The effective config for parsed `track-movie` arguments: `TrackingConfig()` with the
+    flags applied (no preset: a movie file has no CTC dataset name)."""
+    cfg = TrackingConfig().with_overrides(**config_overrides(a))
+    cfg.validate()
+    return cfg
+
+
+def weights_from_args(a: argparse.Namespace) -> Weights:
+    """The checkpoints named by the `add_weight_args` flags, for both commands.
+
+    Also sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` unless the user set it.
+    Expandable segments avoid allocator fragmentation across the many windows of a sequence;
+    it is set here, before the model is built, because the CUDA caching allocator reads it
+    once, at its first allocation.
+    """
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    weights = Weights(
+    return Weights(
         detector=a.weights,
         backbone=a.backbone_ckpt,
         tracker=a.tracker_ckpt,
         lineage=a.lineage_ckpt,
     )
+
+
+def main(argv=None, prog: str | None = None) -> int:
+    a = build_parser(prog).parse_args(argv)
+    cfg, dataset = config_from_args(a)
     report = track(
         a.input,
         a.output,
-        weights,
+        weights_from_args(a),
         cfg,
         LineageConfig(bias=a.lineage_bias),
         dataset=dataset,
@@ -409,24 +455,15 @@ def main(argv=None, prog: str | None = None) -> int:
 def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
     """`cellsam3 track-movie`: parse the flags and run `track_movie`.
 
-    The config starts from `TrackingConfig()` (no preset: a movie has no CTC dataset name).
-    `demo` is an already-built model, for tests; omitted, it is built from the weight flags.
+    The config starts from `TrackingConfig()` (`movie_config_from_args`). `demo` is an
+    already-built model, for tests; omitted, it is built from the weight flags.
     """
     a = build_movie_parser(prog).parse_args(argv)
-    cfg = TrackingConfig().with_overrides(**config_overrides(a))
-    cfg.validate()
-    # expandable segments avoid allocator fragmentation across the many windows of a sequence
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    weights = Weights(
-        detector=a.weights,
-        backbone=a.backbone_ckpt,
-        tracker=a.tracker_ckpt,
-        lineage=a.lineage_ckpt,
-    )
+    cfg = movie_config_from_args(a)
     report = track_movie(
         a.input,
         a.output,
-        weights,
+        weights_from_args(a),
         cfg,
         LineageConfig(bias=a.lineage_bias),
         channel=a.channel,

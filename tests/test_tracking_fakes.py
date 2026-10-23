@@ -45,7 +45,7 @@ class FakeDemo:
     def add_prompt(self, state, frame_idx, text_str):
         self.prompts.append((state["n"], frame_idx))
         objs = self.scene(frame_idx)
-        # the masks too, as SAM 3 returns them: the scale prober measures them
+        # the masks too, as SAM 3 returns them: the scale prober reduces them to their areas
         masks = np.stack([m for _, m in objs]) if objs else np.zeros((0, 1, 1), bool)
         return frame_idx, {
             "out_obj_ids": self._ids(state, objs),

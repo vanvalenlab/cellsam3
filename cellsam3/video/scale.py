@@ -8,9 +8,9 @@ look at the whole frame returns NOTHING, which is the reason a scale is needed a
 far below the trained size are not detected.
 
 THE ESTIMATOR IS A FIXED POINT, AND ITS UPDATE IS ONE LINE
-    Read a square window of side `s`; the predictor hands masks back at `s x s`, i.e. in
-    NATIVE pixels, so the measured median diameter IS `d_native`: no unit conversion, no
-    inverse transform. The window that would have put those cells at `target` is
+    Read a square window of side `s`; the prober hands back each instance's area in NATIVE
+    pixels^2 (one window pixel is one native pixel), so the measured median diameter IS
+    `d_native`: no inverse transform. The window that would have put those cells at `target` is
     `s' = MODEL_INPUT * d_native / target`, and since `apparent = d_native * MODEL_INPUT / s`,
 
         s' = s * (apparent / target)
@@ -65,8 +65,8 @@ from cellsam3.video.window import MIN_SIDE, Window, read
 #: A probe accepts a window only if it finds at least this many instances. Below it the median
 #: diameter is noise: one lucky detection would set the scale for the whole sequence.
 MIN_INSTANCES = 6
-#: Instances smaller than this (native px, i.e. window px) are debris, not cells; including
-#: them drags the median down and the ladder overshoots into ever-smaller windows.
+#: Instances smaller than this area (native px^2, i.e. window px^2) are debris, not cells;
+#: including them drags the median down and the ladder overshoots into ever-smaller windows.
 MIN_AREA = 12
 LADDER_STEP = 1.6  # geometric spacing of the search ladder
 LADDER_RUNGS = 5  # rungs tried in EACH direction before giving up
@@ -82,8 +82,24 @@ RETRY_FRAMES = 8
 MISSING_DIAMETER_HINT = "pass cell_diameter=<median cell diameter in pixels>"
 
 
-def equivalent_diameters(masks: np.ndarray, rel_floor: float = 0.0) -> np.ndarray:
-    """Equivalent-circle diameters of an `(N, h, w)` bool stack, in the stack's own pixels.
+def mask_areas(masks) -> np.ndarray:
+    """Pixel count of each mask of an `(N, ...)` stack, as the `(N,)` float64 a prober returns.
+
+    Counts the non-zero pixels without a bool copy of the stack, and accepts SAM 3's
+    `(N, 1, h, w)` layout as well as `(N, h, w)`. An empty stack gives an empty array.
+    """
+    if masks is None or len(masks) == 0:
+        return np.zeros(0)
+    m = np.asarray(masks)
+    return np.count_nonzero(m.reshape(len(m), -1), axis=1).astype(np.float64)
+
+
+def equivalent_diameters(areas: np.ndarray, rel_floor: float = 0.0) -> np.ndarray:
+    """Equivalent-circle diameters of the `(N,)` instance areas, in the areas' own pixels.
+
+    It takes AREAS, NOT MASKS, so a probe never holds N full-size masks: the first probe is
+    the whole frame, and N bool masks of a 4000 px image are ~16 MB each (~6.4 GB for 400
+    instances). A prober reduces its masks to areas before it returns (`mask_areas`).
 
     SPECKS CONTAMINATE THE MEDIAN, AND THE MEDIAN IS `d_native`. On the CTC validation
     sequences about a quarter of this detector's instances covered no real cell, with a median
@@ -99,9 +115,9 @@ def equivalent_diameters(masks: np.ndarray, rel_floor: float = 0.0) -> np.ndarra
     Default 0.0 (off): the 84-sequence validation of this estimator ran with it off, and
     turning it on changes every estimate.
     """
-    if masks is None or len(masks) == 0:
+    if areas is None or len(areas) == 0:
         return np.zeros(0)
-    areas = masks.reshape(len(masks), -1).sum(1).astype("float64")
+    areas = np.asarray(areas, dtype=np.float64).ravel()
     areas = areas[areas >= MIN_AREA]
     if rel_floor and areas.size >= 4:
         # one pass: provisional median -> relative floor -> re-measure. Not iterated: a second
@@ -126,7 +142,7 @@ def probe_offsets(h: int, w: int, side: int, n: int = 3) -> list:
 
 
 class Prober:
-    """Runs the detector on ONE square crop and returns its instance masks.
+    """Runs the detector on ONE square crop and returns its instance areas.
 
     A single-image `resource_path` list is an image, not a video, for the model, so this
     exercises the detector, never the memory bank. That is deliberate: the scale must be
@@ -134,7 +150,11 @@ class Prober:
     would only add its own association noise to the measurement.
 
     `frame` is one `(H, W, 3)` uint8 frame as `frames.preprocess_grays` returns it, i.e. what
-    `run_sequence` will see; the masks come back as `(N, side, side)` bool, in native pixels.
+    `run_sequence` will see. The call returns the `(N,)` float64 area of each instance in
+    native pixels^2 (empty when nothing is detected). SAM 3 hands its masks back at crop size,
+    and one crop pixel is one native pixel, so the area is the mask's pixel count. Only the
+    areas outlive the call: the estimator needs nothing else, and the first probe is the
+    whole frame, where N full-size masks would not fit in host memory on a large image.
     Any object with this call signature and a `calls` counter is a prober to `estimate`.
     """
 
@@ -152,12 +172,13 @@ class Prober:
         state = self.demo.init_state(resource_path=[pil])
         try:
             _, out = self.demo.add_prompt(state, frame_idx=0, text_str=self.prompt)
-            masks = np.asarray(out["out_binary_masks"]).astype(bool)
+            areas = mask_areas(out["out_binary_masks"])
+            del out  # the crop-size masks; drop them before the cache is emptied
         finally:
             del state
             _empty_cache()
         self.calls += 1
-        return masks
+        return areas
 
 
 def search_ladder(
@@ -198,9 +219,11 @@ def estimate(
     measure; that window need not be right, only informative. REFINE then iterates
     `s' = s * (apparent / target)` from there, which converges in 2-3 steps.
 
-    Returns a dict with `ok`, `d_native` (None on failure), `side`, `apparent`,
-    `n_instances`, `converged`, `converged_at_iter`, `residual`, `trail`, `probe_calls` and
-    `reason` (None on success). It carries the full trajectory because the trajectory is the
+    `prober(frame, Window)` returns the `(N,)` instance areas in native pixels^2 (see
+    `Prober`). On success the dict has `ok=True`, `d_native`, `side` (the next window side),
+    `apparent`, `n_instances`, `converged`, `converged_at_iter`, `residual`, `trail`,
+    `probe_calls` and `reason=None`; on failure only `ok=False`, `d_native=None`, `trail`,
+    `probe_calls` and `reason`. It carries the full trajectory because the trajectory is the
     evidence: a scale that converged in one step from the whole frame and one found four rungs
     out deserve different trust, and the report should say which.
     """
@@ -353,10 +376,11 @@ class ScaleEstimate:
     """The result of `estimate_diameter`.
 
     `d_native` is the median cell diameter in native pixels (None when not `ok`);
-    `n_instances` the cells the accepted window saw; `converged` whether the refine phase
-    reached its fixed point (False = its best iterate); `probe_calls` the detector calls spent;
-    `trail` the search/refine trajectory of every attempt; `reason` why it failed, or which
-    fallback fired; `n_frames` the frames the last attempt pooled.
+    `n_instances` the instances the accepted window saw, pooled over the probed frames and
+    window offsets; `converged` whether the refine phase reached its fixed point (False = its
+    best iterate); `probe_calls` the detector calls spent; `trail` the search/refine
+    trajectory of every attempt; `reason` why it failed, or which fallback fired; `n_frames`
+    the frames the last attempt pooled.
     """
 
     d_native: float | None
@@ -447,6 +471,7 @@ __all__ = [
     "equivalent_diameters",
     "estimate",
     "estimate_diameter",
+    "mask_areas",
     "pick_frames",
     "probe_offsets",
     "search_ladder",

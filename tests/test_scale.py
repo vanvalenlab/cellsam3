@@ -1,6 +1,7 @@
 """The diameter estimator (`scale.py`) and tracking without a diameter, on synthetic discs with
-the stand-in detector `ImageDemo`. Its masks come back in window pixels, as SAM 3's do, so the
-measured diameter is the painted one at every window size."""
+the stand-in detector `ImageDemo`. Its masks come back in window pixels, as SAM 3's do, and the
+prober reduces them to their areas, so the measured diameter is the painted one at every window
+size."""
 
 import numpy as np
 import pytest
@@ -16,8 +17,10 @@ from cellsam3.video.scale import (
     equivalent_diameters,
     estimate,
     estimate_diameter,
+    mask_areas,
     search_ladder,
 )
+from cellsam3.video.window import Window
 
 R = 6  # disc radius: a 12 px diameter
 KW = {
@@ -48,7 +51,7 @@ def paint(masks: np.ndarray, n: int, with_cells=None) -> list:
 
 
 def true_diameter(masks: np.ndarray) -> float:
-    return float(np.median(equivalent_diameters(masks)))
+    return float(np.median(equivalent_diameters(mask_areas(masks))))
 
 
 def prepare(frames) -> list:
@@ -66,6 +69,24 @@ def test_estimate_recovers_disc_diameter():
     refine = [t for t in est["trail"] if t["phase"] == "refine"]
     assert est["trail"][0]["side"] == 384 and refine[0]["side"] == 384
     assert refine[-1]["side"] < 200 and len(refine) >= 2
+
+
+def test_prober_returns_native_areas_not_masks():
+    masks = grid_masks(96)  # 9 discs
+    frame = prepare(paint(masks, 1))[0]
+    prober = Prober(ImageDemo(), "nuclear")
+    areas = prober(frame, Window(y=0, x=0, side=96))
+    # one float per instance: its pixel count in the window, which is native pixels
+    assert areas.shape == (len(masks),) and areas.dtype == np.float64
+    assert sorted(areas) == sorted(masks.reshape(len(masks), -1).sum(1))
+    # a window past the edge reads zero padding: the clipped disc is clipped, not rescaled
+    corner = prober(frame, Window(y=-16, x=-16, side=32))
+    assert corner.tolist() == [masks[0][:16, :16].sum()]
+    blank = prober(np.zeros_like(frame), Window(y=0, x=0, side=96))
+    assert blank.shape == (0,) and prober.calls == 3
+    # the debris floor is on the area: 11 px^2 is dropped, 12 px^2 is kept
+    d = equivalent_diameters(np.array([11.0, 12.0, 4.0 * np.pi]))
+    np.testing.assert_allclose(d, [2.0 * np.sqrt(12.0 / np.pi), 4.0])
 
 
 def test_estimate_fails_on_empty_field():

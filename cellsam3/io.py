@@ -74,14 +74,19 @@ def read_movie(
 
 
 def _in_memory(a) -> np.ndarray:
-    """A C-contiguous, writable in-memory copy of `a` where `a` is a file mapping.
+    """A C-contiguous, writable, native-byte-order in-memory copy of `a` where `a` is a file
+    mapping or is stored in the other byte order.
 
     A mapped selection that is already contiguous would otherwise come back as the read-only
-    mapping itself, tied to the file.
+    mapping itself, tied to the file. The byte order is made native because a mapping keeps
+    the file's: an ImageJ TIFF is big-endian by default and would come back `>u2`, which
+    torch cannot take (`torch.from_numpy` rejects a non-native dtype) and which every later
+    copy would carry along. The swap rides on the copy that is made anyway.
     """
+    native = a.dtype.newbyteorder("=")
     if isinstance(a, np.memmap):
-        return np.array(a, order="C")
-    return np.ascontiguousarray(a)
+        return np.array(a, dtype=native, order="C")
+    return np.ascontiguousarray(a, dtype=native)
 
 
 def _check_channel(n: int, channel: int | None) -> None:

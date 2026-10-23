@@ -206,6 +206,8 @@ folder, runs the same code as `track_video` and writes the result with `write_ct
 | `--capped-pool` | object pool for that second pass |
 | `--limit-frames` | debug: track only the first N frames |
 | `--max-gpu-gib` | override the GPU memory guard (0 = 95% of device 0) |
+| `--no-auto-fit` | do not fit the run to the GPU: keep the config as given; a run predicted above the budget is refused |
+| `--offload` | keep the video and the tracker state in host memory; slower, fits a smaller GPU |
 | `--work-dir` | not used; accepted for old command lines |
 | `--report` | write the run report (JSON) to this path |
 

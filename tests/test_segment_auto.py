@@ -3,8 +3,8 @@
 The model is replaced at `make_predict_fn`. The stand-in labels the connected components
 of the bright pixels (> 200) of plane 2, the main image, in each model window, as
 `ImageDemo` does for the video estimator. Its masks come back at model resolution, as the
-real predictor's do, so the measured diameter is right only if `ImageProber` maps them back
-to native pixels.
+real predictor's do, so the measured diameter is right only if `ImageProber` maps their areas
+back to native pixels.
 """
 
 import numpy as np
@@ -13,7 +13,11 @@ import test_tracking_fakes as fk
 from scipy import ndimage
 
 from cellsam3 import model as loader
-from cellsam3.video.scale import MISSING_DIAMETER_HINT, equivalent_diameters
+from cellsam3.video.scale import (
+    MISSING_DIAMETER_HINT,
+    equivalent_diameters,
+    mask_areas,
+)
 from cellsam3.video.window import Window
 
 
@@ -45,7 +49,7 @@ def disc_image(size: int, r: int, spacing: int):
     masks = np.stack([fk.disc(size, y, x, r) for y in c for x in c])
     img = np.full((size, size), 100, np.uint16)
     img[masks.any(0)] = 3000
-    return img, len(masks), float(np.median(equivalent_diameters(masks)))
+    return img, len(masks), float(np.median(equivalent_diameters(mask_areas(masks))))
 
 
 def test_auto_diameter_matches_known_discs(fake_model, capsys):
@@ -85,7 +89,7 @@ def test_none_keeps_native_scale(fake_model, monkeypatch):
     def never(*a, **k):
         raise AssertionError("cell_diameter=None must not estimate the diameter")
 
-    monkeypatch.setattr(loader, "estimate_image_diameter", never)
+    monkeypatch.setattr(loader, "_estimate_prepared", never)
     lab = loader.segment(fake_model, fk.blob_frames(1)[0], cell_diameter=None)
     assert lab.shape == (128, 128) and lab.max() == 2
 
@@ -95,17 +99,76 @@ def test_unknown_string_diameter_is_rejected(fake_model):
         loader.segment(fake_model, fk.blob_frames(1)[0], cell_diameter="big")
 
 
-def test_image_prober_returns_masks_in_window_pixels(fake_model):
+def test_image_prober_returns_areas_in_native_pixels(fake_model):
     disc = fk.disc(100, 50, 50, 10)
     frame = np.zeros((100, 100, 3), np.uint8)
     frame[disc] = 255
     prober = loader.ImageProber(fake_model, "wholecell", 0.5, 0.5, "cpu")
-    # a window past the frame edge: the read is zero-padded, the masks are window-sized
-    masks = prober(frame, Window(y=-20, x=-20, side=150))
-    assert masks.shape == (1, 150, 150) and masks.dtype == bool and prober.calls == 1
-    # the disc is where the window puts it (centre 50 + 20) and at its native size: a mask
-    # left at model resolution would be 1008 / 150 = 6.7x wider
-    ys, xs = np.nonzero(masks[0])
-    assert abs(ys.mean() - 70) <= 1 and abs(xs.mean() - 70) <= 1
-    d = equivalent_diameters(masks)[0] / equivalent_diameters(disc[None])[0]
-    assert abs(d - 1) < 0.10
+
+    def rel_diameter(areas, native_mask):
+        return (
+            equivalent_diameters(areas)[0]
+            / equivalent_diameters(mask_areas(native_mask[None]))[0]
+        )
+
+    # a window past the frame edge: the read is zero-padded, and the area is in native
+    # pixels^2. An area left at model resolution would be (1008 / 150)^2 = 45x larger.
+    areas = prober(frame, Window(y=-20, x=-20, side=150))
+    assert areas.shape == (1,) and areas.dtype == np.float64 and prober.calls == 1
+    assert abs(rel_diameter(areas, disc) - 1) < 0.10
+    # the window is read where it says: one that holds a quarter of the disc measures that
+    # quarter, and one beside the disc sees nothing
+    quarter = prober(frame, Window(y=50, x=50, side=50))
+    assert abs(rel_diameter(quarter, disc[50:, 50:]) - 1) < 0.10
+    assert prober(frame, Window(y=0, x=0, side=30)).shape == (0,)
+
+
+def test_segment_forwards_settings_to_estimator(fake_model, monkeypatch):
+    seen = {}
+
+    def record(model, img_u8, **kw):
+        seen.update(kw, img_u8=img_u8)
+        return {"ok": False, "d_native": None, "reason": "recorded"}
+
+    monkeypatch.setattr(loader, "_estimate_prepared", record)
+    img, _, _ = disc_image(256, 6, 32)
+    img = img + np.arange(256, dtype=np.uint16)[None] * 4  # a ramp: CLAHE changes it
+    with pytest.raises(ValueError, match="recorded"):
+        loader.segment(
+            fake_model,
+            img,
+            cell_diameter="auto",
+            text_prompt="nuclear",
+            score_threshold=0.3,
+            mask_threshold=0.7,
+            apply_clahe=False,
+            device="cuda:1",
+            amp=True,
+            show_progress=True,
+        )
+    assert {k: v for k, v in seen.items() if k != "img_u8"} == {
+        "text_prompt": "nuclear",
+        "score_threshold": 0.3,
+        "mask_threshold": 0.7,
+        "device": "cuda:1",
+        "amp": True,
+        "verbose": True,
+    }
+    # apply_clahe arrives as the pixels: the estimator measures the image segment() segments
+    three = loader.to_three_channel(img)
+    plain = loader.preprocess_like_training(three, apply_clahe=False)
+    assert not np.array_equal(plain, loader.preprocess_like_training(three))
+    np.testing.assert_array_equal(seen["img_u8"], plain)
+
+
+def test_auto_preprocesses_the_image_once(fake_model, monkeypatch):
+    calls, real = [], loader.preprocess_like_training
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(loader, "preprocess_like_training", counted)
+    img, n, _ = disc_image(512, 12, 48)
+    lab = loader.segment(fake_model, img, cell_diameter="auto")
+    assert len(np.unique(lab)) - 1 == n and len(calls) == 1
