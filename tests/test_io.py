@@ -132,3 +132,10 @@ def test_read_movie_syx_error_names_time_axis(tmp_path):
     with pytest.raises(ValueError) as e:
         read_movie(path, verbose=False)
     assert "time_axis" not in str(e.value)
+    # an interleaved RGB image (YXS) has three channels but is not a short stack: no hint
+    tifffile.imwrite(path, stack(H, W, 3), photometric="rgb", planarconfig="contig")
+    with tifffile.TiffFile(path) as tf:
+        assert tf.series[0].axes == "YXS"
+    with pytest.raises(ValueError, match="3 channels") as e:
+        read_movie(path, verbose=False)
+    assert "time_axis" not in str(e.value)

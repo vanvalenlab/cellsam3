@@ -161,7 +161,7 @@ def _read_tiff(path: Path, channel: int | None, time_axis: str | None, verbose: 
         c_ax = next((a for a in CHANNEL_AXES if a in axes and a != t_ax), None)
         ch = None
         if c_ax is not None and size[c_ax] > 1:
-            syx = c_ax == "S" and t_ax is None and len(axes) == 3
+            syx = axes == "SYX" and t_ax is None
             _check_channel(size[c_ax], channel, f"; {SYX_HINT}" if syx else "")
             ch = channel
         elif channel:
