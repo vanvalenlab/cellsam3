@@ -9,7 +9,7 @@ import pytest
 import test_tracking_fakes as fk
 from test_tracking_fakes import ImageDemo
 
-from cellsam3.video import TrackingConfig, track_video
+from cellsam3.video import TrackingConfig, fit, track_video
 from cellsam3.video.fit import estimate_window_gib, fit_config, user_fields
 from cellsam3.video.frames import preprocess_grays, to_gray01
 from cellsam3.video.sequence import _track_window_with_retry, run_sequence
@@ -136,6 +136,24 @@ def test_fit_skips_user_set_fields():
     assert out == cfg and info["levers"] == [] and info["over_budget"]
 
 
+def test_chunk_lever_follows_the_estimate(monkeypatch):
+    # the chunk is judged by estimate_window_gib itself, so a refitted formula (the calibration
+    # may change the side exponent) moves the lever with it, and a budget equal to the
+    # estimate is met
+    def refit(c, n_frames, side):  # side**1.8 instead of side**2
+        fpp = min(n_frames, c.chunk_frames) if c.chunk_frames else n_frames
+        return fit.BASE_GIB + fit.PEAK_K_GIB * fpp * c.max_num_objects * side**1.8
+
+    monkeypatch.setattr(fit, "estimate_window_gib", refit)
+    cfg = MOVIE.with_overrides(
+        max_num_objects=768
+    )  # the pool is kept: chunks must do it
+    budget = refit(replace(cfg, chunk_frames=40, chunk_when_capped=0), N, SIDE)
+    out, info = fit_config(cfg, n_frames=N, side=SIDE, budget_gib=budget)
+    assert out.chunk_frames == 40 and not info["over_budget"]
+    assert info["estimate_gib_after"] == refit(out, N, SIDE) <= budget
+
+
 def test_whole_config_counts_as_user_set():
     # a whole config is the user's through its values: 768 is the default pool, so it is free
     assert "max_num_objects" not in user_fields(
@@ -247,6 +265,29 @@ def test_oom_retry_halves_then_reraises(frames, capsys, n_oom, retries, passes):
     assert (
         "win   3: CUDA OOM at 30 frames/pass -> retry at 15" in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    "n_frames, chunk, retries, at",
+    [
+        (6, 0, [], 6),  # a 6-frame window: "retry at 8" would be a longer pass
+        (30, 8, [], 8),  # a chunk at the floor: a retry would repeat the pass
+        (30, 16, [8], 8),
+    ],
+)
+def test_oom_retry_stops_at_the_floor(frames, capsys, n_frames, chunk, retries, at):
+    cfg = TrackingConfig(**CFG, chunk_frames=chunk)
+    w, kw = window_args(cfg)
+    demo, info = OOMDemo(99), {"oom_retries": []}
+    with pytest.raises(RuntimeError, match=f"window 0 ran out of GPU memory at {at} "):
+        _track_window_with_retry(
+            demo, frames[:n_frames], w, "nuclear", 0, cfg, kw, info
+        )
+    assert (
+        99 - demo.n_oom == len(retries) + 1
+    )  # each attempt shorter than the one before
+    assert info["oom_retries"] == [{"window": 0, "frames_per_pass": f} for f in retries]
+    assert ("-> retry at" in capsys.readouterr().out) == bool(retries)
 
 
 def test_oom_retry_leaves_other_errors_alone(frames):

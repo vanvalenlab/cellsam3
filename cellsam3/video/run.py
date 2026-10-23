@@ -199,7 +199,8 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "--max-gpu-gib",
         type=float,
         default=None,
-        help="override the GPU memory guard (0 = 95%% of device 0)",
+        help="GPU memory budget in GiB that the run is fitted to: pool, offload, chunking "
+        "(0 = 95%% of device 0); with auto_fit off, a run predicted above it is refused",
     )
     g.add_argument(
         "--work-dir",

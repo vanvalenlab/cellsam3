@@ -165,10 +165,15 @@ def fit_config(
         and "chunk_frames" not in keep
         and ("chunk_when_capped" not in keep or cfg.chunk_when_capped == 0)
     ):
-        per_frame = PEAK_K_GIB * cfg.max_num_objects * side**2
-        fits = int((budget_gib - BASE_GIB) / per_frame) if per_frame > 0 else n_frames
-        chunk = max(MIN_CHUNK, fits // CHUNK_STEP * CHUNK_STEP)
         pass_now = min(n_frames, cfg.chunk_frames) if cfg.chunk_frames else n_frames
+        # step down from the longest multiple of CHUNK_STEP that is shorter than the pass,
+        # judged by the estimate itself, so the lever follows any change to the formula
+        chunk = (pass_now - 1) // CHUNK_STEP * CHUNK_STEP
+        while chunk > MIN_CHUNK and over(
+            replace(cfg, chunk_frames=chunk, chunk_when_capped=0)
+        ):
+            chunk -= CHUNK_STEP
+        chunk = max(MIN_CHUNK, chunk)
         if chunk < pass_now:  # a longer chunk would bound nothing
             cfg = pull(cfg, chunk_frames=chunk, chunk_when_capped=0)
     info["estimate_gib_after"] = estimate_window_gib(cfg, n_frames, side)

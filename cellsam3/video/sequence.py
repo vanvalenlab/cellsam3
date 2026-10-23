@@ -71,7 +71,9 @@ def _track_window_with_retry(
     its seams cost identity switches here and nowhere else. `chunk_frames` is the pass the run
     asked for (default `cfg.chunk_frames`; the capped re-track passes `cfg.chunk_when_capped`).
     Each retry is printed and appended to `fit_info["oom_retries"]`. After
-    `OOM_MAX_HALVINGS` halvings the error is re-raised with the levers that fit a whole run.
+    `OOM_MAX_HALVINGS` halvings, or at once when the pass is already at the floor
+    `OOM_MIN_FRAMES` (half of it would not be shorter), the error is re-raised with the levers
+    that fit a whole run.
     """
     chunk = cfg.chunk_frames if chunk_frames is None else int(chunk_frames)
     halvings = 0
@@ -82,7 +84,9 @@ def _track_window_with_retry(
         except Exception as e:
             if not _is_oom(e):
                 raise
-            if halvings >= OOM_MAX_HALVINGS:
+            shorter = max(OOM_MIN_FRAMES, n_pass // 2)
+            # a retry that is not shorter repeats the pass that ran out of memory
+            if halvings >= OOM_MAX_HALVINGS or shorter >= n_pass:
                 raise RuntimeError(
                     f"window {i} ran out of GPU memory at {n_pass} frames per pass; set "
                     "max_num_objects, offload_video/offload_state or chunk_frames lower, or "
@@ -96,7 +100,7 @@ def _track_window_with_retry(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         drain_cap_counter()  # pool refusals of the failed pass are not this window's
-        chunk = max(OOM_MIN_FRAMES, n_pass // 2)
+        chunk = shorter
         halvings += 1
         fit_info["oom_retries"].append({"window": i, "frames_per_pass": chunk})
         print(
@@ -278,11 +282,26 @@ def run_sequence(
     return labels, rows, report
 
 
+def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> bool:
+    """True when the capped re-track of a window would repeat its first pass exactly.
+
+    That is when it runs at the same pool as the first pass (`pool`) and its chunk
+    (`chunk_when_capped`) is no shorter than the movie, so it is one pass over all frames. A
+    larger `capped_pool` can hold more objects and a smaller one changes the result, so both
+    still re-track.
+    """
+    return int(cfg.capped_pool) == int(pool) and (
+        cfg.chunk_when_capped == 0 or cfg.chunk_when_capped >= n_frames
+    )
+
+
 def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
     """Track every window of `plan` -> `(shards, capped window indices)`.
 
     `fit_info` None (auto_fit off) tracks each window once as configured; otherwise every pass
-    goes through `_track_window_with_retry`, which records its retries in `fit_info`.
+    goes through `_track_window_with_retry`, which records its retries in `fit_info`. A capped
+    window whose re-track would repeat its first pass (`_retrack_repeats_the_pass`) is warned
+    about and listed as capped, but not tracked again.
     """
     kw = dict(
         offload_video=cfg.offload_video,
@@ -311,7 +330,19 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
             n_refused = drain_cap_counter()
             minted = len(sh.local_to_obj)
             old_pool = int(demo.max_num_objects)
-            if minted >= old_pool or n_refused:
+            capped = minted >= old_pool or n_refused > 0
+            if capped and _retrack_repeats_the_pass(cfg, old_pool, len(frames)):
+                # e.g. after the fitter's pool lever (pool == capped_pool == 384) on a movie
+                # shorter than one 441-frame chunk: the re-track would be this pass again
+                print(
+                    f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
+                    f"{old_pool} ({n_refused} logged refusals); not re-tracked: chunks of "
+                    f"{cfg.chunk_when_capped} at pool {cfg.capped_pool} repeat this "
+                    f"{len(frames)}-frame pass",
+                    flush=True,
+                )
+                capped_windows.append(i)
+            elif capped:
                 print(
                     f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
                     f"{old_pool} ({n_refused} logged refusals); re-tracking in chunks of "

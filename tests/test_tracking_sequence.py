@@ -2,6 +2,8 @@
 stand-in predictor."""
 
 import json
+import logging
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -17,6 +19,7 @@ from cellsam3.video.sequence import (
     prepare_model,
     run_sequence,
 )
+from cellsam3.video.window import plan_windows
 from cellsam3.video.windowtrack import install_chunk_bound_fix
 
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
@@ -175,6 +178,63 @@ def test_uncapped_window_keeps_the_single_pass(frames):
     cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
     _, _, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert rep["capped_windows"] == [] and demo.propagations == [(1, 0, 30)]
+
+
+class RefusingDemo(ImageDemo):
+    """`ImageDemo` whose tracker logs one pool refusal per propagation, as SAM 3 does when its
+    object pool is full. `pools` is the model's pool at each propagation."""
+
+    def __init__(self):
+        super().__init__()
+        self.pools = []
+
+    def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
+        self.pools.append(self.max_num_objects)
+        logging.getLogger("sam3.model.sam3_multiplex_tracking").warning(
+            "cannot add a new object: the object pool is full"
+        )
+        return super().propagate_in_video(
+            state, start_frame_idx, max_frame_num_to_track
+        )
+
+
+def test_capped_retrack_is_skipped_after_the_pool_lever(frames, capsys):
+    # the fitter's pool lever leaves pool == capped_pool == 384; a window that logs a refusal
+    # would be re-tracked in one 441-frame chunk at pool 384 -- the 30-frame pass again
+    side = plan_windows(128, 128, 12.0).side
+    base = TrackingConfig(diameter=12.0, prompt="nuclear", reseed_every=0)
+    lo = fit.estimate_window_gib(replace(base, max_num_objects=384), 30, side)
+    hi = fit.estimate_window_gib(base, 30, side)
+    cfg = replace(base, max_gpu_gib=(lo + hi) / 2)  # the pool lever alone fits
+    demo = RefusingDemo()
+    prepare_model(demo, cfg)  # installs the pool-cap counter
+    _, rows, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert [lv["field"] for lv in rep["fit"]["levers"]] == ["max_num_objects"]
+    assert demo.pools == [384] and demo.max_num_objects == 768  # restored after
+    assert demo.n_init == 1 and demo.propagations == [(1, 0, 30)]  # tracked once
+    assert rep["capped_windows"] == [0] and len(rows) == 3
+    out = capsys.readouterr().out
+    assert "win   0: pool capped -- minted 3 local ids at pool 384" in out
+    assert "not re-tracked: chunks of 441 at pool 384 repeat this 30-frame pass" in out
+
+
+@pytest.mark.parametrize("pool, capped_pool, n_init", [(3, 3, 1), (2, 5, 2)])
+def test_capped_retrack_runs_only_when_it_changes_the_pass(
+    frames, capsys, pool, capped_pool, n_init
+):
+    # one 441-frame chunk covers the 30-frame movie: at the same pool the re-track repeats the
+    # first pass and is skipped; a larger pool can hold more objects, so that re-track runs
+    demo = ImageDemo()
+    cfg = TrackingConfig(
+        **{**CFG, "chunk_when_capped": 441},
+        max_num_objects=pool,
+        capped_pool=capped_pool,
+    )
+    _, _, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert rep["capped_windows"] == [0]  # 3 local ids fill a pool of 2 or 3
+    assert demo.n_init == n_init and [p[2] for p in demo.propagations] == [30] * n_init
+    assert ("not re-tracked" in capsys.readouterr().out) == (n_init == 1)
+    assert demo.max_num_objects == 768
 
 
 def test_refusals_logged_before_the_run_are_not_charged_to_window_0(frames):

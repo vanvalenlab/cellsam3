@@ -19,7 +19,7 @@ it for one call. The model and SAM 3 are imported only when a function needs the
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -191,7 +191,8 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
         f"{est.n_instances} cells, {'converged' if est.converged else 'not converged'})",
         flush=True,
     )
-    return cfg.with_overrides(diameter=est.d_native), est
+    # replace, not with_overrides: a measured diameter is not one the user set (cfg.user_set)
+    return replace(cfg, diameter=est.d_native), est
 
 
 def _track(
