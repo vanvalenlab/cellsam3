@@ -64,6 +64,13 @@ class TrackingConfig:
     limit_frames: int | None = None  # debug: track only the first N frames
     offload_video: bool = False
     offload_state: bool = False
+    # True: `run_sequence` fits the run to the GPU (pool, offload, chunk; see fit.py) and
+    # retries a window that runs out of memory. False: a run over budget is refused instead.
+    auto_fit: bool = True
+
+    # --- provenance --------------------------------------------------------------------
+    # fields set through `with_overrides`; the GPU fitter never changes them (fit.user_fields)
+    user_set: frozenset = frozenset()
 
     def validate(self) -> None:
         # 0 is valid: `track_video` and `run.track` estimate it from the frames, and
@@ -83,7 +90,20 @@ class TrackingConfig:
             raise ValueError("prompt must be 'wholecell' or 'nuclear'")
 
     def with_overrides(self, **kw) -> "TrackingConfig":
-        return replace(self, **{k: v for k, v in kw.items() if v is not None})
+        """A copy with the non-None `kw` applied, and their names added to `user_set`.
+
+        None means "not given" (an omitted CLI flag or keyword), so it neither overrides nor
+        counts as the user's choice. The names are recorded because a value the user asked for
+        is final: the GPU fitter (`fit.fit_config`) changes only fields left alone, and a
+        default value passed explicitly (e.g. `max_num_objects=768`) is otherwise
+        indistinguishable from the default.
+        """
+        if "user_set" in kw:
+            raise TypeError(
+                "user_set is recorded by with_overrides; it cannot be passed to it"
+            )
+        applied = {k: v for k, v in kw.items() if v is not None}
+        return replace(self, **applied, user_set=self.user_set | frozenset(applied))
 
 
 @dataclass(frozen=True)

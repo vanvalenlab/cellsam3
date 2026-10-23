@@ -258,8 +258,12 @@ def main(argv=None, prog: str | None = None) -> int:
     if a.report:
         Path(a.report).parent.mkdir(parents=True, exist_ok=True)
         with open(a.report, "w") as f:
+            # config.user_set is a frozenset: written as a sorted list, so reports diff cleanly
             json.dump(
-                {"config": asdict(cfg), "report": report}, f, indent=2, default=str
+                {"config": asdict(cfg), "report": report},
+                f,
+                indent=2,
+                default=lambda o: sorted(o) if isinstance(o, frozenset) else str(o),
             )
     return 0
 

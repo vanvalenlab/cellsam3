@@ -207,15 +207,8 @@ def _track(
 
     t0 = time.time()
     prepare_model(demo, cfg)
-    # the pool is read at run time, so a preset's pool applies to a model built with another
-    old_pool = getattr(demo, "max_num_objects", None)
-    demo.max_num_objects = int(cfg.max_num_objects)
-    try:
-        labels, rows, report = run_sequence(
-            demo, prepared, cfg, prompt, verbose=verbose
-        )
-    finally:
-        demo.max_num_objects = old_pool
+    # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
+    labels, rows, report = run_sequence(demo, prepared, cfg, prompt, verbose=verbose)
     if lineage_ckpt:
         from cellsam3.video.lineage import add_parent_links
 

@@ -9,11 +9,10 @@ import test_tracking_fakes as fk
 import tifffile
 from test_tracking_fakes import ImageDemo
 
-from cellsam3.video import LineageConfig, TrackingConfig, Weights, track_video
+from cellsam3.video import LineageConfig, TrackingConfig, Weights, fit, track_video
 from cellsam3.video.frames import preprocess_grays, to_gray01
 from cellsam3.video.run import track
 from cellsam3.video.sequence import (
-    estimate_gpu_gib,
     gpu_budget_gib,
     prepare_model,
     run_sequence,
@@ -121,8 +120,14 @@ def test_guards_refuse_before_tracking(frames, tmp_path):
         run_sequence(demo, frames, TrackingConfig(prompt="nuclear"), "nuclear")
     with pytest.raises(MemoryError, match="label store"):
         run_sequence(demo, frames, TrackingConfig(**CFG, max_store_gib=1e-6), "nuclear")
+    # over the GPU budget: refused only with auto_fit off (on, the run is fitted; test_fit.py)
     with pytest.raises(MemoryError, match="GPU"):
-        run_sequence(demo, frames, TrackingConfig(**CFG, max_gpu_gib=1e-9), "nuclear")
+        run_sequence(
+            demo,
+            frames,
+            TrackingConfig(**CFG, max_gpu_gib=1e-9, auto_fit=False),
+            "nuclear",
+        )
     with pytest.raises(ValueError, match="no frames"):
         run_sequence(demo, [], TrackingConfig(**CFG), "nuclear")
     empty = tmp_path / "empty"
@@ -134,23 +139,31 @@ def test_guards_refuse_before_tracking(frames, tmp_path):
 
 def test_gpu_estimate_and_budget():
     cfg = TrackingConfig(diameter=10.0, max_gpu_gib=7.5)
-    assert gpu_budget_gib(cfg) == 7.5
-    # the single calibration point is reproduced exactly, and chunking caps the frames per pass
+    assert gpu_budget_gib(cfg) == fit.gpu_budget_gib(cfg) == 7.5
+    # the per-window anchor is reproduced (placeholder constants until the calibration task),
+    # and chunking caps the frames per pass
     big = TrackingConfig(diameter=10.0, max_num_objects=768)
-    assert estimate_gpu_gib(big, 36, 1764, 243) == pytest.approx(260.0)
+    assert fit.estimate_window_gib(big, 1764, 243) == pytest.approx(68.4 + fit.BASE_GIB)
     chunked = TrackingConfig(
         diameter=10.0, max_num_objects=768, chunk_frames=441, chunk_when_capped=0
     )
-    assert estimate_gpu_gib(chunked, 36, 1764, 243) == pytest.approx(65.0)
+    assert fit.estimate_window_gib(chunked, 1764, 243) == pytest.approx(
+        68.4 / 4 + fit.BASE_GIB
+    )
+    assert fit.estimate_window_gib(chunked, 100, 243) == pytest.approx(
+        68.4 * 100 / 1764 + fit.BASE_GIB
+    )
 
 
 def test_capped_window_is_retracked_in_chunks_and_the_pool_restored(frames):
-    demo = ImageDemo()
-    demo.max_num_objects = 2  # the window mints 3 local ids -> pool "full"
-    cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
+    demo = ImageDemo()  # built with the default pool of 768
+    # run_sequence runs at the config's pool: the window mints 3 local ids -> pool 2 "full"
+    cfg = TrackingConfig(
+        **{**CFG, "chunk_when_capped": 10}, capped_pool=5, max_num_objects=2
+    )
     _, rows, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert rep["capped_windows"] == [0]
-    assert demo.max_num_objects == 2
+    assert demo.max_num_objects == 768
     # first pass is one 30-frame propagation, the re-track uses 10-frame chunks
     assert (1, 0, 30) in demo.propagations
     assert [p[2] for p in demo.propagations if p[0] > 1] == [10, 10, 10]
@@ -158,6 +171,23 @@ def test_capped_window_is_retracked_in_chunks_and_the_pool_restored(frames):
 
 
 def test_uncapped_window_keeps_the_single_pass(frames):
+    demo = ImageDemo()
+    cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
+    _, _, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert rep["capped_windows"] == [] and demo.propagations == [(1, 0, 30)]
+
+
+def test_refusals_logged_before_the_run_are_not_charged_to_window_0(frames):
+    import logging
+
+    from cellsam3.video.windowtrack import install_cap_counter
+
+    # a pool refusal logged before run_sequence (e.g. during a diameter probe) must not
+    # count as window 0's and force a capped re-track of a window that never filled its pool
+    install_cap_counter()
+    logging.getLogger("sam3.model.sam3_multiplex_tracking").warning(
+        "cannot add a new object: the object pool is full"
+    )
     demo = ImageDemo()
     cfg = TrackingConfig(**{**CFG, "chunk_when_capped": 10}, capped_pool=5)
     _, _, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
@@ -174,17 +204,20 @@ def test_chunk_frames_mode(frames):
     assert sorted((b, e) for _, b, e, _ in rows) == [(0, 29), (0, 29), (15, 29)]
 
 
-def test_prepare_model_installs_wrappers_only_when_chunking():
+def test_prepare_model_always_installs_the_chunk_fix():
     class Det:
         def run_backbone_and_detection(self, **k):
             return k
 
+    # the chunk fix goes on every model (an OOM retry chunks any window); the cap counter
+    # only when the capped re-track is on
     d = Det()
     orig = d.run_backbone_and_detection
-    assert prepare_model(d, TrackingConfig(diameter=1, chunk_when_capped=0)) == []
-    assert d.run_backbone_and_detection == orig
+    notes = prepare_model(d, TrackingConfig(diameter=1, chunk_when_capped=0))
+    assert notes == ["chunk bound fix on"] and d.run_backbone_and_detection != orig
+    d = Det()
     notes = prepare_model(d, TrackingConfig(diameter=1, chunk_when_capped=10))
-    assert len(notes) == 2 and d.run_backbone_and_detection != orig
+    assert notes == ["chunk bound fix on", "pool-cap counter on"]
 
 
 def test_chunk_bound_fix_widens_by_one_and_clips_to_the_video():

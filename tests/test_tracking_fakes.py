@@ -52,6 +52,10 @@ class FakeDemo:
             "out_binary_masks": masks,
         }
 
+    def run_backbone_and_detection(self, *a, **k):
+        """The hook `prepare_model` wraps on every model; the scripted calls never reach it."""
+        raise AssertionError("not used by the fake")
+
     def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
         n = min(max_frame_num_to_track, state["T"] - start_frame_idx)
         self.propagations.append((state["n"], start_frame_idx, n))
