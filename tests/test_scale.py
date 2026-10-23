@@ -87,6 +87,9 @@ def test_prober_returns_native_areas_not_masks():
     # the debris floor is on the area: 11 px^2 is dropped, 12 px^2 is kept
     d = equivalent_diameters(np.array([11.0, 12.0, 4.0 * np.pi]))
     np.testing.assert_allclose(d, [2.0 * np.sqrt(12.0 / np.pi), 4.0])
+    # a mask stack is the old contract: refuse it instead of reading pixels as areas
+    with pytest.raises(ValueError, match="mask_areas"):
+        equivalent_diameters(np.ones((3, 8, 8), dtype=bool))
 
 
 def test_estimate_fails_on_empty_field():

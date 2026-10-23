@@ -6,8 +6,8 @@
 
 `--dataset` selects the per-dataset preset (diameter, object pool, chunking) of the 2D Cell
 Tracking Challenge sets; for any other data pass `--prompt`, and the diameter is estimated from
-the frames unless `--diameter` gives it (`--diameter auto` equals omitting it). Requires SAM 3
-(`sam3`) and a CUDA GPU.
+the frames unless `--diameter` gives it (`--diameter auto` forces an estimate even over a
+preset diameter). Requires SAM 3 (`sam3`) and a CUDA GPU.
 
 `track_movie` / `main_movie` (`cellsam3 track-movie`) do the same for one TIFF or `.npy` movie
 file, and also write a label stack and, on request, an overlay movie. Both commands build their

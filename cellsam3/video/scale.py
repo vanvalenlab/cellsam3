@@ -117,7 +117,13 @@ def equivalent_diameters(areas: np.ndarray, rel_floor: float = 0.0) -> np.ndarra
     """
     if areas is None or len(areas) == 0:
         return np.zeros(0)
-    areas = np.asarray(areas, dtype=np.float64).ravel()
+    areas = np.asarray(areas, dtype=np.float64)
+    if (
+        areas.ndim != 1
+    ):  # a mask stack here would read as N*h*w pixel values, all below MIN_AREA
+        raise ValueError(
+            "equivalent_diameters takes per-instance areas (N,); reduce masks with mask_areas"
+        )
     areas = areas[areas >= MIN_AREA]
     if rel_floor and areas.size >= 4:
         # one pass: provisional median -> relative floor -> re-measure. Not iterated: a second
