@@ -9,24 +9,55 @@ The `public-release` branch is the full package: napari plugin, server and train
 ```bash
 # Install torch for your CUDA first, then SAM 3 at commit 9f22cb9 (see docs/DEPLOYMENT.md).
 pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-latest-model"
+# Optional: use "cellsam3[local,overlay]" to write .mp4 overlays. Without it, overlays are .gif.
 ```
+
+Track a movie:
 
 ```python
 import cellsam3
 from cellsam3.video import load_video_model, track_video, write_ctc
 
-model  = cellsam3.load_model("soup_15_34.pt")
-labels = cellsam3.segment(model, image, cell_diameter=30)          # (H, W) int32
-
 demo   = load_video_model(detector="ckpt_final_step03500.pt", backbone="soup_15_34.pt",
                           tracker="sam3.1_multiplex.pt")
-result = track_video(demo, frames, preset="Fluo-N2DL-HeLa")         # result.labels: (T, H, W)
-write_ctc(result, "01_RES")
+frames = cellsam3.read_movie("fov1.tiff", channel=0)               # (T, H, W)
+result = track_video(demo, frames, text_prompt="wholecell")        # result.labels: (T, H, W)
+write_ctc(result, "fov1_RES")
 ```
+
+Or use one command. It writes `fov1_out/RES/` (CTC format), `fov1_out/labels.tif`,
+`fov1_out/report.json` and `fov1_out/overlay.mp4` (`overlay.gif` without the `overlay` extra):
+
+```bash
+cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
+    --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
+    --channel 0 --prompt wholecell --overlay
+```
+
+Segment one image:
+
+```python
+model  = cellsam3.load_model("soup_15_34.pt")
+labels = cellsam3.segment(model, image, cell_diameter="auto")      # (H, W) int32
+```
+
+You do not need to know the cell diameter. `track_video`, `cellsam3 track-movie` and
+`segment(..., cell_diameter="auto")` measure it from the frames (or the image) with the same
+model that segments and tracks, and print it. The estimate needs at least 6 detected cells at
+one window size. On a sparse field, with few cells per frame, the estimate can fail. Then the
+call raises `ValueError`, and the message ends with
+`pass cell_diameter=<median cell diameter in pixels>`. There is no default diameter and no
+prior. For a sparse field, give `cell_diameter=` (`--diameter` on the command line): the median
+cell diameter in pixels.
+
+The run also fits itself to the GPU that it runs on. Read "Which GPU do I need" in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#which-gpu-do-i-need).
 
 The weights are not in this repository. Run `cellsam3 manifest` to see the files and checksums.
 
 ## Documentation
 
 Read [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the install steps, the weights, the Python API,
-the CLI (`cellsam3 segment|track|manifest`) and the verification status.
+the CLI (`cellsam3 segment|track|track-movie|manifest`), the GPU sizes and the verification
+status. [docs/examples/macrophages.md](docs/examples/macrophages.md) is a worked example on seven
+macrophage movies.
