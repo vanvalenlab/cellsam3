@@ -32,8 +32,8 @@ pytest with the existing `tests/test_tracking_fakes.py` stand-ins.
 - Local test command on this cluster (login nodes have no torch; the container has torch and
   SAM 3): `bash /home/xwang3/Projects/cellsam3-deploy/.local-test.sh [pytest args]`. It runs
   pytest inside `/resnick/groups/vanvalenlab/etsou/cellsam3_b300.sif` with the repo on
-  `PYTHONPATH` and the host venv's pure-python pytest on the path. Baseline before this work:
-  all tests pass except `tests/test_halo_tiled_predictor.py` (missing data, pre-existing).
+  `PYTHONPATH` and a pure-python pytest folder on the path. Baseline before this work (job 5314152):
+  132 passed, 1 skipped. Pre-existing failures: `tests/test_halo_tiled_predictor.py` (missing data, always ignored) and `tests/test_tracking_config.py::test_every_module_imports_without_the_model_stack` (fails only inside the container, where SAM 3 is on the path and an earlier test imports it; passes in CI).
 - Commit messages: what changed and why; end with the `Co-Authored-By: Claude Fable 5.1
   <noreply@anthropic.com>` line.
 
@@ -67,7 +67,7 @@ pytest with the existing `tests/test_tracking_fakes.py` stand-ins.
   `.worktrees/` to `.git/info/exclude`.
 - [ ] **Step 2:** Run `bash .local-test.sh -q -x --ignore=tests/test_halo_tiled_predictor.py`.
   Expected: all pass. Record the count in the plan's Task 0 line below.
-- Baseline: _(fill in)_.
+- Baseline (2026-10-22, job 5314152): 132 passed, 1 skipped, 1 container-only failure (see Global Constraints).
 
 ## Task 1: Diameter estimator and `track_video` without a diameter (sequential, before 2–4)
 
