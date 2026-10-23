@@ -143,18 +143,22 @@ def test_guards_refuse_before_tracking(frames, tmp_path):
 def test_gpu_estimate_and_budget():
     cfg = TrackingConfig(diameter=10.0, max_gpu_gib=7.5)
     assert gpu_budget_gib(cfg) == fit.gpu_budget_gib(cfg) == 7.5
-    # the per-window anchor is reproduced (placeholder constants until the calibration task),
+    # the calibrated estimate (2026-10-23): a floor plus a term per frame of one pass; it
+    # reproduces the training repo's long-pass anchor (68.4 GiB at 1764 frames) within 2%,
     # and chunking caps the frames per pass
     big = TrackingConfig(diameter=10.0, max_num_objects=768)
-    assert fit.estimate_window_gib(big, 1764, 243) == pytest.approx(68.4 + fit.BASE_GIB)
+    assert fit.estimate_window_gib(big, 1764, 243) == pytest.approx(
+        fit.BASE_GIB + fit.FRAME_GIB * 1764
+    )
+    assert fit.estimate_window_gib(big, 1764, 243) == pytest.approx(68.4, rel=0.02)
     chunked = TrackingConfig(
         diameter=10.0, max_num_objects=768, chunk_frames=441, chunk_when_capped=0
     )
     assert fit.estimate_window_gib(chunked, 1764, 243) == pytest.approx(
-        68.4 / 4 + fit.BASE_GIB
+        fit.BASE_GIB + fit.FRAME_GIB * 441
     )
     assert fit.estimate_window_gib(chunked, 100, 243) == pytest.approx(
-        68.4 * 100 / 1764 + fit.BASE_GIB
+        fit.BASE_GIB + fit.FRAME_GIB * 100
     )
 
 
@@ -198,18 +202,20 @@ class RefusingDemo(ImageDemo):
         )
 
 
-def test_capped_retrack_is_skipped_after_the_pool_lever(frames, capsys):
-    # the fitter's pool lever leaves pool == capped_pool == 384; a window that logs a refusal
-    # would be re-tracked in one 441-frame chunk at pool 384 -- the 30-frame pass again
+def test_capped_retrack_is_skipped_at_a_pool_of_384(frames, capsys):
+    # a pool of 384 equals the default capped_pool; a window that logs a refusal would be
+    # re-tracked in one 441-frame chunk at pool 384 -- the 30-frame pass again
     side = plan_windows(128, 128, 12.0).side
     base = TrackingConfig(diameter=12.0, prompt="nuclear", reseed_every=0)
-    lo = fit.estimate_window_gib(replace(base, max_num_objects=384), 30, side)
-    hi = fit.estimate_window_gib(base, 30, side)
-    cfg = replace(base, max_gpu_gib=(lo + hi) / 2)  # the pool lever alone fits
+    cfg = replace(
+        base,
+        max_num_objects=384,
+        max_gpu_gib=fit.estimate_window_gib(base, 30, side),  # fits: no lever
+    )
     demo = RefusingDemo()
     prepare_model(demo, cfg)  # installs the pool-cap counter
     _, rows, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
-    assert [lv["field"] for lv in rep["fit"]["levers"]] == ["max_num_objects"]
+    assert rep["fit"]["levers"] == []
     assert demo.pools == [384] and demo.max_num_objects == 768  # restored after
     assert demo.n_init == 1 and demo.propagations == [(1, 0, 30)]  # tracked once
     assert rep["capped_windows"] == [0] and len(rows) == 3

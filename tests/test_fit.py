@@ -5,14 +5,20 @@ error is a scripted `RuntimeError`."""
 import json
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import test_tracking_fakes as fk
+import tifffile
 from test_tracking_fakes import ImageDemo
 
-from cellsam3.video import TrackingConfig, fit, track_video
+from cellsam3.video import TrackingConfig, fit, run, track_video
 from cellsam3.video.fit import estimate_window_gib, fit_config, user_fields
 from cellsam3.video.frames import preprocess_grays, to_gray01
-from cellsam3.video.sequence import _track_window_with_retry, run_sequence
+from cellsam3.video.sequence import (
+    OutOfGPUMemory,
+    _track_window_with_retry,
+    run_sequence,
+)
 from cellsam3.video.window import plan_windows
 
 CFG = {"diameter": 12.0, "prompt": "nuclear", "chunk_when_capped": 0, "reseed_every": 0}
@@ -72,84 +78,80 @@ def window_args(cfg):
 
 
 # ------------------------------------------------------------------ fit_config ------------
-# The budgets are derived from the estimate, so the tests hold after the constants are
-# calibrated. With the placeholder constants this movie is ~75.7 GiB unfitted, ~42.8 GiB at
-# pool 384 and ~26.4 GiB at pool 384 in chunks of 32: a 45 GiB budget is met by lever 1 alone.
-def test_fit_applies_levers_in_order():
-    pool_only = est(replace(MOVIE, max_num_objects=384)) + 1
-    out, info = fit_config(MOVIE, n_frames=N, side=SIDE, budget_gib=pool_only)
-    assert levers(info) == ["max_num_objects"] and out.chunk_frames == 0
+# The budgets are derived from the estimate, so the tests hold if the constants are refitted.
+# With the calibrated constants this movie is ~37.2 GiB unfitted and ~36.6 GiB in chunks of
+# 32: a 45 GiB budget (the 48 GB card of the design) needs no lever at all.
+def test_calibrated_estimate_ignores_pool_side_and_offload():
+    # the 2026-10-23 calibration: a ~36 GiB floor plus 0.019 GiB per frame of one pass
+    assert est(MOVIE) == pytest.approx(fit.BASE_GIB + fit.FRAME_GIB * N)
+    assert (
+        35.9 <= est(MOVIE) < 45
+    )  # above the measured arm-0 maximum, below the 48 GB budget
+    for other in (
+        replace(MOVIE, max_num_objects=384),
+        replace(MOVIE, offload_video=True, offload_state=True),
+    ):
+        assert est(other) == est(MOVIE)
+    assert estimate_window_gib(MOVIE, N, 294) == est(MOVIE)
+    out, info = fit_config(MOVIE, n_frames=N, side=SIDE, budget_gib=45.0)
+    assert out is MOVIE and info["levers"] == [] and not info["over_budget"]
+    assert not hasattr(fit, "PEAK_K_GIB")
 
-    budget = (
-        est(replace(MOVIE, max_num_objects=384, chunk_frames=32, chunk_when_capped=0))
-        + 0.5
-    )
+
+def test_fit_applies_only_the_chunk_lever():
+    c32 = est(replace(MOVIE, chunk_frames=32, chunk_when_capped=0))
+    c40 = est(replace(MOVIE, chunk_frames=40, chunk_when_capped=0))
+    budget = (c32 + c40) / 2
     out, info = fit_config(MOVIE, n_frames=N, side=SIDE, budget_gib=budget)
-    assert levers(info) == [
-        "max_num_objects",
-        "offload_video",
-        "offload_state",
-        "chunk_frames",
-        "chunk_when_capped",
-    ]
-    assert [(lv["old"], lv["new"]) for lv in info["levers"]] == [
-        (768, 384),
-        (False, True),
-        (False, True),
-        (0, 32),
-        (441, 0),
-    ]
-    assert out.capped_pool == 384 and out.offload_video and out.offload_state
+    assert levers(info) == ["chunk_frames", "chunk_when_capped"]
+    assert [(lv["old"], lv["new"]) for lv in info["levers"]] == [(0, 32), (441, 0)]
+    # the pool and offload do not lower the peak (measured), so they are never pulled
+    assert (out.max_num_objects, out.capped_pool) == (768, 384)
+    assert not (out.offload_video or out.offload_state)
     assert info["estimate_gib_before"] == est(MOVIE) > budget
-    assert info["estimate_gib_after"] == est(out) <= budget
+    assert info["estimate_gib_after"] == est(out) == c32 <= budget
     assert info["levers"][-1]["estimate_gib"] == est(out) and not info["over_budget"]
     out.validate()
     assert out.user_set == MOVIE.user_set  # a lever is not the user's choice
 
+    # nothing fits: still only the chunk, at the floor, and the run is flagged
+    out, info = fit_config(MOVIE, n_frames=N, side=SIDE, budget_gib=1.0)
+    assert levers(info) == ["chunk_frames", "chunk_when_capped"] and info["over_budget"]
+    assert out.max_num_objects == 768 and not out.offload_video
+
 
 def test_fit_skips_user_set_fields():
-    budget = est(replace(MOVIE, max_num_objects=384)) + 1  # lever 1 alone would do
+    budget = est(replace(MOVIE, chunk_frames=32, chunk_when_capped=0)) + 0.01
+    # a user-set pool is kept, and the chunk lever still applies
     cfg = MOVIE.with_overrides(max_num_objects=768)
     out, info = fit_config(cfg, n_frames=N, side=SIDE, budget_gib=budget)
     assert out.max_num_objects == 768
-    assert levers(info) == [
-        "offload_video",
-        "offload_state",
-        "chunk_frames",
-        "chunk_when_capped",
-    ]
+    assert levers(info) == ["chunk_frames", "chunk_when_capped"]
     # the largest multiple of 8 that fits
     assert out.chunk_frames % 8 == 0 and 16 <= out.chunk_frames < N
     assert est(out) <= budget < est(replace(out, chunk_frames=out.chunk_frames + 8))
 
     # a user-set capped re-track excludes chunk_frames: the chunk lever is skipped
-    cfg = MOVIE.with_overrides(max_num_objects=768, chunk_when_capped=441)
+    cfg = MOVIE.with_overrides(chunk_when_capped=441)
     out, info = fit_config(cfg, n_frames=N, side=SIDE, budget_gib=budget)
     assert (out.chunk_frames, out.chunk_when_capped) == (0, 441)
-    assert levers(info) == ["offload_video", "offload_state"] and info["over_budget"]
+    assert info["levers"] == [] and info["over_budget"]
 
-    # every lever protected: nothing changes, and the run is flagged
-    cfg = MOVIE.with_overrides(
-        max_num_objects=768, offload_video=False, offload_state=False, chunk_frames=0
-    )
+    # the chunk protected: nothing changes, and the run is flagged
+    cfg = MOVIE.with_overrides(chunk_frames=0)
     out, info = fit_config(cfg, n_frames=N, side=SIDE, budget_gib=budget)
     assert out == cfg and info["levers"] == [] and info["over_budget"]
 
 
 def test_chunk_lever_follows_the_estimate(monkeypatch):
-    # the chunk is judged by estimate_window_gib itself, so a refitted formula (the calibration
-    # may change the side exponent) moves the lever with it, and a budget equal to the
-    # estimate is met
-    def refit(c, n_frames, side):  # side**1.8 instead of side**2
-        fpp = min(n_frames, c.chunk_frames) if c.chunk_frames else n_frames
-        return fit.BASE_GIB + fit.PEAK_K_GIB * fpp * c.max_num_objects * side**1.8
+    # the chunk is judged by estimate_window_gib itself, so a refitted formula moves the
+    # lever with it, and a budget equal to the estimate is met
+    def refit(c, n_frames, side):  # a steeper frame term that also grows with the side
+        return fit.BASE_GIB + 0.05 * fit.frames_per_pass(c, n_frames) * side / 1000
 
     monkeypatch.setattr(fit, "estimate_window_gib", refit)
-    cfg = MOVIE.with_overrides(
-        max_num_objects=768
-    )  # the pool is kept: chunks must do it
-    budget = refit(replace(cfg, chunk_frames=40, chunk_when_capped=0), N, SIDE)
-    out, info = fit_config(cfg, n_frames=N, side=SIDE, budget_gib=budget)
+    budget = refit(replace(MOVIE, chunk_frames=40, chunk_when_capped=0), N, SIDE)
+    out, info = fit_config(MOVIE, n_frames=N, side=SIDE, budget_gib=budget)
     assert out.chunk_frames == 40 and not info["over_budget"]
     assert info["estimate_gib_after"] == refit(out, N, SIDE) <= budget
 
@@ -161,21 +163,25 @@ def test_whole_config_counts_as_user_set():
     )
     mine = TrackingConfig(max_num_objects=512, diameter=99.2)
     assert {"max_num_objects", "diameter"} <= user_fields(mine)
-    out, info = fit_config(mine, n_frames=N, side=SIDE, budget_gib=1.0)
-    assert out.max_num_objects == 512 and "max_num_objects" not in levers(info)
+    chunked = TrackingConfig(chunk_frames=48, chunk_when_capped=0, diameter=99.2)
+    out, info = fit_config(chunked, n_frames=N, side=SIDE, budget_gib=1.0)
+    assert out.chunk_frames == 48 and levers(info) == [] and info["over_budget"]
 
     # through track_video: config= is protected by value, a keyword by name
     blobs = fk.blob_frames(30, divide_at=15)
     small = TrackingConfig(**CFG, max_gpu_gib=1.0)
-    for config, kw, pool in (
-        (replace(small, max_num_objects=512), {}, 512),
-        (small, {"max_num_objects": 768}, 768),
-        (small, {}, 384),
+    for config, kw, passes in (
+        (replace(small, chunk_frames=24), {}, [24, 6]),
+        (small, {"chunk_frames": 0}, [30]),
+        (small, {}, [16, 14]),
     ):
         demo = PoolDemo()
         out = track_video(demo, blobs, config=config, verbose=False, **kw)
-        assert demo.seen_pool == pool and demo.max_num_objects == 768
-        assert ("max_num_objects" in levers(out.report["fit"])) == (pool == 384)
+        assert [p[2] for p in demo.propagations] == passes
+        assert (
+            demo.seen_pool == demo.max_num_objects == 768
+        )  # the pool is never a lever
+        assert ("chunk_frames" in levers(out.report["fit"])) == (passes == [16, 14])
 
 
 def test_no_budget_means_no_fit():
@@ -214,29 +220,90 @@ def test_run_sequence_reports_fit(frames, capsys):
     _, rows, rep = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     fit = rep["fit"]
     # chunk_when_capped is the user's 0 already, so the chunk lever leaves it alone
-    assert levers(fit) == [
-        "max_num_objects",
-        "offload_video",
-        "offload_state",
-        "chunk_frames",
-    ]
+    assert levers(fit) == ["chunk_frames"]
     assert fit["budget_gib"] == 1.0 and fit["over_budget"] and fit["oom_retries"] == []
     json.dumps(fit)
-    # the run used the fitted config: pool 384 on the model, restored after; chunks of 16
-    assert demo.seen_pool == 384 and demo.max_num_objects == 768
+    # the run used the fitted config: chunks of 16, the pool unchanged
+    assert demo.seen_pool == 768 and demo.max_num_objects == 768
     assert [(p[1], p[2]) for p in demo.propagations] == [(0, 16), (16, 14)]
     assert len(rows) == 3
     out = capsys.readouterr().out
-    assert "fit: max_num_objects 768 -> 384 (est " in out
-    assert "fit: over budget even at chunk 16" in out
+    assert "fit: chunk_frames 0 -> 16 (est " in out
+    need = estimate_window_gib(replace(cfg, chunk_frames=16), 30, 151)
+    assert (
+        f"fit: GPU budget 1.0 GiB is below the {need:.1f} GiB this run needs even in "
+        "chunks of 16 frames; the run will try and stop at the first window that does "
+        "not fit" in out
+    )
 
 
 def test_auto_fit_false_refuses(frames):
     demo = ImageDemo()
+    # below the per-window floor: no config fits, and the message says so
     cfg = TrackingConfig(**CFG, auto_fit=False, max_gpu_gib=1.0)
-    with pytest.raises(MemoryError, match="auto_fit=True"):
+    with pytest.raises(MemoryError, match="Every window needs about 36 GiB"):
         run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    # just above the floor: the message names the chunk that fits
+    budget = fit.BASE_GIB + 10.5 * fit.FRAME_GIB
+    cfg = TrackingConfig(**CFG, auto_fit=False, max_gpu_gib=budget)
+    with pytest.raises(MemoryError, match="auto_fit=True") as e:
+        run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert "chunk_frames=10 or less" in str(e.value)
+    assert "max_num_objects" not in str(
+        e.value
+    )  # not a lever: it does not lower the peak
     assert demo.n_init == 0  # refused before tracking
+
+
+@pytest.mark.parametrize("case", ["fit", "refused", "no_fit_oom"])
+def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(tmp_path, capsys, case):
+    # fit: the run says before tracking that nothing fits, tries, and stops at window 0 after
+    # the OOM retries; refused: --no-auto-fit over the budget is refused before tracking;
+    # no_fit_oom: --no-auto-fit within the budget, and a window runs out of memory (no retry).
+    # Every time the exit code is 1 and the last line is the message, not a bare traceback.
+    path = tmp_path / "movie.tif"
+    tifffile.imwrite(
+        path,
+        np.stack(fk.blob_frames(30, divide_at=15)),
+        photometric="minisblack",
+        metadata={"axes": "TYX"},
+    )
+    argv = ["--input", str(path), "--output", str(tmp_path / "out")]
+    argv += ["--weights", "w.pt", "--backbone-ckpt", "b.pt", "--tracker-ckpt", "t.pt"]
+    argv += ["--diameter", "12", "--chunk-when-capped", "0"]
+    argv += {
+        "fit": ["--max-gpu-gib", "1"],
+        "refused": ["--max-gpu-gib", "1", "--no-auto-fit"],
+        "no_fit_oom": ["--max-gpu-gib", "500", "--no-auto-fit"],
+    }[case]
+    demo = OOMDemo(99)
+    rc = run.main_movie(argv, prog="cellsam3 track-movie", demo=demo)
+    cap = capsys.readouterr()
+    last = cap.err.strip().splitlines()[-1]
+    assert rc == 1 and not (tmp_path / "out").exists()
+    if case == "fit":
+        assert "GPU budget 1.0 GiB is below the" in cap.out
+        assert "win   0: CUDA OOM at 16 frames/pass -> retry at 8" in cap.out
+        assert last.startswith(
+            "cellsam3 track-movie: stopped: window 0 ran out of GPU memory at 8 frames "
+            "per pass. Every window needs about 36 GiB"
+        )
+        assert "Traceback" in cap.err  # the CUDA detail stays above the message
+    elif case == "refused":
+        assert demo.n_init == 0
+        assert last.startswith(
+            "cellsam3 track-movie: stopped: predicted per-window GPU peak ~37 GiB exceeds "
+            "the budget 1 GiB"
+        )
+        assert "Traceback" not in cap.err
+    else:
+        assert (
+            "-> retry at" not in cap.out
+        )  # --no-auto-fit: the run is exactly the config
+        assert last.startswith(
+            "cellsam3 track-movie: stopped: CUDA out of memory outside the per-window retry"
+        )
+        assert "Traceback" in cap.err and "CUDA out of memory. Tried" in cap.err
 
 
 # ------------------------------------------------------------------ OOM retry -------------
@@ -255,7 +322,9 @@ def test_oom_retry_halves_then_reraises(frames, capsys, n_oom, retries, passes):
     if passes is None:
         with pytest.raises(RuntimeError, match="chunk_frames") as e:
             _track_window_with_retry(demo, frames, w, "nuclear", 3, cfg, kw, info)
+        assert isinstance(e.value, OutOfGPUMemory)  # still a RuntimeError for callers
         assert "window 3 ran out of GPU memory at 8 frames per pass" in str(e.value)
+        assert "offload does not lower this" in str(e.value)
         assert "CUDA out of memory" in str(e.value.__cause__)
     else:
         sh = _track_window_with_retry(demo, frames, w, "nuclear", 3, cfg, kw, info)

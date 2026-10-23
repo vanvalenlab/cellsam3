@@ -19,7 +19,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
+import traceback
 from dataclasses import asdict
 from pathlib import Path
 
@@ -289,8 +291,8 @@ def add_run_args(g) -> None:
         "--max-gpu-gib",
         type=float,
         default=None,
-        help="GPU memory budget in GiB that the run is fitted to: pool, offload, chunking "
-        "(0 = 95%% of device 0); with --no-auto-fit, a run predicted above it is refused",
+        help="GPU memory budget in GiB that the run is fitted to by chunking (0 = 95%% of "
+        "device 0); with --no-auto-fit, a run predicted above it is refused",
     )
     g.add_argument(
         "--no-auto-fit",
@@ -304,7 +306,7 @@ def add_run_args(g) -> None:
         "--offload",
         action="store_true",
         help="offload_video and offload_state: keep the video and the tracker state in "
-        "host memory; slower, fits a smaller GPU",
+        "host memory; slower, and measured to lower the per-window GPU peak by only ~1%%",
     )
     g.add_argument("--report", default=None, help="write the run report (JSON) here")
 
@@ -437,19 +439,55 @@ def weights_from_args(a: argparse.Namespace) -> Weights:
     )
 
 
+def _stop_on_gpu_memory(prog: str | None, run) -> int:
+    """`run()`, which returns 0; a GPU memory stop ends with one clear line and exit 1.
+
+    A run refused before tracking (`MemoryError`: the GPU estimate with `--no-auto-fit`, or
+    the label store) prints its message. A run that ran out of GPU memory prints the traceback
+    and then the message, so the message is the last line, not a traceback: `OutOfGPUMemory`
+    (a window, after the retries) its own, and a CUDA OOM that no retry covers (a window with
+    `--no-auto-fit`, or the diameter estimate, which runs before the fit) a fixed one. Every
+    other error propagates unchanged.
+    """
+    from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
+
+    name = prog or "cellsam3.video.run"
+    try:
+        return run()
+    except MemoryError as e:
+        print(f"{name}: stopped: {e}", file=sys.stderr, flush=True)
+    except Exception as e:
+        if not (isinstance(e, OutOfGPUMemory) or _is_oom(e)):
+            raise
+        traceback.print_exc()
+        why = (
+            str(e)
+            if isinstance(e, OutOfGPUMemory)
+            else "CUDA out of memory outside the per-window retry (the diameter estimate, "
+            "which runs before the GPU fit, or a window with --no-auto-fit); give --diameter, "
+            "leave the fit on, or use a GPU with more free memory"
+        )
+        print(f"{name}: stopped: {why}", file=sys.stderr, flush=True)
+    return 1
+
+
 def main(argv=None, prog: str | None = None) -> int:
     a = build_parser(prog).parse_args(argv)
     cfg, dataset = config_from_args(a)
-    report = track(
-        a.input,
-        a.output,
-        weights_from_args(a),
-        cfg,
-        LineageConfig(bias=a.lineage_bias),
-        dataset=dataset,
-    )
-    _write_report(a.report, cfg, report)
-    return 0
+
+    def run() -> int:
+        report = track(
+            a.input,
+            a.output,
+            weights_from_args(a),
+            cfg,
+            LineageConfig(bias=a.lineage_bias),
+            dataset=dataset,
+        )
+        _write_report(a.report, cfg, report)
+        return 0
+
+    return _stop_on_gpu_memory(prog, run)
 
 
 def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
@@ -460,19 +498,23 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
     """
     a = build_movie_parser(prog).parse_args(argv)
     cfg = movie_config_from_args(a)
-    report = track_movie(
-        a.input,
-        a.output,
-        weights_from_args(a),
-        cfg,
-        LineageConfig(bias=a.lineage_bias),
-        channel=a.channel,
-        overlay=a.overlay,
-        fps=a.fps,
-        demo=demo,
-    )
-    _write_report(a.report, cfg, report)
-    return 0
+
+    def run() -> int:
+        report = track_movie(
+            a.input,
+            a.output,
+            weights_from_args(a),
+            cfg,
+            LineageConfig(bias=a.lineage_bias),
+            channel=a.channel,
+            overlay=a.overlay,
+            fps=a.fps,
+            demo=demo,
+        )
+        _write_report(a.report, cfg, report)
+        return 0
+
+    return _stop_on_gpu_memory(prog, run)
 
 
 def _write_report(path, cfg: TrackingConfig, report: dict) -> None:

@@ -134,6 +134,17 @@ frames list is `[preprocessed image]`. `cell_diameter="auto"` in `segment` calls
 `estimate` with this prober and then proceeds as if the number had been given; on failure it
 raises the same `ValueError`. `cell_diameter=None` keeps today's meaning (native scale).
 
+**Amendment (2026-10-23, commits 4356439 and 0ad3525).** A prober now returns the `(N,)`
+instance areas in native pixels², not N boolean masks (`scale.mask_areas`;
+`equivalent_diameters` takes the areas). The nearest-neighbour resize-back of `ImageProber` is
+gone: it counts each mask at model resolution and scales the count by `(side / 1008)²`. The
+resize was biased low (cv2 samples each block at its top-left corner: 4 to 9 % less area on the
+synthetic test discs), and the first probe is the whole image, so N full-size masks of a large
+image needed tens of GB of host memory. The video `Prober` counts the same pixels as before,
+so video estimates did not move. On a folder whose parent is a CTC preset name,
+`--diameter auto` forces an estimate over the preset's diameter, as ruled above; the
+`cellsam3/video/run.py` docstring says so.
+
 ## Part 2 — fit any GPU
 
 ### Recalibrated per-window estimate
@@ -151,6 +162,7 @@ resolution, so `side` may be a stand-in for something else, and the calibration 
 which exponent fits). A fixed base term for the model weights and detector (measured, order
 10 GiB) is added. The guard keeps `max_gpu_gib` semantics: `0` = 95% of device 0; `> 0` = that
 budget. The guard no longer raises; it hands the estimate to the fitter.
+(Superseded by the calibration: see "Calibration amendment (2026-10-23)" below.)
 
 ### Calibration task (this cluster, one H200 job)
 
@@ -172,7 +184,8 @@ fit_config(cfg, *, n_frames, plan, budget_gib, user_set: set[str]) -> (TrackingC
 
 Given the resolved config, the window plan, the budget and the set of field names the user set
 explicitly, apply levers IN THIS ORDER until the per-window estimate fits the budget, skipping
-any lever whose field is in `user_set`:
+any lever whose field is in `user_set` (levers 1 and 2 were removed by the calibration
+amendment below; lever 3 is the only automatic one):
 
 1. `max_num_objects 768 → 384`. The pool bounds cumulative tracklets per window; the capped
    re-track (`chunk_when_capped`) remains the safety net for a window that fills it.
@@ -200,6 +213,37 @@ THAT window (start from `chunk_frames` or the movie length; floor 8), print
 `win 3: CUDA OOM at 64 frames/pass -> retry at 32`, and retry. Two halvings maximum, then
 re-raise with a message naming the levers. The recovery is recorded in `report["fit"]["oom_retries"]`.
 `prepare_model` installs `install_chunk_bound_fix` unconditionally so a retry can chunk.
+
+### Calibration amendment (2026-10-23)
+
+The calibration task ran as specified (8 arms on one H200, jobs 5314795 and 5323475; record in
+`2026-10-22-gpu-calibration.md`). Its result replaces the model and the lever order above;
+the text above stays as the approved record of what was planned.
+
+- **Model.** The per-window peak is a fixed floor of ~35 GiB (33.9 to 36.9 GiB over 120
+  windows) for window sides 294 to 1250 px, 32 to 92 frames per pass, 16 to 169 objects and
+  pools of 384 and 768. `K * frames * pool * side²` does not describe it (the constrained fit
+  gives K < 0). With the training repo's long-pass anchor (1764 frames per pass -> 68.4 GiB)
+  the estimate is `GiB = BASE_GIB + FRAME_GIB * frames_per_pass`, `BASE_GIB = 36.0` (floor
+  median plus the 0.9 GiB of the chunked arms), `FRAME_GIB = 0.019`. `PEAK_K_GIB` is deleted.
+  `estimate_window_gib(cfg, n_frames, side)` keeps its signature; `side` is unused.
+- **Levers.** A lever that the data show does nothing is not applied automatically. The pool
+  lever is removed (pool 384 against 768: peak ratio 1.000 in 40 of 40 windows). The offload
+  lever is removed (ratio 0.990 and 0.986, inside the 0.97 to 1.03 band). `max_num_objects`,
+  `capped_pool`, `offload_video`/`offload_state` (`--offload`) and `SMALL_POOL` stay as config
+  fields and user knobs, and the capped re-track is unchanged. Chunking (lever 3, with the same
+  guards) is the one automatic lever.
+- **Nothing fits.** When the estimate at `MIN_CHUNK` is still above the budget, the run keeps
+  `over_budget=True` and the OOM retry, and prints one line before tracking: `fit: GPU budget X
+  GiB is below the Y GiB this run needs even in chunks of N frames; the run will try and stop
+  at the first window that does not fit`. The retry, when it gives up, raises `OutOfGPUMemory`
+  (a `RuntimeError`); `cellsam3 track` and `track-movie` print the traceback and then one
+  `stopped:` line with the message, and exit 1. A `--no-auto-fit` refusal (`MemoryError`)
+  prints only its `stopped:` line. The messages no longer suggest the pool or offload.
+- **Verification (c).** The `max_gpu_gib=45` run of Part 5 has no lever to show: 37.2 GiB < 45,
+  so `report["fit"]["levers"]` is empty by design. It runs on the H200 capped at 45 GiB
+  (`scripts/run_capped.py`), with a 30 GiB twin that must stop cleanly and a `--no-auto-fit`
+  twin; see `2026-10-22-real-model-runs/README.md`.
 
 ## Part 3 — movies in, pictures out
 
@@ -278,6 +322,16 @@ write_ctc(result, "fov1_RES")
    `report["fit"]` shows the levers applied. All three runs' reports are committed under
    `docs/superpowers/specs/2026-10-22-real-model-runs/` (reports only, no masks).
 3. `docs/DEPLOYMENT.md` verification section states these results with job ids.
+
+**Amendment (2026-10-23, controller ruling).** The "recorded d" of gate 2 (93.0 to 117.2 px,
+also in "Evidence" above) are the 2026-10-06 values AFTER the training repo's density polish,
+which this design removes (log 40 adopted no-polish later that day, training commit 0b17a31).
+Against them the port is 14 to 22 % high on 4 of 7 movies (job 5324408). The gate reference is
+therefore the pre-polish refine fixed point of the same 2026-10-06 run (the last `refine` line
+before the first `polish` line of `$MYOUT/_adhoc/msk_20260911/logs/msk0911_4042994_<0-6>.out`:
+117.8, 125.4, 105.8, 106.1, 119.6, 103.7, 117.2 px); the tolerance stays 10 %. The polished
+values are reported for information. The 45 GiB run of gate 2 has no lever to show (see the
+calibration amendment in Part 2).
 
 ## Constraints
 

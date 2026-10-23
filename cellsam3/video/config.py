@@ -64,7 +64,7 @@ class TrackingConfig:
     limit_frames: int | None = None  # debug: track only the first N frames
     offload_video: bool = False
     offload_state: bool = False
-    # True: `run_sequence` fits the run to the GPU (pool, offload, chunk; see fit.py) and
+    # True: `run_sequence` fits the run to the GPU (chunks; see fit.py) and
     # retries a window that runs out of memory. False: a run over budget is refused instead.
     auto_fit: bool = True
 

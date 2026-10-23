@@ -11,8 +11,10 @@ from cellsam3.video.assemble import assemble, assemble_labels
 from cellsam3.video.config import TrackingConfig
 from cellsam3.video.fit import (
     BASE_GIB,
+    FRAME_GIB,
     estimate_window_gib,
     fit_config,
+    frames_per_pass,
     gpu_budget_gib,  # also re-exported: it lived here before fit.py
 )
 from cellsam3.video.scale import MISSING_DIAMETER_HINT
@@ -31,6 +33,14 @@ from cellsam3.video.windowtrack import (
 OOM_MAX_HALVINGS = 2
 #: ... and never below this many frames per pass.
 OOM_MIN_FRAMES = 8
+
+
+class OutOfGPUMemory(RuntimeError):
+    """A window ran out of GPU memory even after the retries with fewer frames per pass.
+
+    A `RuntimeError`, as before this class existed; the CLI catches it to end the run with one
+    clear line instead of a bare traceback.
+    """
 
 
 def prepare_model(demo, cfg: TrackingConfig) -> list[str]:
@@ -72,8 +82,8 @@ def _track_window_with_retry(
     asked for (default `cfg.chunk_frames`; the capped re-track passes `cfg.chunk_when_capped`).
     Each retry is printed and appended to `fit_info["oom_retries"]`. After
     `OOM_MAX_HALVINGS` halvings, or at once when the pass is already at the floor
-    `OOM_MIN_FRAMES` (half of it would not be shorter), the error is re-raised with the levers
-    that fit a whole run.
+    `OOM_MIN_FRAMES` (half of it would not be shorter), `OutOfGPUMemory` is raised with what
+    the run needs.
     """
     chunk = cfg.chunk_frames if chunk_frames is None else int(chunk_frames)
     halvings = 0
@@ -87,10 +97,12 @@ def _track_window_with_retry(
             shorter = max(OOM_MIN_FRAMES, n_pass // 2)
             # a retry that is not shorter repeats the pass that ran out of memory
             if halvings >= OOM_MAX_HALVINGS or shorter >= n_pass:
-                raise RuntimeError(
-                    f"window {i} ran out of GPU memory at {n_pass} frames per pass; set "
-                    "max_num_objects, offload_video/offload_state or chunk_frames lower, or "
-                    "use a larger GPU"
+                raise OutOfGPUMemory(
+                    f"window {i} ran out of GPU memory at {n_pass} frames per pass. Every "
+                    f"window needs about {BASE_GIB:.0f} GiB plus {FRAME_GIB} GiB per frame of "
+                    "one pass (a smaller max_num_objects or offload does not lower this): "
+                    "use a GPU with more free memory, or set chunk_frames lower for a long "
+                    "movie"
                 ) from e
         # Outside the handler the traceback is gone, and with it the frames that hold the
         # failed pass's tensors; collect them before the cache can give their memory back.
@@ -109,8 +121,9 @@ def _track_window_with_retry(
         )
 
 
-def _print_fit(fit_info: dict, cfg: TrackingConfig) -> None:
-    """One line per lever the fitter applied, and a warning when the run is still over budget."""
+def _print_fit(fit_info: dict, cfg: TrackingConfig, n_frames: int) -> None:
+    """One line per lever the fitter applied, and one clear line when the run is still over
+    budget: it then tries, and the OOM retry stops it at the first window that does not fit."""
     est, budget = fit_info["estimate_gib_before"], fit_info["budget_gib"]
     for lv in fit_info["levers"]:
         print(
@@ -120,13 +133,16 @@ def _print_fit(fit_info: dict, cfg: TrackingConfig) -> None:
         )
         est = lv["estimate_gib"]
     if fit_info["over_budget"]:
+        n_pass = frames_per_pass(cfg, n_frames)
         at = (
-            f"chunk {cfg.chunk_frames}" if cfg.chunk_frames else "every lever left free"
+            f"even in chunks of {n_pass} frames"
+            if n_pass < n_frames
+            else f"at {n_pass} frames per pass"
         )
         print(
-            f"  fit: over budget even at {at} (est {est:.0f} GiB, budget {budget:.0f} "
-            "GiB); running anyway, a window that runs out of GPU memory is retried with "
-            "fewer frames per pass",
+            f"  fit: GPU budget {budget:.1f} GiB is below the "
+            f"{fit_info['estimate_gib_after']:.1f} GiB this run needs {at}; the run will "
+            "try and stop at the first window that does not fit",
             flush=True,
         )
 
@@ -146,10 +162,10 @@ def run_sequence(
     an empty sequence or when a guard refuses the run.
 
     With `cfg.auto_fit` (the default) the config is first fitted to the GPU budget
-    (`fit.fit_config`: a smaller pool, then offload, then chunks, never a field the user set),
-    each lever is printed, the record is stored in `report["fit"]`, and a window that still
-    runs out of GPU memory is retried with fewer frames per pass. With `auto_fit=False` a run
-    whose estimate exceeds the budget raises `MemoryError` before tracking, and an
+    (`fit.fit_config`: chunks, never a field the user set), each lever is printed, the record
+    is stored in `report["fit"]`, and a window that still runs out of GPU memory is retried
+    with fewer frames per pass (`OutOfGPUMemory` when that fails too). With `auto_fit=False`
+    a run whose estimate exceeds the budget raises `MemoryError` before tracking, and an
     out-of-memory error is not caught: the run is exactly the config.
 
     The model's object pool is set to `cfg.max_num_objects` for the run and restored after:
@@ -198,19 +214,23 @@ def run_sequence(
         flush=True,
     )
     if fit_info is not None:
-        _print_fit(fit_info, cfg)
+        _print_fit(fit_info, cfg, len(frames))
     elif budget > 0 and est_gib > budget:
-        pass_frames = (
-            min(len(frames), cfg.chunk_frames) if cfg.chunk_frames else len(frames)
-        )
-        per_frame = (est_gib - BASE_GIB) / max(pass_frames, 1)
-        fit_frames = int((budget - BASE_GIB) / max(per_frame, 1e-12))
-        raise MemoryError(
+        head = (
             f"predicted per-window GPU peak ~{est_gib:.0f} GiB exceeds the budget "
-            f"{budget:.0f} GiB. Options: auto_fit=True to choose the levers below, "
-            f"chunk_frames to bound the frames per pass, limit_frames={max(fit_frames, 1)} "
-            f"(tracks a prefix), a smaller max_num_objects, offload_video/offload_state, "
-            f"or max_gpu_gib to override this guard."
+            f"{budget:.0f} GiB."
+        )
+        fit_frames = int((budget - BASE_GIB) / FRAME_GIB)
+        if fit_frames < 1:
+            raise MemoryError(
+                f"{head} Every window needs about {BASE_GIB:.0f} GiB whatever the config "
+                "(a smaller max_num_objects or offload does not lower this): use a GPU with "
+                "more free memory, or max_gpu_gib to override this guard."
+            )
+        raise MemoryError(
+            f"{head} Options: auto_fit=True to choose the chunks, chunk_frames={fit_frames} "
+            f"or less to bound the frames per pass, limit_frames={fit_frames} (tracks a "
+            "prefix), or max_gpu_gib to override this guard."
         )
 
     built_pool = getattr(demo, "max_num_objects", None)
@@ -332,8 +352,8 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
             old_pool = int(demo.max_num_objects)
             capped = minted >= old_pool or n_refused > 0
             if capped and _retrack_repeats_the_pass(cfg, old_pool, len(frames)):
-                # e.g. after the fitter's pool lever (pool == capped_pool == 384) on a movie
-                # shorter than one 441-frame chunk: the re-track would be this pass again
+                # e.g. a pool of 384 (== the default capped_pool) on a movie shorter than
+                # one 441-frame chunk: the re-track would be this pass again
                 print(
                     f"    win {i:3d}: pool capped -- minted {minted} local ids at pool "
                     f"{old_pool} ({n_refused} logged refusals); not re-tracked: chunks of "
