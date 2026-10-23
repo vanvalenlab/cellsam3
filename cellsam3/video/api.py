@@ -175,13 +175,26 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
 
     Shared by `track_video` and the folder runner (`run.track`), so both estimate on the frames
     the tracker will see. A set diameter is returned untouched with estimate None. Raises
-    `ValueError` ending in `scale.MISSING_DIAMETER_HINT` when the estimate fails.
+    `ValueError` ending in `scale.MISSING_DIAMETER_HINT` when the estimate fails, and
+    `sequence.OutOfGPUMemory` naming the diameter flags when it runs out of GPU memory: the
+    first probe is the whole frame, the estimate runs before the GPU fit, and no retry covers
+    it, so a given diameter is the way out.
     """
     from cellsam3.video.scale import MISSING_DIAMETER_HINT, estimate_diameter
+    from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
 
     if cfg.diameter > 0:
         return cfg, None
-    est = estimate_diameter(demo, prepared, prompt, verbose=verbose, prepared=True)
+    try:
+        est = estimate_diameter(demo, prepared, prompt, verbose=verbose, prepared=True)
+    except Exception as e:
+        if not _is_oom(e):
+            raise
+        h, w = prepared[0].shape[:2]
+        raise OutOfGPUMemory(
+            f"the diameter estimate ran out of GPU memory on a {h}x{w} frame; give "
+            "--diameter (CLI) or cell_diameter= (API)"
+        ) from e
     if not est.ok:
         raise ValueError(
             f"could not estimate the cell diameter: {est.reason}; {MISSING_DIAMETER_HINT}"

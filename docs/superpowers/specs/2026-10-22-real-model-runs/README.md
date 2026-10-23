@@ -8,10 +8,10 @@ the real weights on one NVIDIA H200 (143771 MiB) of this cluster, in the cluster
 Weights (all runs): detector `ckpt_final_step03500.pt`, backbone `soup_15_34.pt`, tracker
 `sam3.1_multiplex.pt` (paths in `scripts/calibrate_gpu.slurm`). Movie of the tracking runs:
 `MSK-3t3_death_1/fov1` (CTC copy of the macrophage movie, 64 frames of 2867 x 2867), with
-`--diameter 99.2 --prompt wholecell`. Stored result to match: the 2026-10-06 production RES of
-the training repo (`$MYOUT/_adhoc/msk_20260911/_res/msk0911_final/MSK-3t3_death_1/fov1`, 139
-tracks), which is byte-identical to the RES of calibration arm 0
-(`$MYOUT/_deploy_calib/macro_p768_RES`).
+`--diameter 99.2 --prompt wholecell`. The stored result to match is the 2026-10-06 production
+RES of the training repo (`$MYOUT/_adhoc/msk_20260911/_res/msk0911_final/MSK-3t3_death_1/fov1`,
+139 tracks). The RES of calibration arm 0 (`$MYOUT/_deploy_calib/macro_p768_RES`) is
+pixel-identical to it (64 of 64 masks), and its `res_track.txt` is identical.
 
 ## Gates and results
 
@@ -21,11 +21,11 @@ tracks), which is byte-identical to the RES of calibration arm 0
 | parity, arm 0 (code `aab8571`) vs production: mean matched IoU >= 0.95, tracks within 5% | **PASS**: IoU 1.0000 over 4288 pairs, 139 vs 139 tracks, 64/64 frames pixel-identical |
 | parity, re-track at `fa96ab6` vs production | **PASS**: same numbers |
 | c1: `CAP_GIB=45 --max-gpu-gib 45`, fitter on: completes, matches arm 0 | **PASS**: no lever (37.2 < 45), peaks 33.9-35.9 GiB, IoU 1.0000, 139 vs 139, 64/64 pixel-identical |
-| c2: `CAP_GIB=30 --max-gpu-gib 30`: stops with one clear last line, exit != 0 | **FAIL as specified**: the run did not stop. The fitter chunked to 16 frames and printed the over-budget line; every window then peaked at 28.1-28.4 GiB (< 30), and the run completed, exit 0 (168 tracks; IoU 0.88 vs arm 0). The premise "a fixed ~35 GiB floor" does not hold at 16 frames per pass |
+| c2: `CAP_GIB=30 --max-gpu-gib 30`: stops with one clear last line, exit != 0 | **FAIL as specified**: the run did not stop. The fitter chunked to 16 frames. It printed the over-budget line. Every window then peaked at 28.1-28.4 GiB, less than the cap. The run completed with exit 0: 168 tracks, IoU 0.88 against arm 0. A fixed ~35 GiB floor does not hold at 16 frames per pass |
 | c3: `CAP_GIB=45 --max-gpu-gib 45 --no-auto-fit`: completes, matches arm 0 | **PASS**: IoU 1.0000, 139 vs 139, 64/64 pixel-identical |
 | (diagnostic) d1: no cap, `--chunk-frames 16 --no-auto-fit` | peaks 28.1-28.4 GiB, pixel-identical to c2: the short pass, not the cap, lowers the peak |
 | (diagnostic) d2: `CAP_GIB=30 --no-auto-fit`, 64 frames per pass | window 0 OOM; last line `cellsam3.video.run: stopped: CUDA out of memory outside the per-window retry ...`, exit 1 |
-| (diagnostic) d3: `CAP_GIB=23 --max-gpu-gib 22.8` (a 24 GB card), fitter on | over-budget line, OOM at 16 and 8 frames per pass, traceback, last line `cellsam3.video.run: stopped: window 0 ran out of GPU memory at 8 frames per pass. ...`, exit 1: the clean stop that c2 was meant to show |
+| (diagnostic) d3: `CAP_GIB=23 --max-gpu-gib 22.8` (a 24 GB card), fitter on | The run printed the over-budget line. Window 0 ran out of memory at 16 and at 8 frames per pass. The run printed the traceback and then the last line `cellsam3.video.run: stopped: window 0 ran out of GPU memory at 8 frames per pass. ...`, exit 1. This is the clean stop that c2 was meant to show |
 
 ## Job 5324408: diameters and parity (code `fa96ab6`)
 
@@ -35,17 +35,21 @@ tracks), which is byte-identical to the RES of calibration arm 0
 - `diameters_job5324408.json`: `estimate_diameter` on the seven raw MSK movies
   (`read_movie(path, channel=0)`), in two modes: `api` (the direct call on the raw frames) and
   `via_track` (whole-movie `preprocess_grays`, then `estimate_diameter(..., prepared=True)`,
-  as `track_video` does). As written by the job, the gate compared against the diameters that
-  the 2026-10-06 run tracked at (99.2 ... 117.2), and failed on 4 of 7 movies (estimates 14 to
-  22% higher).
-- `diameters.json`: the same estimates, re-scored (`verify_real_model.py rescore --logs`, no
-  model run) against the gate reference of the controller ruling of 2026-10-23: the pre-polish
-  refine fixed point of the 2026-10-06 run (the last `refine` line before the first `polish`
-  line of `$MYOUT/_adhoc/msk_20260911/logs/msk0911_4042994_<0-6>.out`; the rescore parses the
-  logs and checks that they agree with the reference table). The 2026-10-06 values were
-  polished; this package ports the estimator without the polish, as the approved spec says.
-  The polished values stay as `recorded_polished` / `rel_err_polished`, for information. The
-  track-path estimates equal the pre-polish values (the same trail, line for line).
+  as `track_video` does). The job compared the estimates with the diameters that the
+  2026-10-06 run tracked at (99.2 ... 117.2). Against those values the gate failed on 4 of 7
+  movies: the estimates were 14 to 22% higher.
+- `diameters.json`: the same estimates, re-scored with `verify_real_model.py rescore --logs`
+  (no model run).
+  - The gate reference (controller ruling of 2026-10-23) is the pre-polish refine fixed
+    point of the 2026-10-06 run: the last `refine` line before the first `polish` line of
+    `$MYOUT/_adhoc/msk_20260911/logs/msk0911_4042994_<0-6>.out`.
+  - The rescore parses those logs and checks that they agree with the reference table.
+  - The 2026-10-06 values were polished. This package ports the estimator without the
+    polish, as the approved spec says.
+  - The polished values stay as `recorded_polished` and `rel_err_polished`, for
+    information.
+  - The track-path estimates equal the pre-polish values: the trail is the same, line for
+    line.
 - `parity_frozen.json`, `fov1_track_fa96ab6.json`: `python -m cellsam3.video.run` on fov1 at
   `fa96ab6` (`--no-auto-fit --max-gpu-gib 500`; report total 495 s), and its parity against
   production.
@@ -62,9 +66,9 @@ Diameters (px; ratio = estimate / reference):
 | `no_death/fov1` | 103.7 | 101.56 | 103.68 | 0.9794 / 0.9998 | 97.2 |
 | `no_death/fov2` | 117.2 | 118.72 | 117.20 | 1.0130 / 1.0000 | 117.2 |
 
-An auto-diameter run tracks fov1 at ~118 px, not at 99.2 px. The byte parity with the
-2026-10 production masks therefore holds only with `--diameter 99.2`, which is what the parity
-runs and c1/c3 use.
+An auto-diameter run tracks fov1 at ~118 px, not at 99.2 px. Thus the pixel parity with the
+2026-10 production masks holds only with `--diameter 99.2`. The parity runs and c1/c3 use
+that flag.
 
 ## Job 5329629: the fit on a capped GPU (code `faa6deb`)
 
@@ -92,7 +96,10 @@ c2 printed, before tracking:
   fit: GPU budget 30.0 GiB is below the 36.3 GiB this run needs even in chunks of 16 frames; the run will try and stop at the first window that does not fit
 ```
 
-and then tracked all 16 windows (3 chunk seams each) without an out-of-memory error.
+and then tracked all 16 windows (3 chunk seams each) without an out-of-memory error. This
+is the text of the line at `faa6deb`. Fix round 1 changed it: the line now says that the
+estimate is conservative for short passes and that the chunk seams can change the tracks
+(`docs/DEPLOYMENT.md`, "The lever").
 
 ## Job 5331885: diagnostic after c2 (code `faa6deb`)
 
@@ -115,11 +122,18 @@ report `diag_d1.json`. A wrapper (`$OUT/capped/diag/diag_run.py`) ran `run_cappe
   traceback and the last line `cellsam3.video.run: stopped: window 0 ran out of GPU memory at
   8 frames per pass. Every window needs about 36 GiB plus 0.019 GiB per frame of one pass (a
   smaller max_num_objects or offload does not lower this): use a GPU with more free memory, or
-  set chunk_frames lower for a long movie`; rc 1. (The wrapper's `diag:` line follows it in
-  the log; the CLI's own output ends with the `stopped:` line.)
+  set chunk_frames lower for a long movie`; rc 1. The wrapper's `diag:` line follows it in
+  the log. The CLI's own output ends with the `stopped:` line.
+- The d2 and d3 messages are the text at `faa6deb`. Fix round 1 changed both. The d3
+  message now gives the estimate for the failed pass length and the measured peaks, and it
+  does not suggest a shorter chunk at 8 frames per pass. The d2 text no longer says "give
+  --diameter": an out-of-memory error in the diameter estimate now has its own message.
 
-Consequence for the shipped estimate (not changed; the calibration ruling stands until the
-controller decides): `36.0 + 0.019 x frames` is safe at every measured point except the two
-re-detection spikes and the chunk-32 maximum (+0.3 GiB), but it is ~8 GiB pessimistic at 16
-frames per pass. A budget of ~29 to 36 GiB is therefore reported as "below what the run needs",
-and the run then completes in chunks of 16 frames, with more seams.
+Consequence for the shipped estimate. It is not changed: the calibration ruling stands until
+the controller decides.
+
+- `36.0 + 0.019 x frames` is safe at every measured point, except the two re-detection spikes
+  and the chunk-32 maximum (+0.3 GiB).
+- It is ~8 GiB pessimistic at 16 frames per pass.
+- Thus on a budget of ~29 to 36 GiB the run says that the budget is below the estimate. Then
+  it completes in chunks of 16 frames, with more seams.

@@ -15,6 +15,7 @@ from cellsam3.video import TrackingConfig, fit, run, track_video
 from cellsam3.video.fit import estimate_window_gib, fit_config, user_fields
 from cellsam3.video.frames import preprocess_grays, to_gray01
 from cellsam3.video.sequence import (
+    GPUBudgetError,
     OutOfGPUMemory,
     _track_window_with_retry,
     run_sequence,
@@ -231,18 +232,27 @@ def test_run_sequence_reports_fit(frames, capsys):
     assert "fit: chunk_frames 0 -> 16 (est " in out
     need = estimate_window_gib(replace(cfg, chunk_frames=16), 30, 151)
     assert (
-        f"fit: GPU budget 1.0 GiB is below the {need:.1f} GiB this run needs even in "
-        "chunks of 16 frames; the run will try and stop at the first window that does "
-        "not fit" in out
+        f"fit: GPU budget 1.0 GiB is below the {need:.1f} GiB estimate even in chunks of 16 "
+        "frames. The estimate is conservative for short passes (16-frame passes measured "
+        "28 GiB). The run will try, and it stops at the first window that does not fit. "
+        "Short passes can change the tracks across the chunk seams." in out
     )
 
 
 def test_auto_fit_false_refuses(frames):
     demo = ImageDemo()
-    # below the per-window floor: no config fits, and the message says so
+    # below the estimate even at MIN_CHUNK: the message gives that estimate and says that it
+    # is conservative for short passes (16-frame passes measured 28 GiB)
     cfg = TrackingConfig(**CFG, auto_fit=False, max_gpu_gib=1.0)
-    with pytest.raises(MemoryError, match="Every window needs about 36 GiB"):
+    at_min = fit.BASE_GIB + fit.MIN_CHUNK * fit.FRAME_GIB
+    with pytest.raises(
+        GPUBudgetError, match=f"The estimate at 16 frames per pass is {at_min:.1f} GiB"
+    ) as e:
         run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert isinstance(e.value, MemoryError)  # existing callers still catch it
+    assert "measured 28 GiB" in str(e.value) and "whatever the config" not in str(
+        e.value
+    )
     # just above the floor: the message names the chunk that fits
     budget = fit.BASE_GIB + 10.5 * fit.FRAME_GIB
     cfg = TrackingConfig(**CFG, auto_fit=False, max_gpu_gib=budget)
@@ -255,12 +265,16 @@ def test_auto_fit_false_refuses(frames):
     assert demo.n_init == 0  # refused before tracking
 
 
-@pytest.mark.parametrize("case", ["fit", "refused", "no_fit_oom"])
-def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(tmp_path, capsys, case):
-    # fit: the run says before tracking that nothing fits, tries, and stops at window 0 after
-    # the OOM retries; refused: --no-auto-fit over the budget is refused before tracking;
-    # no_fit_oom: --no-auto-fit within the budget, and a window runs out of memory (no retry).
-    # Every time the exit code is 1 and the last line is the message, not a bare traceback.
+@pytest.mark.parametrize("case", ["fit", "refused", "no_fit_oom", "probe_oom"])
+def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(
+    tmp_path, capsys, monkeypatch, case
+):
+    # fit: the run says before tracking that the budget is below the estimate, tries, and
+    # stops at window 0 after the OOM retries; refused: --no-auto-fit over the budget is
+    # refused before tracking; no_fit_oom: --no-auto-fit within the budget, and a window runs
+    # out of memory (no retry); probe_oom: no diameter, and the diameter estimate runs out of
+    # memory. Every time the exit code is 1 and the last line is the message, not a bare
+    # traceback.
     path = tmp_path / "movie.tif"
     tifffile.imwrite(
         path,
@@ -270,12 +284,19 @@ def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(tmp_path, capsys
     )
     argv = ["--input", str(path), "--output", str(tmp_path / "out")]
     argv += ["--weights", "w.pt", "--backbone-ckpt", "b.pt", "--tracker-ckpt", "t.pt"]
-    argv += ["--diameter", "12", "--chunk-when-capped", "0"]
+    argv += ["--chunk-when-capped", "0"]
     argv += {
-        "fit": ["--max-gpu-gib", "1"],
-        "refused": ["--max-gpu-gib", "1", "--no-auto-fit"],
-        "no_fit_oom": ["--max-gpu-gib", "500", "--no-auto-fit"],
+        "fit": ["--diameter", "12", "--max-gpu-gib", "1"],
+        "refused": ["--diameter", "12", "--max-gpu-gib", "1", "--no-auto-fit"],
+        "no_fit_oom": ["--diameter", "12", "--max-gpu-gib", "500", "--no-auto-fit"],
+        "probe_oom": ["--max-gpu-gib", "500"],
     }[case]
+    if case == "probe_oom":
+
+        def probe_oom(*a, **k):
+            raise RuntimeError("CUDA out of memory. Tried to allocate 9.00 GiB")
+
+        monkeypatch.setattr("cellsam3.video.scale.estimate_diameter", probe_oom)
     demo = OOMDemo(99)
     rc = run.main_movie(argv, prog="cellsam3 track-movie", demo=demo)
     cap = capsys.readouterr()
@@ -284,10 +305,14 @@ def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(tmp_path, capsys
     if case == "fit":
         assert "GPU budget 1.0 GiB is below the" in cap.out
         assert "win   0: CUDA OOM at 16 frames/pass -> retry at 8" in cap.out
+        at8 = fit.BASE_GIB + 8 * fit.FRAME_GIB
         assert last.startswith(
             "cellsam3 track-movie: stopped: window 0 ran out of GPU memory at 8 frames "
-            "per pass. Every window needs about 36 GiB"
+            f"per pass. The estimate for 8 frames per pass is {at8:.1f} GiB; measured "
+            "peaks: 28 GiB at 16 frames, 35 GiB at 32-92 frames, spikes to 44 GiB on "
+            "re-detection."
         )
+        assert "chunk_frames" not in last  # 8 frames per pass: shorter is not advice
         assert "Traceback" in cap.err  # the CUDA detail stays above the message
     elif case == "refused":
         assert demo.n_init == 0
@@ -296,14 +321,35 @@ def test_cli_ends_with_one_clear_line_when_the_gpu_is_too_small(tmp_path, capsys
             "the budget 1 GiB"
         )
         assert "Traceback" not in cap.err
-    else:
+    elif case == "no_fit_oom":
         assert (
             "-> retry at" not in cap.out
         )  # --no-auto-fit: the run is exactly the config
         assert last.startswith(
             "cellsam3 track-movie: stopped: CUDA out of memory outside the per-window retry"
         )
+        assert "--diameter" not in last  # the user gave one; this is not the probe
         assert "Traceback" in cap.err and "CUDA out of memory. Tried" in cap.err
+    else:
+        assert demo.n_init == 0  # stopped in the diameter estimate, before tracking
+        assert last == (
+            "cellsam3 track-movie: stopped: the diameter estimate ran out of GPU memory on "
+            "a 128x128 frame; give --diameter (CLI) or cell_diameter= (API)"
+        )
+        assert "Traceback" in cap.err
+
+
+def test_cli_lets_a_host_memory_error_through(tmp_path, monkeypatch):
+    # only the GPU refusal (GPUBudgetError) ends with a `stopped:` line; a host-RAM
+    # MemoryError (e.g. numpy "Unable to allocate") keeps its traceback and its type
+    def host_oom(*a, **k):
+        raise MemoryError("Unable to allocate 40.0 GiB for an array")
+
+    monkeypatch.setattr("cellsam3.video.run.track_movie", host_oom)
+    argv = ["--input", "m.tif", "--output", str(tmp_path / "o")]
+    argv += ["--weights", "w.pt", "--backbone-ckpt", "b.pt", "--tracker-ckpt", "t.pt"]
+    with pytest.raises(MemoryError, match="Unable to allocate"):
+        run.main_movie(argv, prog="cellsam3 track-movie")
 
 
 # ------------------------------------------------------------------ OOM retry -------------
@@ -320,11 +366,13 @@ def test_oom_retry_halves_then_reraises(frames, capsys, n_oom, retries, passes):
     w, kw = window_args(cfg)
     demo, info = OOMDemo(n_oom), {"oom_retries": []}
     if passes is None:
-        with pytest.raises(RuntimeError, match="chunk_frames") as e:
+        with pytest.raises(RuntimeError, match="ran out of GPU memory") as e:
             _track_window_with_retry(demo, frames, w, "nuclear", 3, cfg, kw, info)
         assert isinstance(e.value, OutOfGPUMemory)  # still a RuntimeError for callers
-        assert "window 3 ran out of GPU memory at 8 frames per pass" in str(e.value)
-        assert "offload does not lower this" in str(e.value)
+        msg = str(e.value)
+        assert "window 3 ran out of GPU memory at 8 frames per pass" in msg
+        assert "or offload does not lower the peak" in msg
+        assert "chunk_frames" not in msg  # already at the floor: no "set it lower"
         assert "CUDA out of memory" in str(e.value.__cause__)
     else:
         sh = _track_window_with_retry(demo, frames, w, "nuclear", 3, cfg, kw, info)
@@ -357,6 +405,27 @@ def test_oom_retry_stops_at_the_floor(frames, capsys, n_frames, chunk, retries, 
     )  # each attempt shorter than the one before
     assert info["oom_retries"] == [{"window": 0, "frames_per_pass": f} for f in retries]
     assert ("-> retry at" in capsys.readouterr().out) == bool(retries)
+
+
+def test_oom_message_cites_the_estimate_for_the_failed_pass(frames, capsys):
+    # 90 frames: 90 -> 45 -> 22, then the halvings are spent; at 22 frames per pass (above
+    # MIN_CHUNK) the message keeps the "set chunk_frames lower" advice
+    cfg = TrackingConfig(**CFG)
+    w, kw = window_args(cfg)
+    demo, info = OOMDemo(99), {"oom_retries": []}
+    with pytest.raises(OutOfGPUMemory) as e:
+        _track_window_with_retry(demo, list(frames) * 3, w, "nuclear", 0, cfg, kw, info)
+    msg = str(e.value)
+    at22 = fit.BASE_GIB + 22 * fit.FRAME_GIB
+    assert msg.startswith(
+        "window 0 ran out of GPU memory at 22 frames per pass. The estimate for 22 frames "
+        f"per pass is {at22:.1f} GiB; measured peaks: 28 GiB at 16 frames"
+    )
+    assert msg.endswith("or set chunk_frames lower for a long movie.")
+    assert info["oom_retries"] == [
+        {"window": 0, "frames_per_pass": 45},
+        {"window": 0, "frames_per_pass": 22},
+    ]
 
 
 def test_oom_retry_leaves_other_errors_alone(frames):

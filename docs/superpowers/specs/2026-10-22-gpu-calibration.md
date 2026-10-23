@@ -28,14 +28,19 @@ The design is `2026-10-22-easy-use-scale-fit-design.md`; its "Calibration amendm
   It is not the 43.9 GiB spike. The pool, the window side and the offload flags are not in the
   formula. `estimate_window_gib(cfg, n_frames, side)` keeps its signature; `side` is unused
   (every window is resized to the 1008 px model input before the tracker sees it).
-- **Levers.** The pool lever (768 -> 384) does not lower the peak: ratio 1.000 in 40 of 40
-  windows. Offload does not lower it either: ratio 0.990 (macrophage) and 0.986 (HeLa), inside
-  the 0.97 to 1.03 band of "no lever". Both are removed from the automatic sequence; they stay
-  config fields and CLI flags (`--max-num-objects`, `--offload`). Chunking (`chunk_frames`) is
-  the one automatic lever, because only the frames of one pass add to the floor. At the
-  measured lengths (64 and 92 frames) chunks of 32 did not lower the peak (ratio 1.02 to 1.04)
-  and changed the result (fov1: 148 tracks against 139 unchunked; HeLa/02: 595 against 587),
-  so the fitter pulls the chunk only when the estimate says the pass is too long.
+- **Levers.**
+  - The pool lever (768 -> 384) does not lower the peak: ratio 1.000 in 40 of 40 windows.
+  - Offload does not lower it either: ratio 0.990 (macrophage) and 0.986 (HeLa). This is
+    inside the 0.97 to 1.03 band of "no lever".
+  - Both are removed from the automatic sequence. They stay config fields and CLI flags
+    (`--max-num-objects`, `--offload`).
+  - Chunking (`chunk_frames`) is the one automatic lever, because only the frames of one pass
+    add to the floor.
+  - At the measured lengths (64 and 92 frames), chunks of 32 did not lower the peak (ratio
+    1.02 to 1.04). They changed the result: fov1 had 148 tracks against 139 unchunked, and
+    HeLa/02 had 595 against 587. Thus the fitter pulls the chunk only when the estimate says
+    that the pass is too long.
+  - The check after the calibration (below) found that 16-frame passes peak at only 28 GiB.
 
 ## What ran
 
@@ -92,16 +97,17 @@ predicted 111 GiB for arm 0 (measured 35.9); a 48 GB card would have refused it.
 ## What fits which GPU
 
 The budget is 95% of the memory that torch reports for device 0 (or `--max-gpu-gib`). The
-longest pass that fits unchunked is (budget - 36.0) / 0.019 frames.
+longest pass that fits unchunked is (budget - 36.0) / 0.019 frames. This column is computed for
+every row.
 
-| GPU memory | budget (GiB, about) | default config, 64-frame macrophage movie (estimate 37.2 GiB) | longest unchunked pass |
-|---|---|---|---|
-| 24 GB | 22.8 | does not fit. The run says so before tracking and stops at the first window (exit 1; measured with the H200 capped at 23 GiB); with `--no-auto-fit` it is refused before tracking | none |
-| 32 GB | ~30 | the estimate says it does not fit; the fitter chunks to 16 frames, and the run completes (measured with the cap at 30 GiB), with a changed result | none |
-| 40 GB | 38.0 | fits, no lever (2 GiB of margin) | ~105 frames |
-| 48 GB | 45.6 | fits, no lever | ~505 frames |
-| 80 GB | 75.6 | fits, no lever | ~2080 frames |
-| 141 GB (H200) | 133.4 | fits, no lever | ~5100 frames |
+| GPU memory | budget (GiB, about) | default config, 64-frame macrophage movie (estimate 37.2 GiB) | source | longest unchunked pass (computed) |
+|---|---|---|---|---|
+| 24 GB | 22.8 | does not fit. The run says so before tracking. It stops at the first window, exit 1. With `--no-auto-fit` it is refused before tracking | measured, 23 GiB cap | none |
+| 32 GB | ~30 | the estimate says it does not fit. The fitter chunks to 16 frames, and the run completes with a changed result | measured, 30 GiB cap | none |
+| 40 GB | 38.0 | fits, no lever (2 GiB of margin) | computed from the estimate | ~105 frames |
+| 48 GB | 45.6 | fits, no lever | measured, 45 GiB cap | ~505 frames |
+| 80 GB | 75.6 | fits, no lever | computed from the estimate | ~2080 frames |
+| 141 GB (H200) | 133.4 | fits, no lever | computed from the estimate (the 64-frame movie also ran on an uncapped H200) | ~5100 frames |
 
 A longer movie on a smaller card is chunked to the longest multiple of 8 frames that fits (not
 less than 16). The capped-GPU check of this calibration (one H200 capped at 45, 30 and 23 GiB)
@@ -122,18 +128,30 @@ cap, lowers the peak.
 | 32 (chunks) | macrophage arm 2 | 35.4 / 36.4 / 36.9 | 36.6 |
 | 64 | macrophage arms 0, 1 | 33.9 / 35.1 / 35.9 | 37.2 |
 
-The peak against the frames per pass is not linear: ~28 GiB at 16, ~35 to 36 GiB from 32 to
-92, 68.4 GiB at 1764. The shipped estimate is ~8 GiB pessimistic at 16 frames. It was not
-refitted (the ruling above stands until the controller decides). The effect: on a budget of
-approximately 29 to 36 GiB the run says that the budget is below what it needs, and then
-completes in chunks of 16 frames (on fov1: 168 tracks against 139 unchunked, mean matched IoU
-0.88). With the cap at 23 GiB (a 24 GB card) the run stopped at window 0, also at 8 frames per
-pass.
+The peak against the frames per pass is not linear. It is ~28 GiB at 16 frames, ~35 to 36 GiB
+from 32 to 92 frames, and 68.4 GiB at 1764 frames. The shipped estimate is ~8 GiB pessimistic
+at 16 frames. It was not refitted: the ruling above stands until the controller decides.
+
+The effect is on budgets of approximately 29 to 36 GiB. There, the run says that the budget is
+below the estimate. Then it completes in chunks of 16 frames. On fov1 the chunks changed the
+result: 168 tracks against 139 unchunked, mean matched IoU 0.88. Since fix round 1 the
+over-budget line says that the estimate is conservative for short passes and that the chunk
+seams can change the tracks.
+
+With the cap at 23 GiB (a 24 GB card), window 0 ran out of memory at 16 frames per pass. It ran
+out of memory again at 8 frames per pass, and the run stopped.
 
 ## Output of `scripts/calib_fit.py` (2026-10-23, all 8 arms)
 
-`placeholder pred` and `fit pred @ n=pool` in the table are the pre-calibration constants and
-the rejected multiplicative fit; neither is shipped.
+This output is verbatim, and most of it describes the rejected multiplicative model. None of
+it is shipped, except the measured peaks, the lever twins and the offload factor:
+
+- `placeholder pred` and `fit pred @ n=pool` in the table are the pre-calibration constants and
+  the rejected multiplicative fit.
+- The "Implied constants" block (`PEAK_K_GIB = -7.919765e-14`, `BASE_GIB = 35.59`, the side
+  exponent 3.00, and "Step 2 says set it in `estimate_window_gib`") is the output of that
+  rejected fit. `fit.py` has no `PEAK_K_GIB` and no side term. The shipped constants are
+  `BASE_GIB = 36.0` and `FRAME_GIB = 0.019` (see "Result").
 
 ### GPU calibration fit (/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/_deploy_calib/logs)
 

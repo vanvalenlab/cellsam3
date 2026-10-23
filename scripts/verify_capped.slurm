@@ -16,7 +16,7 @@
 #   c1  CAP_GIB=45 --max-gpu-gib 45               auto-fit: must complete; parity vs arm 0
 #   c2  CAP_GIB=30 --max-gpu-gib 30               must stop with one clear last line, rc != 0
 #   c3  CAP_GIB=45 --max-gpu-gib 45 --no-auto-fit must complete (estimate 37.2 < 45); parity
-# Parity is scripts/verify_real_model.py against the calibration arm-0 RES (byte-identical to
+# Parity is scripts/verify_real_model.py against the calibration arm-0 RES (pixel-identical to
 # the 2026-10-06 production RES): mean matched IoU >= 0.95 and tracks within 5%.
 #
 #   mkdir -p /resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/_deploy_verify/capped/logs

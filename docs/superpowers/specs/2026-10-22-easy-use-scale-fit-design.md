@@ -184,8 +184,7 @@ fit_config(cfg, *, n_frames, plan, budget_gib, user_set: set[str]) -> (TrackingC
 
 Given the resolved config, the window plan, the budget and the set of field names the user set
 explicitly, apply levers IN THIS ORDER until the per-window estimate fits the budget, skipping
-any lever whose field is in `user_set` (levers 1 and 2 were removed by the calibration
-amendment below; lever 3 is the only automatic one):
+any lever whose field is in `user_set`:
 
 1. `max_num_objects 768 → 384`. The pool bounds cumulative tracklets per window; the capped
    re-track (`chunk_when_capped`) remains the safety net for a window that fills it.
@@ -244,6 +243,28 @@ the text above stays as the approved record of what was planned.
   so `report["fit"]["levers"]` is empty by design. It runs on the H200 capped at 45 GiB
   (`scripts/run_capped.py`), with a 30 GiB twin that must stop cleanly and a `--no-auto-fit`
   twin; see `2026-10-22-real-model-runs/README.md`.
+
+**Amendment (2026-10-23, fix round 1 of Task 6b, controller rulings).** The text above stays as
+approved; these lines change it.
+
+- The lever list of "`cellsam3/video/fit.py`" above: levers 1 and 2 are removed by this
+  calibration amendment. Lever 3 (chunks) is the only automatic lever.
+- The capped check found that 16-frame passes peak at 28 GiB, not ~35 GiB (c2 completed under a
+  30 GiB cap; the estimate was not refitted). The "Nothing fits" line is now one line in four
+  sentences: `fit: GPU budget X GiB is below the Y GiB estimate even in chunks of N frames. The
+  estimate is conservative for short passes (16-frame passes measured 28 GiB). The run will
+  try, and it stops at the first window that does not fit. Short passes can change the tracks
+  across the chunk seams.` A pass that is not chunked says "at N frames per pass" instead of
+  "even in chunks of N frames".
+- `OutOfGPUMemory` gives `estimate_window_gib` for the pass length that failed, and the
+  measured peaks (28 GiB at 16 frames, 35 GiB at 32-92 frames, spikes to 44 GiB on
+  re-detection). It advises a shorter `chunk_frames` only when the failed pass is longer than
+  `MIN_CHUNK`.
+- The `--no-auto-fit` refusal is `GPUBudgetError` (a `MemoryError`). It gives the estimate at
+  `MIN_CHUNK` frames, not "whatever the config". The CLI catches only `GPUBudgetError`, so a
+  host-memory `MemoryError` keeps its traceback.
+- An out-of-memory error in the diameter estimate (it runs before the fit) is raised as
+  `OutOfGPUMemory` with the frame size and "give --diameter (CLI) or cell_diameter= (API)".
 
 ## Part 3 — movies in, pictures out
 

@@ -378,8 +378,9 @@ def config_overrides(a: argparse.Namespace) -> dict:
 
     None = not given (the base config's value stays). Asking for `chunk_frames` turns off the
     capped-window re-track, and vice versa, because the two are exclusive. `--offload` sets
-    both offload fields: the video and the tracker state are the two copies a smaller GPU
-    cannot hold.
+    both offload fields (the video and the tracker state go to host memory). The calibration
+    measured that this lowers the per-window GPU peak by only about 1%, so it is a user knob,
+    not a lever of the GPU fit.
     """
     offload = True if a.offload else None
     kw = dict(
@@ -442,19 +443,19 @@ def weights_from_args(a: argparse.Namespace) -> Weights:
 def _stop_on_gpu_memory(prog: str | None, run) -> int:
     """`run()`, which returns 0; a GPU memory stop ends with one clear line and exit 1.
 
-    A run refused before tracking (`MemoryError`: the GPU estimate with `--no-auto-fit`, or
-    the label store) prints its message. A run that ran out of GPU memory prints the traceback
-    and then the message, so the message is the last line, not a traceback: `OutOfGPUMemory`
-    (a window, after the retries) its own, and a CUDA OOM that no retry covers (a window with
-    `--no-auto-fit`, or the diameter estimate, which runs before the fit) a fixed one. Every
-    other error propagates unchanged.
+    A run refused before tracking because its GPU estimate exceeds the budget
+    (`GPUBudgetError`, with `--no-auto-fit`) prints its message. A run that ran out of GPU
+    memory prints the traceback and then the message, so the message is the last line, not a
+    traceback: `OutOfGPUMemory` (a window after the retries, or the diameter estimate) its
+    own, and any other CUDA OOM (for example a window with `--no-auto-fit`) a fixed one. Every
+    other error propagates unchanged, a host-memory `MemoryError` included.
     """
-    from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
+    from cellsam3.video.sequence import GPUBudgetError, OutOfGPUMemory, _is_oom
 
     name = prog or "cellsam3.video.run"
     try:
         return run()
-    except MemoryError as e:
+    except GPUBudgetError as e:
         print(f"{name}: stopped: {e}", file=sys.stderr, flush=True)
     except Exception as e:
         if not (isinstance(e, OutOfGPUMemory) or _is_oom(e)):
@@ -463,9 +464,8 @@ def _stop_on_gpu_memory(prog: str | None, run) -> int:
         why = (
             str(e)
             if isinstance(e, OutOfGPUMemory)
-            else "CUDA out of memory outside the per-window retry (the diameter estimate, "
-            "which runs before the GPU fit, or a window with --no-auto-fit); give --diameter, "
-            "leave the fit on, or use a GPU with more free memory"
+            else "CUDA out of memory outside the per-window retry (for example a window "
+            "with --no-auto-fit); leave the fit on, or use a GPU with more free memory"
         )
         print(f"{name}: stopped: {why}", file=sys.stderr, flush=True)
     return 1

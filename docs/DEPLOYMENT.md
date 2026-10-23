@@ -391,21 +391,28 @@ and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
 
 - The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
   frames. Each frame of one propagation pass adds approximately 0.02 GiB.
-- A GPU with approximately 40 GiB or more of free memory tracks the 64-frame macrophage movie
-  with the default config. The fitter changes nothing.
+- The estimate says that a GPU with approximately 40 GiB or more of free memory tracks the
+  64-frame macrophage movie with the default config, and that the fitter changes nothing. We
+  measured this on the H200 (uncapped and capped at 45 GiB). The 40 GB and 80 GB cases are
+  computed, not measured.
 - For a long movie on a smaller GPU, chunks are the lever: the fitter makes the pass shorter. A
   smaller object pool and offload do not decrease the peak.
 - With chunks of 16 frames, a window of the macrophage movie peaked at only 28.3 GiB. The
   prediction does not know this (it says 36.3 GiB). On the H200 capped at 30 GiB, the run said
   that the budget was too small, tried, and completed. But the chunks changed the result: 168
   tracks against 139.
-- A 24 GB GPU did not run the macrophage movie (simulated with the H200 capped at 23 GiB). The
-  run told this before it started to track, and it stopped at the first window with exit code
-  1, also at 8 frames per pass.
+- A 24 GB GPU did not run the macrophage movie (simulated with the H200 capped at 23 GiB).
+  Before tracking, the run printed that the budget was below the estimate. Then window 0 ran
+  out of memory at 16 frames per pass and again at 8 frames per pass. The run stopped with
+  exit code 1.
 - The diameter estimate is not part of the fit. If you do not give a diameter, the estimate
   runs before the tracking, and its first probe is the whole frame. On the seven macrophage
-  movies (2867 x 2867, 82 to 240 cells in the first probe) it peaked at 11.5 to 41.7 GiB. On a
-  GPU with less free memory than that, give the diameter (`--diameter`).
+  movies it peaked at 11.5 to 41.7 GiB. Six movies have frames of approximately 2867 x 2867,
+  and their first probe saw 101 to 240 cells (19.6 to 41.7 GiB). One movie
+  (`3t3_death_2/fov3`) has frames of 1945 x 1946, and its first probe saw 82 cells
+  (11.5 GiB). On a GPU with less free memory than that, give the diameter (`--diameter`). If
+  the estimate runs out of GPU memory, the run stops with a message that tells you to give
+  `--diameter`.
 
 ### The budget and the estimate
 
@@ -433,17 +440,17 @@ prints it:
 
 ### What fits which GPU
 
-| GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | longest pass without chunks |
-|---|---|---|---|
-| 24 GB | 22.8 | does not fit: at 23 GiB the run stopped at window 0, exit 1 (simulated) | none |
-| 32 GB | 30.1 | the fitter chunks to 16 frames; the run completes, but the result changes (simulated at 30 GiB) | none |
-| 40 GB | 38.0 | fits, the fitter changes nothing; give `--diameter` (the estimate of a dense frame can need more) | ~105 frames |
-| 48 GB | 45.6 | fits, the fitter changes nothing | ~505 frames |
-| 80 GB | 75.6 | fits, the fitter changes nothing | ~2080 frames |
-| 141 GB (H200) | 133.4 | fits, the fitter changes nothing | ~5100 frames |
+| GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | source | longest pass without chunks (computed) |
+|---|---|---|---|---|
+| 24 GB | 22.8 | does not fit: the run stopped at window 0, exit 1 | measured, 23 GiB cap | none |
+| 32 GB | 30.1 | the fitter chunks to 16 frames; the run completes, but the result changes | measured, 30 GiB cap | none |
+| 40 GB | 38.0 | fits, the fitter changes nothing; give `--diameter` (the estimate of a dense frame can need more) | computed from the estimate | ~105 frames |
+| 48 GB | 45.6 | fits, the fitter changes nothing | measured, 45 GiB cap | ~505 frames |
+| 80 GB | 75.6 | fits, the fitter changes nothing | computed from the estimate | ~2080 frames |
+| 141 GB (H200) | 133.4 | fits, the fitter changes nothing | computed from the estimate (the 64-frame movie also ran on an uncapped H200) | ~5100 frames |
 
-The longest pass without chunks is (budget - 36.0) / 0.019 frames. A longer movie is tracked in
-chunks.
+The last column is computed for every row: (budget - 36.0) / 0.019 frames. We did not measure
+it. A longer movie is tracked in chunks.
 
 ### The lever
 
@@ -453,16 +460,17 @@ If the prediction is more than the budget, the fitter changes one setting:
    This sets `chunk_when_capped=0`, because the two settings are exclusive. At a chunk seam,
    identities can switch. Thus the fitter uses the longest chunk that fits.
 2. If the prediction is still more than the budget at 16 frames, the run continues. Before it
-   tracks, it prints this line, and the out-of-memory retry below stops the run at the first
-   window that does not fit:
+   tracks, it prints this line:
 
    ```text
-     fit: GPU budget <B> GiB is below the <E> GiB this run needs even in chunks of 16 frames; the run will try and stop at the first window that does not fit
+     fit: GPU budget <B> GiB is below the <E> GiB estimate even in chunks of 16 frames. The estimate is conservative for short passes (16-frame passes measured 28 GiB). The run will try, and it stops at the first window that does not fit. Short passes can change the tracks across the chunk seams.
    ```
 
    The prediction is pessimistic for chunks this short: at 16 frames per pass, a window of the
    macrophage movie peaked at 28.3 GiB, not 36.3 GiB. Thus a run on a budget between
-   approximately 29 and 36 GiB can complete after this line.
+   approximately 29 and 36 GiB can complete after this line. If a window does not fit, the
+   out-of-memory retry below stops the run at that window. The chunk seams can change the
+   tracks: on the macrophage movie, 168 tracks against 139 without chunks.
 
 The fitter does not change the object pool (`max_num_objects`) or offload (`offload_video`,
 `offload_state`). The calibration measured that they do not decrease the peak: pool 384 and
@@ -495,8 +503,9 @@ tracks that window again with half the frames per pass. It prints:
 ```
 
 - The run halves the frames per pass of a window two times at most, and never to less than 8.
-  After that, it raises `OutOfGPUMemory` (a `RuntimeError`). The message tells how much memory
-  a window needs.
+  After that, it raises `OutOfGPUMemory` (a `RuntimeError`). The message gives the estimate
+  for the pass length that failed and the measured peaks (28 GiB at 16 frames, 35 GiB at 32 to
+  92 frames, up to 44 GiB for a window that detects its cells again).
 - Only the window that ran out of memory gets the extra seams.
 - The retries are recorded in `report["fit"]["oom_retries"]`.
 - `cellsam3 track` and `cellsam3 track-movie` then print the traceback and, as the last line,
@@ -505,9 +514,10 @@ tracks that window again with half the frames per pass. It prints:
 ### Turn the fitter off
 
 Give `auto_fit=False` (`--no-auto-fit`). The run then uses the config as given. If the
-prediction is more than the budget, the run raises `MemoryError` before tracking. The message
-lists the options. An out-of-memory error is not caught. On the command line, both end with one
-line `<command>: stopped: <message>` and the exit code 1.
+prediction is more than the budget, the run raises `GPUBudgetError` (a `MemoryError`) before
+tracking. The message lists the options. An out-of-memory error is not caught. On the command
+line, both end with one line `<command>: stopped: <message>` and the exit code 1. A
+`MemoryError` of host memory is not a GPU stop: it keeps its traceback.
 
 ### Measured sizes
 
