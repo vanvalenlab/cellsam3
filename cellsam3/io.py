@@ -1,0 +1,191 @@
+"""Read a movie file into the `(T, H, W)` frame stack that `track_video` takes.
+
+    import cellsam3
+
+    frames = cellsam3.read_movie("fov1.tiff", channel=0)  # (T, H, W), the file's dtype
+
+Microscopy movies arrive as multi-page TIFFs with their axes in any order (`TCYX`, `TZYX`, an
+RGB page stack that tifffile reports as `QYXS`, ...) or as `.npy` arrays. The tracker needs one
+2D image per time point, so this module finds the time axis, picks ONE channel and drops the
+rest. It never guesses the channel: a wrong channel tracks the wrong structure and still gives
+masks that look like a result, so a movie with several channels and no `channel` is an error.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+#: Axis labels (tifffile's codes) read as time, in order of preference. tifffile reports a
+#: plain page stack as `Q` and a generic image sequence as `I`.
+TIME_AXES = "TQI"
+#: Axis labels read as channel: `C` (separate planes) or `S` (interleaved samples, e.g. RGB).
+CHANNEL_AXES = "CS"
+
+
+def read_movie(
+    path,
+    channel: int | None = None,
+    time_axis: str | None = None,
+    verbose: bool = True,
+) -> np.ndarray:
+    """`(T, H, W)` frames of the movie at `path` (`.npy`, `.tif` or `.tiff`), in its dtype.
+
+    TIFF: the first series of `tifffile.TiffFile` and its `axes` string decide. Time is the
+    axis labelled `T`, else `Q`, else `I` (`time_axis` names another one); the channel axis is
+    `C` or `S`; a `Z` axis gives plane 0 (with a printed note); other axes of length 1 are
+    dropped. A stack with no time label and one axis besides `YX` (e.g. `ZYX`) is read as
+    `(T, H, W)`, because a movie saved as a z-stack is still a movie. The file is mapped
+    (`asarray(out="memmap")`), else opened through zarr, else read whole, so only the chosen
+    channel and plane are copied into memory.
+
+    `.npy`: a 3D array is `(T, H, W)`; a 4D array carries its channel on the last axis when that
+    axis has at most 4 entries (`(T, H, W, C)`), else on axis 1 (`(T, C, H, W)`). `time_axis`
+    does not apply.
+
+    A channel axis longer than 1 with `channel=None` raises `ValueError`: there is no default
+    channel. A movie without a channel axis counts as one channel, so `channel=0` is accepted.
+    Prints one line saying how the file was read, e.g.
+    `movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0`.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix == ".npy":
+        if time_axis is not None:
+            raise ValueError(
+                "time_axis applies to TIFF axes; a .npy movie is (T, H, W) or 4D with a channel"
+            )
+        out, axes, shape, ch = _read_npy(path, channel)
+    elif suffix in (".tif", ".tiff"):
+        out, axes, shape, ch = _read_tiff(path, channel, time_axis, verbose)
+    else:
+        raise ValueError(
+            f"cannot read {path.name}: expected a .tif, .tiff or .npy movie"
+        )
+    if verbose:
+        t, h, w = out.shape
+        tail = f", channel {ch}" if ch is not None else ""
+        print(
+            f"movie: axes {axes} shape {tuple(shape)} -> {t} frames of {h}x{w}{tail}",
+            flush=True,
+        )
+    return out
+
+
+def _in_memory(a) -> np.ndarray:
+    """A C-contiguous, writable in-memory copy of `a` where `a` is a file mapping.
+
+    A mapped selection that is already contiguous would otherwise come back as the read-only
+    mapping itself, tied to the file.
+    """
+    if isinstance(a, np.memmap):
+        return np.array(a, order="C")
+    return np.ascontiguousarray(a)
+
+
+def _check_channel(n: int, channel: int | None) -> None:
+    """Refuse a missing or out-of-range channel for an axis of `n` channels."""
+    if channel is None:
+        raise ValueError(f"the movie has {n} channels; pass channel=<index>")
+    if not 0 <= channel < n:
+        raise ValueError(
+            f"channel={channel} is out of range: the movie has {n} channels"
+        )
+
+
+def _read_npy(path: Path, channel: int | None):
+    """`(frames, axes, shape, channel used)` of a `.npy` movie, mapped rather than loaded."""
+    a = np.load(path, mmap_mode="r")
+    shape = a.shape
+    if a.ndim == 3:
+        if channel:  # 0 is the only channel of a single-channel movie
+            _check_channel(1, channel)
+        return _in_memory(a), "TYX", shape, None
+    if a.ndim != 4:
+        raise ValueError(
+            f"expected a (T, H, W) or 4D (T, H, W, C) / (T, C, H, W) array, got shape {shape}"
+        )
+    last = shape[-1] <= 4
+    n = shape[-1] if last else shape[1]
+    _check_channel(n, channel)
+    out = a[..., channel] if last else a[:, channel]
+    return _in_memory(out), "TYXC" if last else "TCYX", shape, channel
+
+
+def _open_series(series):
+    """The series as an array-like that reads lazily where the file allows it."""
+    try:
+        return series.asarray(out="memmap")
+    except (OSError, ValueError):  # data that cannot be mapped: zarr, else read whole
+        try:
+            import zarr
+        except ImportError:
+            return series.asarray()
+        return zarr.open(series.aszarr(), mode="r")
+
+
+def _read_tiff(path: Path, channel: int | None, time_axis: str | None, verbose: bool):
+    """`(frames, axes, shape, channel used)` of the first series of a TIFF."""
+    import tifffile
+
+    with tifffile.TiffFile(path) as tf:
+        series = tf.series[0]
+        axes, shape = series.axes.upper(), tuple(series.shape)
+        if "Y" not in axes or "X" not in axes:
+            raise ValueError(f"the movie's axes {axes} have no Y and X image axes")
+        size = dict(zip(axes, shape))
+        if time_axis is not None:
+            t_ax = time_axis.upper()
+            if len(t_ax) != 1 or t_ax not in axes or t_ax in "YX":
+                raise ValueError(
+                    f"time_axis={time_axis!r} is not one of the axes {axes}"
+                )
+        else:
+            t_ax = next((a for a in TIME_AXES if a in axes), None)
+        c_ax = next((a for a in CHANNEL_AXES if a in axes and a != t_ax), None)
+        ch = None
+        if c_ax is not None and size[c_ax] > 1:
+            _check_channel(size[c_ax], channel)
+            ch = channel
+        elif channel:
+            _check_channel(1, channel)
+
+        # every axis other than time, Y and X is reduced to one index
+        rest = [a for a in axes if a not in (t_ax, "Y", "X")]
+        if t_ax is None:
+            long = [a for a in rest if a != c_ax and size[a] > 1]
+            if len(long) == 1:  # a stack with no time label: its one extra axis is time
+                t_ax = long[0]
+                rest.remove(t_ax)
+                if verbose:
+                    print(
+                        f"movie: no time axis in {axes}; reading {t_ax} as time",
+                        flush=True,
+                    )
+        index = {}
+        for a in rest:
+            if a == c_ax:
+                index[a] = channel if ch is not None else 0
+            elif a == "Z":
+                if size[a] > 1 and verbose:
+                    print(
+                        f"movie: axis Z has {size[a]} planes; using plane 0", flush=True
+                    )
+                index[a] = 0
+            elif size[a] == 1:
+                index[a] = 0
+            else:
+                raise ValueError(
+                    f"axis {a} of {axes} {shape} is not time, channel or Z; "
+                    "pass time_axis=<letter> if it is the time axis"
+                )
+        arr = _open_series(series)
+        # copy the selection while the file is open: a zarr view reads through it
+        out = _in_memory(arr[tuple(index.get(a, slice(None)) for a in axes)])
+    kept = [a for a in axes if a not in index]  # time (if any), Y and X, in file order
+    if t_ax is None:  # one image: a movie of one frame
+        out, kept = out[None], ["T", *kept]
+        t_ax = "T"
+    out = np.transpose(out, [kept.index(a) for a in (t_ax, "Y", "X")])
+    return np.ascontiguousarray(out), axes, shape, ch

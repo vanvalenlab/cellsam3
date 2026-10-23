@@ -8,6 +8,10 @@
 Tracking Challenge sets; for any other data pass `--prompt`, and the diameter is estimated from
 the frames unless `--diameter` gives it (`--diameter auto` equals omitting it). Requires SAM 3
 (`sam3`) and a CUDA GPU.
+
+`track_movie` / `main_movie` (`cellsam3 track-movie`) do the same for one TIFF or `.npy` movie
+file, and also write a label stack and, on request, an overlay movie. Both commands build their
+flags from the same `add_weight_args`, `add_config_args` and `add_run_args`.
 """
 
 from __future__ import annotations
@@ -109,6 +113,82 @@ def track(
     return report
 
 
+def track_movie(
+    movie_path,
+    out_dir,
+    weights: Weights,
+    config: TrackingConfig,
+    lineage: LineageConfig | None = None,
+    *,
+    channel: int | None = None,
+    overlay: bool = False,
+    fps: int = 8,
+    demo=None,
+    verbose: bool = True,
+) -> dict:
+    """Track one movie file and write everything a user looks at into `out_dir`.
+
+    The file front end of `cellsam3.video.track_video`: `cellsam3.read_movie(movie_path,
+    channel)` gives the `(T, H, W)` frames, which are tracked with `config` (its `prompt` is
+    required: a movie has no CTC dataset name to imply one; diameter 0 = estimated). Writes
+    `out_dir/RES/` (CTC masks and `res_track.txt`), `out_dir/labels.tif` (the `(T, H, W)` int32
+    stack), `out_dir/report.json` and, with `overlay`, `out_dir/overlay.mp4` (`.gif` without
+    `imageio[ffmpeg]`). The movie is read before the model is built, so a missing channel
+    fails at once. `demo` is an already-built model, built from `weights` when omitted.
+    Returns the run report.
+    """
+    from cellsam3.io import read_movie
+    from cellsam3.video.api import track_video, write_ctc
+    from cellsam3.video.overlay import write_labels_tif, write_overlay
+
+    config.validate()
+    if config.prompt is None:
+        raise ValueError(
+            "config.prompt ('wholecell' or 'nuclear') is required for a movie"
+        )
+    out_dir = Path(out_dir)
+    t0 = time.time()
+    frames = read_movie(movie_path, channel=channel, verbose=verbose)
+    if demo is None:
+        from cellsam3.video.model import build_model
+
+        demo = build_model(weights, max_num_objects=config.max_num_objects)
+    result = track_video(
+        demo,
+        frames,
+        config=config,
+        text_prompt=config.prompt,
+        lineage=weights.lineage,
+        lineage_config=lineage,
+        verbose=verbose,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = result.report
+    report["movie"] = {
+        "path": str(movie_path),
+        "channel": channel,
+        "shape": list(frames.shape),
+        "dtype": str(frames.dtype),
+    }
+    output = {
+        "dir": str(out_dir),
+        "res": str(write_ctc(result, out_dir / "RES")),
+        "labels": str(write_labels_tif(result, out_dir / "labels.tif")),
+        "masks": result.n_frames,
+    }
+    if overlay:
+        output["overlay"] = str(
+            write_overlay(frames, result, out_dir / "overlay.mp4", fps=fps)
+        )
+    report["output"] = output
+    report["seconds"]["total"] = round(time.time() - t0, 1)
+    with open(out_dir / "report.json", "w") as f:
+        json.dump(report, f, indent=2, default=str)
+    if verbose:
+        print(f"RES, labels.tif, report.json -> {out_dir}", flush=True)
+    return report
+
+
 def diameter_arg(text: str) -> float:
     """`--diameter` value: a number of native pixels, or `auto` (= 0.0, estimate it).
 
@@ -125,15 +205,8 @@ def diameter_arg(text: str) -> float:
         ) from None
 
 
-def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog=prog, description="Track a CTC image sequence and write a CTC RES folder."
-    )
-    ap.add_argument(
-        "--input", required=True, help="sequence folder with the t*.tif frames"
-    )
-    ap.add_argument("--output", required=True, help="RES folder to write")
-    g = ap.add_argument_group("weights")
+def add_weight_args(g) -> None:
+    """The checkpoint flags, shared by `cellsam3 track` and `cellsam3 track-movie`."""
     g.add_argument("--weights", required=True, help="detector checkpoint")
     g.add_argument("--backbone-ckpt", required=True, help="cell backbone checkpoint")
     g.add_argument(
@@ -150,13 +223,14 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         default=LineageConfig.bias,
         help="decode bias for the lineage scorer (default %(default)s)",
     )
-    g = ap.add_argument_group("dataset")
-    g.add_argument(
-        "--dataset",
-        default=None,
-        help=f"CTC dataset name; selects a preset. One of {', '.join(PRESETS)}. "
-        "Default: the name of the input folder's parent, if it is one of these",
-    )
+
+
+def add_config_args(g, prompt_default: str | None = None) -> None:
+    """The `TrackingConfig` flags (read by `config_overrides`), shared by both commands.
+
+    `prompt_default` None = the prompt follows from the CTC dataset name (`track`); a movie has
+    no dataset name, so `track-movie` passes "wholecell".
+    """
     g.add_argument(
         "--diameter",
         type=diameter_arg,
@@ -185,10 +259,15 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     g.add_argument(
         "--prompt",
         choices=["wholecell", "nuclear"],
-        default=None,
-        help="text prompt; derived from a CTC dataset name by default",
+        default=prompt_default,
+        help="text prompt; derived from a CTC dataset name by default"
+        if prompt_default is None
+        else "text prompt (default %(default)s)",
     )
-    g = ap.add_argument_group("run")
+
+
+def add_run_args(g) -> None:
+    """The run flags (frame limit, GPU guard, report file), shared by both commands."""
     g.add_argument(
         "--limit-frames",
         type=int,
@@ -201,21 +280,79 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         default=None,
         help="override the GPU memory guard (0 = 95%% of device 0)",
     )
+    # TODO(merge): add --no-auto-fit here (-> TrackingConfig.auto_fit=False in
+    # config_overrides) once TrackingConfig has the auto_fit field
+    g.add_argument("--report", default=None, help="write the run report (JSON) here")
+
+
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog=prog, description="Track a CTC image sequence and write a CTC RES folder."
+    )
+    ap.add_argument(
+        "--input", required=True, help="sequence folder with the t*.tif frames"
+    )
+    ap.add_argument("--output", required=True, help="RES folder to write")
+    add_weight_args(ap.add_argument_group("weights"))
+    g = ap.add_argument_group("dataset")
+    g.add_argument(
+        "--dataset",
+        default=None,
+        help=f"CTC dataset name; selects a preset. One of {', '.join(PRESETS)}. "
+        "Default: the name of the input folder's parent, if it is one of these",
+    )
+    add_config_args(g)
+    g = ap.add_argument_group("run")
+    add_run_args(g)
     g.add_argument(
         "--work-dir",
         default=None,
         help="unused (tracking keeps no intermediate files); accepted for old command lines",
     )
-    g.add_argument("--report", default=None, help="write the run report (JSON) here")
     return ap
 
 
-def config_from_args(a: argparse.Namespace) -> tuple[TrackingConfig, str | None]:
-    """The effective config and dataset name for parsed CLI arguments."""
-    dataset = a.dataset or Path(a.input).resolve().parent.name
-    base = preset(dataset) if dataset in PRESETS else TrackingConfig()
-    if dataset in PRESETS:
-        print(f"preset: {dataset}", flush=True)
+def build_movie_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    """The `track-movie` parser: the weight, config and run flags of `track`, plus the movie
+    flags. No `--dataset`: a movie file has no CTC folder name to take a preset from."""
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description="Track a TIFF or .npy movie; write a CTC RES folder, a label stack, the "
+        "run report and, with --overlay, an overlay movie.",
+    )
+    ap.add_argument("--input", required=True, help="movie file (.tif, .tiff or .npy)")
+    ap.add_argument(
+        "--output",
+        required=True,
+        help="output folder (RES/, labels.tif, report.json, overlay)",
+    )
+    g = ap.add_argument_group("movie")
+    g.add_argument(
+        "--channel",
+        type=int,
+        default=None,
+        help="channel to track; required when the movie has more than one",
+    )
+    g.add_argument(
+        "--overlay",
+        action="store_true",
+        help="also write overlay.mp4 (overlay.gif without imageio[ffmpeg])",
+    )
+    g.add_argument(
+        "--fps", type=int, default=8, help="overlay frame rate (default %(default)s)"
+    )
+    add_weight_args(ap.add_argument_group("weights"))
+    add_config_args(ap.add_argument_group("tracking"), prompt_default="wholecell")
+    add_run_args(ap.add_argument_group("run"))
+    return ap
+
+
+def config_overrides(a: argparse.Namespace) -> dict:
+    """The `TrackingConfig` overrides given by the `add_config_args`/`add_run_args` flags.
+
+    None = not given (the base config's value stays). Asking for `chunk_frames` turns off the
+    capped-window re-track, and vice versa, because the two are exclusive.
+    """
     kw = dict(
         diameter=a.diameter,
         max_num_objects=a.max_num_objects,
@@ -231,7 +368,16 @@ def config_from_args(a: argparse.Namespace) -> tuple[TrackingConfig, str | None]
         kw["chunk_when_capped"] = 0
     if a.chunk_when_capped and a.chunk_frames is None:
         kw["chunk_frames"] = 0
-    cfg = base.with_overrides(**kw)
+    return kw
+
+
+def config_from_args(a: argparse.Namespace) -> tuple[TrackingConfig, str | None]:
+    """The effective config and dataset name for parsed CLI arguments."""
+    dataset = a.dataset or Path(a.input).resolve().parent.name
+    base = preset(dataset) if dataset in PRESETS else TrackingConfig()
+    if dataset in PRESETS:
+        print(f"preset: {dataset}", flush=True)
+    cfg = base.with_overrides(**config_overrides(a))
     cfg.validate()
     return cfg, dataset
 
@@ -255,13 +401,49 @@ def main(argv=None, prog: str | None = None) -> int:
         LineageConfig(bias=a.lineage_bias),
         dataset=dataset,
     )
-    if a.report:
-        Path(a.report).parent.mkdir(parents=True, exist_ok=True)
-        with open(a.report, "w") as f:
-            json.dump(
-                {"config": asdict(cfg), "report": report}, f, indent=2, default=str
-            )
+    _write_report(a.report, cfg, report)
     return 0
+
+
+def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
+    """`cellsam3 track-movie`: parse the flags and run `track_movie`.
+
+    The config starts from `TrackingConfig()` (no preset: a movie has no CTC dataset name).
+    `demo` is an already-built model, for tests; omitted, it is built from the weight flags.
+    """
+    a = build_movie_parser(prog).parse_args(argv)
+    cfg = TrackingConfig().with_overrides(**config_overrides(a))
+    cfg.validate()
+    # expandable segments avoid allocator fragmentation across the many windows of a sequence
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    weights = Weights(
+        detector=a.weights,
+        backbone=a.backbone_ckpt,
+        tracker=a.tracker_ckpt,
+        lineage=a.lineage_ckpt,
+    )
+    report = track_movie(
+        a.input,
+        a.output,
+        weights,
+        cfg,
+        LineageConfig(bias=a.lineage_bias),
+        channel=a.channel,
+        overlay=a.overlay,
+        fps=a.fps,
+        demo=demo,
+    )
+    _write_report(a.report, cfg, report)
+    return 0
+
+
+def _write_report(path, cfg: TrackingConfig, report: dict) -> None:
+    """`--report`: the effective config and the run report as one JSON file."""
+    if not path:
+        return
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"config": asdict(cfg), "report": report}, f, indent=2, default=str)
 
 
 if __name__ == "__main__":
