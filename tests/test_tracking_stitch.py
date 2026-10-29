@@ -331,6 +331,46 @@ def test_assemble_labels_fills_a_gap_inside_one_global_id():
     assert_ctc_valid(rows, masks)
 
 
+def gap_script(gap):
+    """Id 5 on frames 0-3, absent for `gap` frames, then on 3 more frames; id 9 throughout."""
+    second = range(4 + gap, 7 + gap)
+    script = {t: {5: (20, 20, 6), 9: (60, 60, 6)} for t in (*range(4), *second)}
+    script.update({t: {9: (60, 60, 6)} for t in range(4, 4 + gap)})
+    return script
+
+
+def test_fill_max_gap_splits_long_gap():
+    rows, masks, _ = assembled(gap_script(3), bridge_max_gap=0, fill_max_gap=2)
+    assert rows == [(1, 0, 3, 0), (2, 7, 9, 0), (3, 0, 9, 0)]
+    assert all(
+        not (masks[t] == 1).any() and not (masks[t] == 2).any() for t in (4, 5, 6)
+    )
+    assert_ctc_valid(rows, masks)
+
+
+def test_fill_max_gap_fills_short_gap():
+    rows, masks, _ = assembled(gap_script(2), bridge_max_gap=0, fill_max_gap=2)
+    assert rows == [(1, 0, 8, 0), (2, 0, 8, 0)]
+    assert (masks[4] == 1).any() and (masks[5] == 1).any()
+    assert ((masks[4] == 1) == (masks[3] == 1)).all()
+    assert ((masks[5] == 1) == (masks[3] == 1)).all()
+
+
+def test_default_fill_unchanged():
+    rows, masks, _ = assembled(gap_script(3), bridge_max_gap=0)
+    assert rows == [(1, 0, 9, 0), (2, 0, 9, 0)]
+    assert (masks[5] == 1).any()
+
+
+def test_trace_ids_maps_ids_to_labels():
+    _, _, stats = assembled(
+        gap_script(3), bridge_max_gap=0, fill_max_gap=2, trace_ids=True
+    )
+    assert stats["labels_of_id"] == {5: [1, 2], 9: [3]}
+    _, _, plain = assembled(gap_script(3), bridge_max_gap=0)
+    assert "labels_of_id" not in plain
+
+
 def test_assemble_labels_does_not_bridge_distant_cells_and_never_overwrites_others():
     script = {t: {1: (20, 20, 6)} for t in range(4)}
     script.update({t: {2: (60, 60, 6)} for t in range(5, 9)})

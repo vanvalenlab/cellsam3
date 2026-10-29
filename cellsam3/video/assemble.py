@@ -190,6 +190,9 @@ def assemble_labels(
     bridge_max_gap: int = 0,
     bridge_max_move: float = 0.0,
     verbose: bool = True,
+    *,
+    fill_max_gap: int | None = None,
+    trace_ids: bool = False,
 ):
     """Canvases -> `(labels, rows, stats)`: a CTC-valid label volume and its track table.
 
@@ -201,6 +204,12 @@ def assemble_labels(
     (`bridge_max_gap` frames, `bridge_max_move` pixels per frame) are joined and the gap is
     filled by holding the last mask; any remaining gap splits the track into two labels.
     The track table is built from the labels actually emitted, never from what was intended.
+
+    `fill_max_gap` limits that fill: a gap inside one (bridged) id is held open only when it is
+    at most that many frames long, and a longer gap stays empty and splits the id into two
+    labels. `None` fills every gap. `trace_ids=True` adds `stats["labels_of_id"]`, a map from
+    each id (the root id after bridging, else the canvas id) to its labels in time order, so a
+    caller can tell which labels came from one id. Keys and labels are plain ints.
 
     The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
     the volume is the only per-pixel state.
@@ -246,8 +255,19 @@ def assemble_labels(
     # ids whose bridged span covers each frame: what the fill may hold open
     active_by_frame = {}
     for g, ts in frames_of.items():
-        for t in range(ts[0], ts[-1] + 1):
-            active_by_frame.setdefault(t, set()).add(g)
+        if fill_max_gap is None:
+            spans_to_hold = [(ts[0], ts[-1])]
+        else:
+            # present frames, plus each gap short enough to fill
+            spans_to_hold = [(t, t) for t in ts]
+            spans_to_hold += [
+                (a + 1, b - 1)
+                for a, b in zip(ts, ts[1:])
+                if 0 < b - a - 1 <= fill_max_gap
+            ]
+        for lo, hi in spans_to_hold:
+            for t in range(lo, hi + 1):
+                active_by_frame.setdefault(t, set()).add(g)
 
     # pass 2: bridged ids, and a gap inside a bridged track filled with the previous frame's
     # mask; the fill never overwrites a pixel another cell claims on that frame
@@ -310,6 +330,10 @@ def assemble_labels(
         "instances_dropped_short": n_dropped,
         "total_conflict_px": int(total_conflicts),
     }
+    if trace_ids:
+        stats["labels_of_id"] = {
+            int(g): [int(lab) for (lab, _, _) in segs] for g, segs in runs.items()
+        }
     if verbose:
         print(
             f"  assembled {n_assembled} frames, {stats['tracks_written']} tracks "
