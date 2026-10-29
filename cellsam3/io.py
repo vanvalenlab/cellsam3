@@ -91,9 +91,12 @@ def read_points(path) -> np.ndarray:
     The values are not range-checked here; `track_video` does that against the movie.
     """
     cols = ("cell", "frame", "y", "x", "label")
-    with open(path, newline="") as f:
+    with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(f)
         header = [h.strip() for h in next(reader, [])]
+        for h in header:
+            if header.count(h) > 1:
+                raise ValueError(f"{Path(path).name}: duplicate column {h!r}")
         unknown = [h for h in header if h not in cols]
         if unknown:
             raise ValueError(

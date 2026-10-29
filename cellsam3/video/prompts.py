@@ -77,7 +77,8 @@ class Routing:
     """Where each click goes.
 
     `per_window`: window index -> {cell: [(t, wy, wx, label)]} in window pixels, rows sorted by
-    `t` and in input order on one frame. `fallback`: one `{"cell", "frame", "window",
+    `t` and in input order on one frame. A window holds only the frames on which the cell was
+    routed to it, so it can hold some of a cell's click frames and not others. `fallback`: one `{"cell", "frame", "window",
     "seam_distance"}` entry per (cell, frame) with no window that holds all its clicks at least
     half a cell from every seam; it went to the window where they are farthest from a seam.
     """
@@ -92,7 +93,8 @@ def route(points: np.ndarray, plan: SeqPlan, d_native: float) -> Routing:
     A group is eligible in a window when every click is at least `d_native / 2` from that
     window's seams. The cell is prompted in every eligible window, so that the tracker can
     pick the whole cell where windows overlap. With none eligible, the window with the largest
-    worst-case seam distance takes the group, and a `fallback` entry records it.
+    worst-case seam distance takes the group, and a `fallback` entry records it. A group that
+    no window contains whole (the clicks are too far apart to be one cell) raises `ValueError`.
     """
     groups: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
     for c, t, y, x, lab in points:
@@ -109,6 +111,14 @@ def route(points: np.ndarray, plan: SeqPlan, d_native: float) -> Routing:
         ]
         chosen = [i for i, d in enumerate(worst) if d >= half]
         if not chosen:
+            if max(worst) == float("-inf"):
+                yx = np.array([(y, x) for y, x, _ in rows])
+                span = max(float(np.hypot(*(a - b))) for a in yx for b in yx)
+                raise ValueError(
+                    f"cell {cell}, frame {t}: no window holds all {len(rows)} clicks "
+                    f"(they span {span:.0f} px; a window is {plan.side} px); "
+                    "are they one cell?"
+                )
             best = int(np.argmax(worst))
             chosen = [best]
             fallback.append(

@@ -17,6 +17,13 @@ def plan():
     return plan_windows(*SHAPE, D)
 
 
+def assert_in_windows(r, plan):
+    for cells in r.per_window.values():
+        for rows in cells.values():
+            for _, wy, wx, _ in rows:
+                assert 0 <= wy < plan.side and 0 <= wx < plan.side
+
+
 def test_validate_accepts_four_columns_and_adds_label_one():
     out = validate_points([[1, 0, 5, 6], [2, 3, 7, 8]], 10, SHAPE)
     assert out.shape == (2, 5)
@@ -92,6 +99,7 @@ def test_route_single_click_goes_to_every_window_that_holds_it(plan):
     for i in (6, 7):
         w = plan.windows[i]
         assert r.per_window[i] == {1: [(0, 367 - w.y, 477 - w.x, 1)]}
+    assert_in_windows(r, plan)
 
 
 def test_route_click_near_a_seam_skips_that_window(plan):
@@ -107,15 +115,44 @@ def test_route_frame_border_is_not_a_seam(plan):
     assert r.fallback == []
 
 
-def test_route_far_apart_clicks_use_fallback(plan):
+def test_route_far_apart_clicks_raise(plan):
     pts = validate_points([[1, 0, 350, 50], [1, 0, 350, 850]], 5, SHAPE)
+    with pytest.raises(ValueError, match="no window holds all") as e:
+        route(pts, plan, D)
+    assert "cell 1, frame 0" in str(e.value) and "800 px" in str(e.value)
+
+
+def test_route_clicks_near_a_seam_use_fallback(plan):
+    # window 0 holds both but its right seam is 4 px from x=290; window 1 holds both but its
+    # left seam is 5 px from x=225; half a cell is 11.65 px, so neither is eligible
+    pts = validate_points([[1, 0, 100, 225], [1, 0, 100, 290]], 5, SHAPE)
     r = route(pts, plan, D)
-    assert len(r.per_window) == 1
+    assert list(r.per_window) == [1]
     assert len(r.fallback) == 1
     fb = r.fallback[0]
-    assert (fb["cell"], fb["frame"]) == (1, 0)
-    assert list(r.per_window) == [fb["window"]]
-    assert fb["seam_distance"] == float("-inf")  # no window holds both clicks
+    assert (fb["cell"], fb["frame"], fb["window"]) == (1, 0, 1)
+    assert fb["seam_distance"] == 5.0
+    assert_in_windows(r, plan)
+
+
+def test_route_click_exactly_half_a_cell_from_a_seam_is_eligible():
+    plan24 = plan_windows(*SHAPE, 24.0)
+    w = plan24.windows[0]
+    pts = validate_points([[1, 0, 100, w.x + w.side - 12]], 5, SHAPE)
+    r = route(pts, plan24, 24.0)
+    assert 0 in r.per_window and r.fallback == []
+    assert_in_windows(r, plan24)
+
+
+def test_route_single_padded_window_takes_every_click():
+    small = (100, 120)
+    p1 = plan_windows(*small, D)
+    assert len(p1.windows) == 1
+    pts = validate_points([[1, 0, 5, 3], [1, 0, 90, 110], [2, 1, 50, 60]], 3, small)
+    r = route(pts, p1, D)
+    assert list(r.per_window) == [0] and r.fallback == []
+    assert sum(len(v) for v in r.per_window[0].values()) == 3
+    assert_in_windows(r, p1)
 
 
 def test_route_cell_with_clicks_on_two_frames_in_two_windows(plan):
@@ -125,6 +162,7 @@ def test_route_cell_with_clicks_on_two_frames_in_two_windows(plan):
     assert [row[0] for row in r.per_window[6][1]] == [0]
     assert [row[0] for row in r.per_window[7][1]] == [40]
     assert r.fallback == []
+    assert_in_windows(r, plan)
 
 
 def test_route_sorts_by_frame_and_keeps_input_order_on_one_frame(plan):
@@ -160,3 +198,16 @@ def test_read_points_unknown_column_raises(tmp_path):
     g.write_text("cell,frame,y\n1,0,5\n")
     with pytest.raises(ValueError, match="missing column 'x'"):
         read_points(g)
+
+
+def test_read_points_accepts_a_utf8_bom(tmp_path):
+    f = tmp_path / "p.csv"
+    f.write_bytes(b"\xef\xbb\xbfcell,frame,y,x\r\n1,0,5,6\r\n")
+    assert read_points(f).tolist() == [[1, 0, 5, 6, 1]]
+
+
+def test_read_points_duplicate_column_raises(tmp_path):
+    f = tmp_path / "p.csv"
+    f.write_text("cell,frame,y,x,y\n1,0,5,6,7\n")
+    with pytest.raises(ValueError, match="duplicate column 'y'"):
+        read_points(f)
