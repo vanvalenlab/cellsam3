@@ -294,9 +294,11 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
    - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
      mask covers at least half of an auto mask that it did not match on that frame, that
      auto id was present on at least 3 earlier frames, and that auto mask is at least a
-     quarter of the clicked mask's area (a detected cell, not a fragment or a lasting
-     detector split of the same cell), the auto pixels stay and the clicked mask is clipped
-     there: the clicked mask has grown over another cell. Each clip is counted. (Ruling 2026-10-29: the PR 1 gate showed a clicked
+     quarter of the cell's size (the area of the cell's matched auto mask on that frame, or of
+     the clicked mask when the cell has no match), the auto pixels stay and the clicked mask
+     is clipped there: the clicked mask has grown over another cell. Each clip is counted.
+     (A detector fragment is smaller than that; a leak several times the cell's size still
+     protects a neighbour.) (Ruling 2026-10-29: the PR 1 gate showed a clicked
      mask growing over a sister cell; without this rule PR 2 would paste the leak over the
      detector's correct track of the sister. This applies also to an auto track that was
      handed over to a clicked cell, see below.)
@@ -306,7 +308,10 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
      it on frame `e` continues under the cell's id after `e`, until it ends. This applies at
      the start of every gap in the click track, not only after its last frame: during a gap
      the matched auto track carries the cell's id until the click track comes back (then the
-     normal match rule applies) or the auto track ends. (Ruling 2026-10-29, Task 6 concern:
+     normal match rule applies) or the auto track ends. A hand-over also ends on a frame where
+     the handed-over track matches (IoU >= `stitch_iou`) another clicked cell present on that
+     frame: the auto track has switched to that cell, and the click is the authority; normal
+     matching applies from that frame. (Ruling 2026-10-29, Task 6 concern:
      else the cell shows under a new auto id during the gap.)
    - Auto ids are offset above the largest cell id.
 4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
