@@ -328,7 +328,15 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
    `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
    hand-over in step 3 already continues a lost cell), and neither are the new ids that the
    merge gives a split auto track (a split piece is never joined back, so one label never
-   holds two cells). A gap inside a clicked cell is filled only when it is at most
+   holds two cells), and neither are the text ids that the merge drops (the piece of a text
+   track before a cell takes it ends there and must not be joined to another track).
+   Adoption: the text track that a clicked cell takes first (its first match) gives the frames
+   before that match to the cell's id, so a clicked cell that the text path already followed
+   stays one track; the report lists the adopted text track per cell. (Rulings 2026-10-29,
+   PR 2 final review: without adoption a click after a text track starts cut the cell into
+   two unlinked labels and `prompt_labels` named only the second; without the no-bridge rule
+   the truncated piece was bridged into another cell.) A gap inside a clicked cell is filled
+   only when it is at most
    `bridge_max_gap` frames long, as in click-only mode (a per-id fill limit; auto ids keep the
    text path's fill). Lineage as in the text path. (Rulings 2026-10-29, Task 7 review: else a
    lost and found clicked cell is held as a frozen mask for any length, and bridging joins a
