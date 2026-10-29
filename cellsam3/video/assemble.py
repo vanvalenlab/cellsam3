@@ -192,6 +192,7 @@ def assemble_labels(
     verbose: bool = True,
     *,
     fill_max_gap: int | None = None,
+    fill_max_gap_ids: set | None = None,
     trace_ids: bool = False,
     no_bridge_ids: set | None = None,
 ):
@@ -208,12 +209,20 @@ def assemble_labels(
 
     `fill_max_gap` limits that fill: a gap inside one (bridged) id is held open only when it is
     at most that many frames long, and a longer gap stays empty and splits the id into two
-    labels. `None` fills every gap. `trace_ids=True` adds `stats["labels_of_id"]`, a map from
-    each id (the root id after bridging, else the canvas id) to its labels in time order, so a
-    caller can tell which labels came from one id. Keys and labels are plain ints.
+    labels. `None` fills every gap. `fill_max_gap_ids` are the ids (root ids after bridging)
+    that `fill_max_gap` applies to; the other ids are filled across every gap. `None` applies
+    it to every id. `detect=True` limits the fill of the clicked cells only, as in click-only
+    mode (the last mask of a lost cell is not a track), and keeps the text path's fill for the
+    text tracks. `trace_ids=True` adds `stats["labels_of_id"]`, a map from each id (the root id
+    after bridging, else the canvas id) to its labels in time order, so a caller can tell which
+    labels came from one id. Keys and labels are plain ints.
     `no_bridge_ids` are ids that the bridging never joins, neither as the track that ends nor
     as the one that starts: `detect=True` gives the clicked cells, which a click (or the
-    merge's hand-over) continues, never a guess from the centroids. The fill is not changed.
+    merge's hand-over) continues, never a guess from the centroids, and the new ids of the
+    text tracks that the merge split (a split piece joined back would hold two cells). It is
+    a set or any other container that supports `in`: the merge makes its new ids only while
+    this function reads the canvases, so `detect=True` gives an id range. `no_bridge_ids`
+    does not change the fill.
 
     The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
     the volume is the only per-pixel state.
@@ -237,7 +246,7 @@ def assemble_labels(
     n_bridged = 0
     remap = {g: g for g in frames_of}
     if bridge_max_gap > 0 and bridge_max_move > 0 and frames_of:
-        keep = no_bridge_ids or ()
+        keep = () if no_bridge_ids is None else no_bridge_ids
         spans = {
             g: {
                 "first_t": ts[0],
@@ -262,7 +271,9 @@ def assemble_labels(
     # ids whose bridged span covers each frame: what the fill may hold open
     active_by_frame = {}
     for g, ts in frames_of.items():
-        if fill_max_gap is None:
+        if fill_max_gap is None or (
+            fill_max_gap_ids is not None and g not in fill_max_gap_ids
+        ):
             spans_to_hold = [(ts[0], ts[-1])]
         else:
             # present frames, plus each gap short enough to fill

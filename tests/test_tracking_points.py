@@ -438,6 +438,103 @@ def test_detect_report_merge_uses_user_ids():
     json.dumps(result.report)  # plain types only
 
 
+def test_detect_long_gap_in_a_clicked_cell_splits_it():
+    # the square (no text track, so no hand-over) is gone on frames 3-8 and clicked again on
+    # frame 9: a 6-frame gap, longer than bridge_max_gap, so it is not held open
+    frames = detect_movie(a, c)
+    frames[3:9][:, square_mask()] = 100
+    pts = [[9, 0, *SQ], [9, 9, *SQ]]
+    kw = dict(points=pts, detect=True, **DKW)
+    result = track_video(MissDemo(), frames, bridge_max_gap=2, **kw)
+    assert len(result.prompt_labels[9]) == 2
+    assert cell_frames(result, 9) == [0, 1, 2, 9, 10, 11]
+    assert not result.labels[3:9][:, square_mask()].any()  # empty on the gap
+    assert result.report["prompts"]["merge"]["cells_added"] == [9]
+    # with the default bridge_max_gap (8) the gap is held open: one label, as in click-only
+    held = track_video(MissDemo(), frames, **kw)
+    assert len(held.prompt_labels[9]) == 1 and len(cell_frames(held, 9)) == T
+
+
+def test_detect_never_bridges_a_clicked_cell():
+    # the square (a missed cell) is gone from frame 5; from frame 8 (an init candidate of the
+    # empty text windows) a disc that the detector finds is next to where it was, close
+    # enough that the text path would bridge the two
+    frames = detect_movie(a, c)
+    frames[5:][:, square_mask()] = 100
+    near = (SQ[0], SQ[1] + 2)
+    for t in range(8, T):
+        frames[t][fk.disc(SIZE, *near, 5)] = 3000
+    result = track_video(MissDemo(), frames, points=[[9, 0, *SQ]], detect=True, **DKW)
+    (lab,) = result.prompt_labels[9]
+    assert cell_frames(result, 9) == [0, 1, 2, 3, 4]
+    disc_lab = int(result.labels[8][near])
+    assert disc_lab not in (0, lab)
+    assert all(result.labels[t][near] == disc_lab for t in range(8, T))
+    assert not result.labels[5:8][:, square_mask()].any()  # no fill across the gap
+
+
+def k(t):
+    return 60, 15  # in window 0 only, left of `a`
+
+
+def test_detect_never_joins_a_split_text_track_back():
+    # cell 3 is clicked on disc k (frame 0), on disc a (frame 4) and on k again (frame 7). The
+    # text track of a is kept on frames 0-3, replaced by the cell on 4-6, and kept again from
+    # frame 7 under a new id, near and soon enough to bridge. a moves, so a join would hold a
+    # piece of its frame-3 mask beside the clicked mask on frames 4-6
+    frames = movie(lambda t: [a(t), k(t)])
+    pts = [[3, 0, *k(0)], [3, 4, *a(4)], [3, 7, *k(7)]]
+    result = track_video(MissDemo(), frames, points=pts, detect=True, **DKW)
+    merge = result.report["prompts"]["merge"]
+    assert merge["auto_split"] == 2 and merge["auto_dropped"] == T  # a from 7, k on 4-6
+    (lab,) = result.prompt_labels[3]
+    on_a = [int(result.labels[t][a(t)]) for t in range(T)]
+    assert on_a[4:7] == [lab] * 3
+    assert on_a[:4] == [on_a[0]] * 4 and on_a[7:] == [on_a[7]] * 5
+    assert on_a[0] != on_a[7] and not {on_a[0], on_a[7]} & {0, lab}  # two labels
+    k_lab = int(result.labels[4][k(4)])
+    for t in range(4, 7):
+        assert set(np.unique(result.labels[t]).tolist()) == {0, lab, k_lab}
+    assert result.n_tracks == 4
+
+
+class OOMOnceDemo(MissDemo):
+    """`MissDemo` whose first text propagation and first click propagation run out of GPU
+    memory."""
+
+    def __init__(self):
+        super().__init__()
+        self.oom = {"text", "click"}
+
+    def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
+        path = "click" if state["objs"] else "text"
+        if path in self.oom:
+            self.oom.discard(path)
+            raise RuntimeError("CUDA out of memory. Tried to allocate 20.00 GiB")
+        return super().propagate_in_video(
+            state, start_frame_idx, max_frame_num_to_track
+        )
+
+
+def test_detect_report_tags_retries_and_times_the_text_assembly():
+    pts = [[1, 0, *a(0)]]
+    result = track_video(OOMOnceDemo(), THREE, points=pts, detect=True, **DKW)
+    # window 0 is a text window and a click window: the path tells the two retries apart
+    assert result.report["fit"]["oom_retries"] == [
+        {"window": 0, "frames_per_pass": 8, "path": "text"},
+        {"window": 0, "frames_per_pass": 8, "path": "click"},
+    ]
+    seconds = result.report["seconds"]
+    assert list(seconds) == ["track", "text_assemble", "assemble", "total"]
+    # the text-only and click-only reports do not change
+    for kw in (DKW, dict(points=pts, **KW)):
+        other = track_video(OOMOnceDemo(), THREE, **kw)
+        assert other.report["fit"]["oom_retries"] == [
+            {"window": 0, "frames_per_pass": 8}
+        ]
+        assert list(other.report["seconds"]) == ["track", "assemble", "total"]
+
+
 def test_detect_requires_points():
     demo = MissDemo()
     with pytest.raises(ValueError, match="detect=True needs points"):

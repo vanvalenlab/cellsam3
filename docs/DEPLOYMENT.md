@@ -428,15 +428,22 @@ cells as in click-only mode. Then it merges the two results, one frame at a time
   with the label of the clicked cell. This stops when the clicked cell comes back, when the
   text track ends, or when another clicked cell matches the text track.
 - A text track that a clicked cell replaced on some frames gets a new label when it comes
-  back. Thus one label never holds two cells.
+  back, and it is never joined back to its old label. Thus one label never holds two cells.
 - The text tracks are joined across short gaps and filled as in a run without points. A
   clicked cell is never joined to another track across a gap.
+- A gap inside a clicked cell that no text track continues is filled as in click-only mode:
+  only when it is `bridge_max_gap` frames (default 8) or less. A longer gap stays empty, and
+  the cell gets one more label after the gap.
 - Lineage runs on all tracks, as in a run without points.
 
 `result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
 the others) and the `prompts` fields of click-only mode. `report["write"]["total_conflict_px"]`
 counts the seam conflicts of the text windows and of the click windows, as in a run without
-points. `report["prompts"]["merge"]` has these fields:
+points. `report["seconds"]["text_assemble"]` is the time to stitch and assemble the text
+windows, between the two tracking steps; `report["seconds"]["track"]` does not include it.
+Each entry of `report["fit"]["oom_retries"]` also has `path`: `text` (a text window) or
+`click` (a click window), because a text window and a click window can have the same number.
+`report["prompts"]["merge"]` has these fields:
 
 | field | contents |
 |---|---|
@@ -448,9 +455,11 @@ points. `report["prompts"]["merge"]` has these fields:
 | `cells_added` | the clicked cells that matched no text track on any frame |
 | `conflict_px` | the number of text-mask pixels that the clicked masks took |
 
-The run keeps two more label volumes in host memory during the merge, one for the text tracks
-and one for the clicked cells. Each volume is T x H x W x 4 bytes, for example 4 GB for 1000
-frames of 1024 x 1024. The label store guard (`max_store_gib`) counts the two volumes.
+The run keeps two more label volumes in host memory, one for the text tracks and one for the
+clicked cells. It keeps the text volume from the end of the text tracking, through all of the
+click tracking, to the end of the merge. It keeps the click volume from the end of the click
+tracking to the end of the merge. Each volume is T x H x W x 4 bytes, for example 4 GB for
+1000 frames of 1024 x 1024. The label store guard (`max_store_gib`) counts the two volumes.
 
 On the command line, give `--detect` together with `--points`. Without `--points`, the command
 stops with a usage error. `cellsam3 track-movie` uses `--prompt wholecell` by default;
@@ -458,21 +467,30 @@ stops with a usage error. `cellsam3 track-movie` uses `--prompt wholecell` by de
 
 #### Limits
 
+These limits apply to click-only mode and to `detect=True`, except where an item tells you
+otherwise.
+
 - A cell that moves out of all windows that got its click is lost. Click it again on a later
-  frame, at its new position.
+  frame, at its new position. With `detect=True`, if a text track matched the cell when it was
+  lost, that text track continues it.
 - Each window tracks a cell backward only from the cell's first click in that window. When a
   later click goes only to windows that also got an earlier click of the cell, the frames
   between the loss and the later click stay empty. A later click in a new window fills them
   backward.
 - A cell that is lost and found again can split into two labels. This occurs when the gap is
-  longer than `bridge_max_gap` frames.
-- There are no daughter cells: the tracker starts no new track. The track of a clicked cell
-  ends when the cell divides. Lineage normally finds no parents in this mode.
+  longer than `bridge_max_gap` frames. With `detect=True`, the frames on which a text track
+  continues the cell are not part of the gap.
+- In click-only mode there are no daughter cells: the tracker starts no new track. The track
+  of a clicked cell ends when the cell divides, and lineage normally finds no parents. With
+  `detect=True`, the text tracks find the daughter cells as in a run without points.
 - The mask of a clicked cell can grow over an adjacent cell, most often a sister cell soon
   after a division. The ids do not merge, but on those frames one label covers two cells. On
   `Fluo-N2DL-HeLa/01` this occurred for 2 of 35 cells clicked on frame 45 (5 frames), and for
   0 of 43 cells clicked on frame 0. Click the two sisters on the same frame, or use text
-  tracking for dense, dividing cells.
+  tracking for dense, dividing cells. With `detect=True`, the merge clips the clicked mask
+  where it covers half or more of the text track of an adjacent cell. It does not clip when
+  that text track is on fewer than 3 earlier frames or smaller than a quarter of the size of
+  the clicked cell.
 - The time increases with the number of clicked cells, because the tracker keeps one state for
   each clicked cell.
 - A window gets one tracker pass for each different first-click frame of its cells. Clicks on

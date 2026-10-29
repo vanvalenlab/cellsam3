@@ -383,14 +383,40 @@ def test_no_bridge_ids_never_joined():
     kw = dict(bridge_max_gap=8, bridge_max_move=5.0, trace_ids=True)
     rows, _, stats = assembled(script, **kw)
     assert stats["bridged"] == 2 and stats["labels_of_id"][1] == [1]
-    # neither as the track that ends nor as the one that starts; other ids still bridge
-    for keep in ({1}, {2}, {1, 2, 5}):
+    # neither as the track that ends nor as the one that starts; other ids still bridge. Any
+    # container that supports `in` works: detect mode gives an id range
+    for keep in ({1}, {2}, {1, 2, 5}, range(1, 3)):
         rows, masks, stats = assembled(script, no_bridge_ids=keep, **kw)
         assert stats["bridged"] == 1
         assert stats["labels_of_id"] == {1: [1], 2: [2], 3: [3], 5: [4]}
         assert rows == [(1, 0, 4, 0), (2, 7, 11, 0), (3, 0, 11, 0), (4, 0, 6, 0)]
         assert (masks[3] == 4).any()  # the gap inside id 5 is still filled
         assert_ctc_valid(rows, masks)
+
+
+def test_fill_max_gap_ids_limits_only_those_ids():
+    # ids 5 and 9 are both absent on frames 4-6, a gap longer than fill_max_gap
+    script = {t: {5: (20, 20, 6), 9: (60, 60, 6)} for t in (0, 1, 2, 3, 7, 8, 9)}
+    rows, masks, _ = assembled(
+        script, bridge_max_gap=0, fill_max_gap=2, fill_max_gap_ids={5}
+    )
+    # id 5 splits and is empty on the gap; id 9 keeps the fill of every gap
+    assert rows == [(1, 0, 3, 0), (2, 7, 9, 0), (3, 0, 9, 0)]
+    assert all(
+        not (masks[t] == 1).any() and not (masks[t] == 2).any() for t in (4, 5, 6)
+    )
+    assert all(((masks[t] == 3) == (masks[3] == 3)).all() for t in (4, 5, 6))
+    assert_ctc_valid(rows, masks)
+    # None limits every id, as before the argument
+    split = [(1, 0, 3, 0), (2, 7, 9, 0), (3, 0, 3, 0), (4, 7, 9, 0)]
+    for ids in (None, {5, 9}):
+        rows, _, _ = assembled(
+            script, bridge_max_gap=0, fill_max_gap=2, fill_max_gap_ids=ids
+        )
+        assert rows == split
+    # without fill_max_gap the ids do not matter: every gap is filled
+    rows, _, _ = assembled(script, bridge_max_gap=0, fill_max_gap_ids={5})
+    assert rows == [(1, 0, 9, 0), (2, 0, 9, 0)]
 
 
 def test_assemble_labels_does_not_bridge_distant_cells_and_never_overwrites_others():
