@@ -282,7 +282,11 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 2. Run the click path (Part 1) -> click canvases, cell ids.
 3. Merge per frame, before `assemble_labels`:
    - An auto track whose mask on frame `t` has IoU >= `stitch_iou` with a clicked cell's mask
-     on frame `t` is the same cell on that frame: its mask is dropped on that frame.
+     on frame `t` is the same cell on that frame: its mask is dropped on that frame. An auto
+     track that was the cell's match on frame `t - 1` stays its match on frame `t` while the
+     clicked mask covers at least half of it, also when the IoU falls (the clicked mask grew
+     over a neighbour): else the clip rule below would cut the cell off its own pixels.
+     (Ruling 2026-10-29, Task 6 concern.)
    - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
      mask covers at least half of an auto mask that it did not match on that frame, and that
      auto id was present on at least 3 earlier frames (a detected cell, not a fragment), the
@@ -294,7 +298,11 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
    - An auto track that loses frames this way and appears again later gets a new id from that
      frame, so one auto id never holds two cells.
    - Hand-over: when a clicked cell is lost (its last frame `e`), the auto track that matched
-     it on frame `e` continues under the cell's id after `e`, until it ends.
+     it on frame `e` continues under the cell's id after `e`, until it ends. This applies at
+     the start of every gap in the click track, not only after its last frame: during a gap
+     the matched auto track carries the cell's id until the click track comes back (then the
+     normal match rule applies) or the auto track ends. (Ruling 2026-10-29, Task 6 concern:
+     else the cell shows under a new auto id during the gap.)
    - Auto ids are offset above the largest cell id.
 4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
    `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
