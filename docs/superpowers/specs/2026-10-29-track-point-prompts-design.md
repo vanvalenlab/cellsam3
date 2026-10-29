@@ -319,7 +319,13 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
    - Auto ids are offset above the largest cell id.
 4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
    `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
-   hand-over in step 3 already continues a lost cell). Lineage as in the text path.
+   hand-over in step 3 already continues a lost cell), and neither are the new ids that the
+   merge gives a split auto track (a split piece is never joined back, so one label never
+   holds two cells). A gap inside a clicked cell is filled only when it is at most
+   `bridge_max_gap` frames long, as in click-only mode (a per-id fill limit; auto ids keep the
+   text path's fill). Lineage as in the text path. (Rulings 2026-10-29, Task 7 review: else a
+   lost and found clicked cell is held as a frozen mask for any length, and bridging joins a
+   split auto track back.)
 
 Memory: two label volumes on the host (`T x H x W x 4` bytes each); the store guard counts
 both.
