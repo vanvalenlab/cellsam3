@@ -195,6 +195,9 @@ With points: plan, route, track the windows with clicks, and assemble. No stitch
 global id of local id `k` in any window is its cell id (`labels_map[(shard, k)] = cell`).
 `assemble` picks, per frame, the window where the cell is most interior, as today.
 
+`assemble` in click-only mode runs with `min_area=0` and `min_area_canvas=0`. My call: a
+clicked cell is never dropped for its size (anti-goal: a silent drop).
+
 `assemble_labels` in click-only mode (new keyword arguments, defaults keep today's
 behaviour):
 
@@ -272,8 +275,9 @@ The quality against text mode is recorded, not gated. Results go to
    - Hand-over: when a clicked cell is lost (its last frame `e`), the auto track that matched
      it on frame `e` continues under the cell's id after `e`, until it ends.
    - Auto ids are offset above the largest cell id.
-4. `assemble_labels` as in the text path (joins and fills allowed for auto ids). Lineage as in
-   the text path.
+4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
+   `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
+   hand-over in step 3 already continues a lost cell). Lineage as in the text path.
 
 Memory: two label volumes on the host (`T x H x W x 4` bytes each); the store guard counts
 both.
