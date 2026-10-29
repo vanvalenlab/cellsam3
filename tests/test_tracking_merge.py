@@ -154,55 +154,60 @@ def test_far_auto_tracks_unchanged():
 
 
 # ------------------------------------------------------------------ match ----------------
-@pytest.mark.parametrize("r", [10, 13, 20])
-def test_grown_mask_keeps_its_own_match(r):
+@pytest.mark.parametrize("r, protected", [(10, True), (13, True), (20, False)])
+def test_grown_mask_keeps_its_own_match(r, protected):
     """Review probe 1: cell 2's mask grows to more than 2x its own auto match (IoU < 0.5) and
     over its sister, cell 1, whose track was handed over after frame 4. The sister's track only
-    touches cell 2 (IoU < 0.5), so the hand-over holds, and the clip protects it also when the
-    leak is several times its size (r=13: 529 px): the size is cell 2's match (113 px)."""
+    touches cell 2 (IoU < 0.5), so the hand-over holds. The clip protects it also when the leak
+    is several times its size: the size is half of cell 2's mask when that is more than its
+    match (113 px). r=13 (529 px, the real probe): 113 >= a quarter of 264.5 px. r=20
+    (1257 px): 113 < a quarter of 628.5 px, so the leak paints over the sister on frame 7."""
     T = 10
     a139, a140 = disc(32, 20, 6), disc(32, 34, 6)
     grown = disc(32, 27, r) | a139 | a140
     assert a140.sum() < 0.5 * grown.sum()
     assert a139.sum() < 0.5 * grown.sum()
-    assert a139.sum() < CLIP_MIN_AREA * grown.sum() or r == 10
+    size = max(a140.sum(), grown.sum() / 2)
+    assert (a139.sum() >= CLIP_MIN_AREA * size) == protected
     auto = paint(T, {1: on(a139, range(T)), 2: on(a140, range(T))})
     clicks = paint(T, {1: on(a139, range(5)), 2: {**on(a140, range(T)), 7: grown}})
     out, conflicts, stats = merge(auto, clicks)
     want = np.zeros_like(auto)
-    want[:, a139] = 1  # clicked on 0-4, the hand-over from 5, clipped-protected on 7
+    want[:, a139] = 1  # clicked on 0-4, the hand-over from 5
     want[:, a140] = 2
     # cell 2 keeps its own pixels: its match carries over from frame 6, so it is dropped, not
     # clipped
     want[7][grown & ~a139] = 2
+    if not protected:
+        want[7][a139] = 2
     np.testing.assert_array_equal(out, want)
-    assert stats["clipped"] == 1
-    assert conflicts == [0] * T
+    assert stats["clipped"] == int(protected)
+    assert conflicts == [0] * 7 + [0 if protected else int(a139.sum())] + [0] * 2
     assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1}, 1)
     assert (stats["auto_split"], stats["auto_dropped"]) == (0, 5 + T)
 
 
-def test_leak_that_matches_a_handed_over_sister_ends_the_hand_over():
-    """Review probe 2: cell 2's grown mask has IoU >= 0.5 with its sister's handed-over track
-    (149 of 286 px), so that hand-over ends on frame 7 (the click is the authority). Cell 2
-    keeps its own match (137 px), so the sister's track is not matched: the clip keeps its
-    pixels, under a new id."""
+def test_leak_over_a_handed_over_sister_keeps_the_hand_over():
+    """Review probe 2: cell 2's grown mask has IoU 0.52 with its sister's handed-over track
+    (149 of 286 px), but cell 2 keeps its own match (137 px) from frame 6, so matching does not
+    give it the sister's track: the hand-over holds (ruling 2026-10-29). The clip keeps the
+    sister's pixels under cell 1's number (149 px >= a quarter of 143 px, half of cell 2's
+    mask)."""
     T = 10
     a139, a140 = disc(32, 20, 7), disc(32, 36, 6.5)
+    assert (a139.sum(), a140.sum(), (a139 | a140).sum()) == (149, 137, 286)
     auto = paint(T, {1: on(a139, range(T)), 2: on(a140, range(T))})
     clicks = paint(
         T, {1: on(a139, range(5)), 2: {**on(a140, range(T)), 7: a139 | a140}}
     )
     out, conflicts, stats = merge(auto, clicks)
-    split = stats["offset"] + auto.max() + 1
     want = np.zeros_like(auto)
-    want[:7, a139] = 1  # clicked on 0-4, the hand-over on 5-6
-    want[7:, a139] = split
+    want[:, a139] = 1  # clicked on 0-4, the hand-over from 5, clipped-protected on 7
     want[:, a140] = 2
     np.testing.assert_array_equal(out, want)
     assert stats["clipped"] == 1
     assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1}, 1)
-    assert (stats["auto_split"], stats["auto_dropped"]) == (1, 5 + T)
+    assert (stats["auto_split"], stats["auto_dropped"]) == (0, 5 + T)
     assert conflicts == [0] * T
 
 
@@ -267,14 +272,15 @@ def test_hand_over_ends_when_the_track_switches_to_a_clicked_cell():
     assert conflicts == [0] * T
 
 
-@pytest.mark.parametrize("extra, ends", [(0, True), (1, False)])
+@pytest.mark.parametrize("extra", [0, 1])
 @pytest.mark.parametrize("own_match", [False, True])
-def test_hand_over_ends_at_iou_thresh_with_another_cell(own_match, extra, ends):
+def test_hand_over_ends_when_another_cell_matches_the_track(own_match, extra):
     """Cell 2's mask holds all of cell 1's handed-over track (80 px) and 80 + `extra` px more:
-    cell 2's own auto track (`own_match`) or background. IoU 0.5 ends the hand-over: cell 2
-    matches the track when it has no match of its own, else the clip keeps the track's pixels
-    under a new id. Below 0.5 the track only touches cell 2: the hand-over holds, and the clip
-    protects the track under cell 1's number."""
+    cell 2's own auto track (`own_match`) or background. The hand-over ends only when cell 2
+    takes the track as its match: IoU 0.5 (`extra` 0) and no match of its own. With its own
+    match (carried over from frame 4), cell 2 only grows over the track, also at IoU 0.5: the
+    hand-over holds, and the clip protects the track under cell 1's number, as below 0.5."""
+    ends = extra == 0 and not own_match
     T = 8
     one = box(20, 28, 10, 20)  # 80 px
     two = box(28, 36, 10, 20)  # 80 px
@@ -289,20 +295,77 @@ def test_hand_over_ends_at_iou_thresh_with_another_cell(own_match, extra, ends):
         auto = paint(T, {1: on(one, range(T))})
         clicks = paint(T, {1: on(one, range(3)), 2: on(grown, (5, 6, 7))})
     out, conflicts, stats = merge(auto, clicks)
-    split = stats["offset"] + auto.max() + 1
     want = np.where(clicks > 0, clicks, 0).astype("int32")
     want[3:5, one] = 1  # the hand-over
     if not ends:
         want[5:, one] = 1  # the hand-over, clipped-protected
-    elif own_match:
-        want[5:, one] = split  # not matched (cell 2 keeps its own): clipped-protected
     np.testing.assert_array_equal(out, want)
     assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1}, 1)
-    took = ends and not own_match  # cell 2 matches cell 1's track on 5-7
-    assert stats["auto_dropped"] == 3 + (T if own_match else 0) + (3 if took else 0)
-    assert stats["clipped"] == (0 if took else 3)
-    assert stats["cells_added"] == ([2] if not (own_match or took) else [])
-    assert stats["auto_split"] == int(ends and own_match)
+    # ends: cell 2 matches cell 1's track on 5-7, so it is dropped
+    assert stats["auto_dropped"] == 3 + (T if own_match else 0) + (3 if ends else 0)
+    assert stats["clipped"] == (0 if ends else 3)
+    assert stats["cells_added"] == ([2] if not (own_match or ends) else [])
+    assert stats["auto_split"] == 0
+    assert conflicts == [0] * T
+
+
+@pytest.mark.parametrize("then_lost", [False, True])
+def test_hand_over_ends_when_the_other_cells_track_ends(then_lost):
+    """Cell 1 is lost after frame 4. Cell 2's own auto track ends after frame 7, and on frame 8
+    cell 1's handed-over track moves onto cell 2 (the detector switched it). Cell 2 has no
+    match to carry over, so it takes the track by IoU: the hand-over ends, and cell 1's number
+    never shows on cell 2. With `then_lost`, cell 2 is lost after frame 8, so the track is
+    handed over to cell 2, and cell 1 comes back on the last frame: the hand-over to cell 1
+    ended on frame 8, so its return does not touch the track."""
+    T = 12
+    p, q = disc(20, 20, 6), disc(44, 44, 6)
+    auto = paint(T, {1: {**on(p, range(8)), **on(q, range(8, T))}, 2: on(q, range(8))})
+    if then_lost:
+        clicks = paint(T, {1: on(p, [*range(5), T - 1]), 2: on(q, range(9))})
+    else:
+        clicks = paint(T, {1: on(p, range(5)), 2: on(q, range(T))})
+    out, conflicts, stats = merge(auto, clicks)
+    want = np.zeros_like(auto)
+    want[:8, p] = 1  # clicked on 0-4, the hand-over on 5-7
+    # auto id 2 on 0-7, then auto id 1: cell 2's match (dropped), or its hand-over from 9
+    want[:, q] = 2
+    if then_lost:
+        want[T - 1, p] = 1
+    np.testing.assert_array_equal(out, want)
+    if then_lost:
+        assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1, 2: 1}, 2)
+    else:
+        assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1}, 1)
+    assert stats["auto_dropped"] == 5 + 8 + (1 if then_lost else T - 8)
+    assert (stats["auto_split"], stats["clipped"], stats["cells_added"]) == (0, 0, [])
+    assert conflicts == [0] * T
+
+
+def test_hand_over_ends_when_two_auto_tracks_swap():
+    """Cell 1 is lost after frame 4. On frame 8 the detector swaps the two tracks: cell 1's
+    handed-over track (auto id 1) moves onto cell 2, and cell 2's track (auto id 2) onto cell
+    1's spot. Cell 2's old match has left its mask, so cell 2 takes auto id 1 by IoU: the
+    hand-over ends. Auto id 2 is kept again after its drops, so it gets a new id."""
+    T = 10
+    p, q = disc(20, 20, 6), disc(20, 44, 6)
+    auto = paint(
+        T,
+        {
+            1: {**on(p, range(8)), **on(q, range(8, T))},
+            2: {**on(q, range(8)), **on(p, range(8, T))},
+        },
+    )
+    clicks = paint(T, {1: on(p, range(5)), 2: on(q, range(T))})
+    out, conflicts, stats = merge(auto, clicks)
+    split = stats["offset"] + auto.max() + 1
+    want = np.zeros_like(auto)
+    want[:8, p] = 1  # clicked on 0-4, the hand-over on 5-7
+    want[8:, p] = split
+    want[:, q] = 2  # auto id 2 on 0-7, then auto id 1: cell 2's match, dropped
+    np.testing.assert_array_equal(out, want)
+    assert (stats["handed_over"], stats["hand_overs"]) == ({1: 1}, 1)
+    assert (stats["auto_dropped"], stats["auto_split"]) == (5 + 8 + 2, 1)
+    assert (stats["clipped"], stats["cells_added"]) == (0, [])
     assert conflicts == [0] * T
 
 
@@ -448,16 +511,17 @@ def test_lasting_fragment_is_not_clipped():
 @pytest.mark.parametrize("missing, clipped", [(0, True), (1, False)])
 @pytest.mark.parametrize("matched", [True, False])
 def test_clip_needs_a_cell_sized_auto_mask(matched, missing, clipped):
-    """The cell's size is the area of its matched auto mask (80 px), else of its clicked mask
-    (80 px). An auto mask of exactly CLIP_MIN_AREA of that size is clipped; 1 px less is not.
-    With a match, the leak (100 px) does not count."""
+    """The cell's size is the larger of its matched auto mask's area and half its clicked
+    mask's area: with a match, 80 px (the clicked mask with the leak is 100 px); without, 40 px
+    (half of 80 px). An auto mask of exactly CLIP_MIN_AREA of that size is clipped; 1 px less
+    is not."""
     T = 4
     t = T - 1
     cell = box(28, 36, 20, 30)  # 80 px
     # matched: a neighbour below the cell, under a leak on t; else a fragment inside the cell
-    row = 36 if matched else 28
-    part = box(row, row + 4, 20, 25)  # 20 px = CLIP_MIN_AREA of the cell
-    assert part.sum() == CLIP_MIN_AREA * cell.sum()
+    row, rows, size = (36, 4, 80) if matched else (28, 2, 40)
+    part = box(row, row + rows, 20, 25)  # 20 or 10 px = CLIP_MIN_AREA of the size
+    assert part.sum() == CLIP_MIN_AREA * size
     part[row, 20 : 20 + missing] = False
     if matched:
         auto = paint(T, {1: on(cell, range(T)), 2: on(part, range(T))})
@@ -478,6 +542,33 @@ def test_clip_needs_a_cell_sized_auto_mask(matched, missing, clipped):
     assert stats["clipped"] == int(clipped)
     assert stats["cells_added"] == ([] if matched else [1])
     assert conflicts[t] == (0 if clipped else int(part.sum()))
+
+
+@pytest.mark.parametrize("frag_rows, clipped", [(4, False), (8, True)])
+def test_clip_size_is_at_least_half_the_clicked_mask(frag_rows, clipped):
+    """From frame 3 the detector's track of the cell is only a small part of it (64 of 256 px),
+    and the cell keeps it as its match (it covers all of it). The size is then half the
+    clicked mask (128 px), not the small match: a lasting fragment of a quarter of the match
+    (16 px) is not clipped; one of a quarter of the size (32 px) is."""
+    T = 6
+    s = 3
+    cell = box(16, 32, 16, 32)  # 256 px
+    small = box(16, 24, 16, 24)  # 64 px
+    frag = box(32 - frag_rows, 32, 28, 32)  # 16 or 32 px, outside `small`
+    # the fragment is painted on top of the cell's track on frames 0 to s - 1
+    auto = paint(
+        T, {1: {**on(cell, range(s)), **on(small, range(s, T))}, 2: on(frag, range(T))}
+    )
+    clicks = paint(T, {1: on(cell, range(T))})
+    out, conflicts, stats = merge(auto, clicks)
+    want = clicks.copy()
+    if clipped:
+        want[s:, frag] = 2 + 1
+    np.testing.assert_array_equal(out, want)
+    assert (stats["auto_dropped"], stats["auto_split"]) == (T, 0)
+    assert stats["clipped"] == (T - s if clipped else 0)
+    n = int(frag.sum())
+    assert conflicts == [n] * s + [0 if clipped else n] * (T - s)
 
 
 @pytest.mark.parametrize(
@@ -581,9 +672,15 @@ def test_every_output_id_has_one_source(seed):
         for g in np.unique(gap[~present]).tolist():
             frames = ~present & (gap == g)
             assert np.unique(auto[frames][held[frames]]).size <= 1
-        # ... and never on an auto mask that matches (IoU >= 0.5) a clicked cell
+        # ... and on an auto mask with IoU >= 0.5 with a clicked cell only when that cell has
+        # another match (it covers at least half of another auto mask)
         for t in np.flatnonzero(held.any(axis=(1, 2))).tolist():
-            m = auto[t] == auto[t][held[t]][0]
+            a_t = auto[t]
+            m = a_t == a_t[held[t]][0]
             for c2 in np.unique(clicks[t][m & (clicks[t] > 0)]).tolist():
                 k = clicks[t] == c2
-                assert (m & k).sum() < 0.5 * (m | k).sum()
+                if (m & k).sum() >= 0.5 * (m | k).sum():
+                    others = np.unique(a_t[k & ~m & (a_t > 0)]).tolist()
+                    assert any(
+                        (k & (a_t == o)).sum() >= 0.5 * (a_t == o).sum() for o in others
+                    )
