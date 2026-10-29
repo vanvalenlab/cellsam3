@@ -15,9 +15,10 @@
 # gate checks. Exit code of the driver: 0 = gate passed, 1 = gate failed, 2 = wrong checkout.
 #
 # PR=2: the gate for text tracking plus clicks (detect=True, driver `--pr 2`): run 0 text
-# only, run A (clicks on the cells that run 0 misses, plus 10 cells it finds on frame 0), run B
-# (run 3's clicks on frame 45). PR=2 needs COMMIT (the frozen PR 2 head). COMPARE is a PR 1
-# output folder for the per-cell comparison (default: job 5680657's).
+# only, run 0b (run 0 again: the determinism control), run A (clicks on the cells that run 0
+# misses, plus 10 cells it finds on frame 0), run B (run 3's clicks on frame 45). PR=2 needs
+# COMMIT (the frozen PR 2 head). COMPARE is a PR 1 output folder for the per-cell comparison
+# (default: job 5680657's).
 #
 # The code under test is a frozen `git archive` of $COMMIT in $CODE, so edits to the repo
 # cannot change the run; the driver is copied into the log folder at job start.
