@@ -332,7 +332,8 @@ cell,frame,y,x,label
 #### How the run works
 
 - The function tracks each clicked cell forward, from its first click to the last frame. It
-  also tracks the cell backward, from its first click to frame 0.
+  also tracks the cell backward, from its first click to frame 0. With `detect=True`, it
+  tracks the cell forward only (see [Text tracking plus clicks](#text-tracking-plus-clicks)).
 - The function decides for each cell and frame (all the clicks of that cell on that frame)
   which windows get them: each window in which all these clicks are at least half a cell
   diameter from a seam. If no window qualifies, the window where the clicks are farthest from
@@ -410,7 +411,17 @@ result.report["prompts"]["merge"]
   `points` it is the normal text tracking.
 
 The function tracks the text prompt as in a run without points. Then it tracks the clicked
-cells as in click-only mode. Then it merges the two results, one frame at a time:
+cells as in click-only mode, but forward only: from the first click of each cell to the last
+frame. Then it merges the two results, one frame at a time.
+
+The function does not track a clicked cell backward in this mode. With `detect=True` you
+usually click the cells that the text tracking misses, and many of these cells have just
+divided. From such a cell, a backward track goes into its mother cell before the division.
+Then the merge gives the mother cell the label of the clicked cell. The frames before the
+first click come from the text tracking. If the text tracking also misses the cell on these
+frames, click the cell on an earlier frame.
+
+The merge has these rules:
 
 - A clicked cell and a text track are the same cell on a frame when the text track was the
   match of the cell on the previous frame (and the clicked mask covers at least half of it),
@@ -437,12 +448,14 @@ cells as in click-only mode. Then it merges the two results, one frame at a time
 - Lineage runs on all tracks, as in a run without points.
 
 `result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
-the others) and the `prompts` fields of click-only mode. `report["write"]["total_conflict_px"]`
-counts the seam conflicts of the text windows and of the click windows, as in a run without
-points. `report["seconds"]["text_assemble"]` is the time to stitch and assemble the text
-windows, between the two tracking steps; `report["seconds"]["track"]` does not include it.
-Each entry of `report["fit"]["oom_retries"]` also has `path`: `text` (a text window) or
-`click` (a click window), because a text window and a click window can have the same number.
+the others) and the `prompts` fields of click-only mode. `report["prompts"]["sweeps"]` is
+`forward`: the click tracking has no backward sweep, and `passes` has only `forward` passes.
+`report["write"]["total_conflict_px"]` counts the seam conflicts of the text windows and of
+the click windows, as in a run without points. `report["seconds"]["text_assemble"]` is the
+time to stitch and assemble the text windows, between the two tracking steps;
+`report["seconds"]["track"]` does not include it. Each entry of `report["fit"]["oom_retries"]`
+also has `path`: `text` (a text window) or `click` (a click window), because a text window and
+a click window can have the same number.
 `report["prompts"]["merge"]` has these fields:
 
 | field | contents |
@@ -476,7 +489,9 @@ otherwise.
 - Each window tracks a cell backward only from the cell's first click in that window. When a
   later click goes only to windows that also got an earlier click of the cell, the frames
   between the loss and the later click stay empty. A later click in a new window fills them
-  backward.
+  backward. With `detect=True`, there is no backward tracking: a later click does not fill
+  the frames before it (a text track can continue the cell there, see the first item), and
+  the frames before the first click of a cell have only the text tracks.
 - A cell that is lost and found again can split into two labels. This occurs when the gap is
   longer than `bridge_max_gap` frames. With `detect=True`, the frames on which a text track
   continues the cell are not part of the gap.

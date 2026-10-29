@@ -163,9 +163,11 @@ def track_video(
 
     `detect=True` with `points` keeps the text-prompt result and adds the clicked cells to it:
     a clicked cell replaces the text track that is the same cell, and a cell that the detector
-    missed is added (`merge.merge_click_volume`). It needs the text prompt (`text_prompt`, or a
-    preset that implies one), also with `cell_diameter`. `report["prompts"]["merge"]` has the
-    merge's counters. Without `points` it raises `ValueError`.
+    missed is added (`merge.merge_click_volume`). The clicked cells are tracked forward only,
+    from their first click; the frames before it come from the text tracks. It needs the text
+    prompt (`text_prompt`, or a preset that implies one), also with `cell_diameter`.
+    `report["prompts"]["merge"]` has the merge's counters. Without `points` it raises
+    `ValueError`.
 
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
     1000 frames of 1024 x 1024). `detect=True` also holds two such volumes during the merge.

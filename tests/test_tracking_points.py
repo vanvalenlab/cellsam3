@@ -498,6 +498,37 @@ def test_detect_never_joins_a_split_text_track_back():
     assert result.n_tracks == 4
 
 
+def test_detect_tracks_a_clicked_daughter_forward_only():
+    # the mother disc divides on frame 6 into a disc that the detector finds and the square,
+    # which it misses. The square overlaps the mother, so a backward sweep from its click
+    # follows it into the mother, and the merge would give the mother the cell's id
+    mother, sister = (SQ[0], SQ[1] - 2), (SQ[0], SQ[1] - 16)
+    frames = movie(lambda t: [a(t), mother if t < 6 else sister])
+    frames[6:][:, square_mask()] = 3000
+    pts = [[9, 6, *SQ]]
+    text = track_video(MissDemo(), frames, **DKW)
+    result = track_video(MissDemo(), frames, points=pts, detect=True, **DKW)
+    (lab,) = result.prompt_labels[9]
+    assert cell_frames(result, 9) == list(range(6, T))
+    on_mother = [int(result.labels[t][mother]) for t in range(6)]
+    assert on_mother == [on_mother[0]] * 6 and on_mother[0] not in (0, lab)
+    # the text tracks are those of the text run; the cell is the square from frame 6
+    cell = np.zeros(result.labels.shape, bool)
+    cell[6:] = square_mask()
+    assert track_masks(result) == track_masks(text) | {cell.tobytes()}
+    prompts = result.report["prompts"]
+    assert prompts["sweeps"] == "forward"
+    assert {p["sweep"] for ps in prompts["passes"].values() for p in ps} == {"forward"}
+    assert prompts["merge"]["auto_dropped"] == 0
+    # click-only mode still sweeps backward, into the mother
+    only = track_video(MissDemo(), frames, points=pts, **KW)
+    (only_lab,) = only.prompt_labels[9]
+    assert cell_frames(only, 9) == list(range(T))
+    for t in range(6):
+        assert ((only.labels[t] == only_lab) == fk.disc(SIZE, *mother, 5)).all()
+    assert "sweeps" not in only.report["prompts"]
+
+
 class OOMOnceDemo(MissDemo):
     """`MissDemo` whose first text propagation and first click propagation run out of GPU
     memory."""

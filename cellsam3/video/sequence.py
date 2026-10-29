@@ -240,16 +240,18 @@ def run_sequence(
     each cell went and which labels it got (`_prompts_report`).
 
     `detect=True` (with `points` and the text `prompt`) keeps the text path's result and adds
-    the clicked cells to it: the text path's canvases and the click path's canvases go into two
-    `(T, H, W)` int32 volumes, `merge.merge_click_volume` merges them frame by frame (a clicked
-    cell replaces the text track that is the same cell, and adds a cell that the detector
-    missed), and `assemble_labels` bridges and fills the text tracks as on the text path. It
-    never bridges a clicked cell or a text track that the merge split (`_Unbridged`), and it
-    fills a gap inside a clicked cell only up to `bridge_max_gap` frames, as in click-only
-    mode. The label store guard counts the two volumes too. `report["prompts"]["merge"]` holds
-    the merge's counters in the user's cell ids (`_merge_report`),
-    `report["seconds"]["text_assemble"]` the text stitch and assemble (not in `track`), and
-    each `report["fit"]["oom_retries"]` entry has `path`: "text" or "click".
+    the clicked cells to it. The click path runs its forward sweep only, so the frames before
+    a cell's first click come from the text path (`_track_point_windows` says why). The text
+    path's canvases and the click path's canvases go into two `(T, H, W)` int32 volumes,
+    `merge.merge_click_volume` merges them frame by frame (a clicked cell replaces the text
+    track that is the same cell, and adds a cell that the detector missed), and
+    `assemble_labels` bridges and fills the text tracks as on the text path. It never bridges
+    a clicked cell or a text track that the merge split (`_Unbridged`), and it fills a gap
+    inside a clicked cell only up to `bridge_max_gap` frames, as in click-only mode. The label
+    store guard counts the two volumes too. `report["prompts"]["sweeps"]` is "forward",
+    `report["prompts"]["merge"]` holds the merge's counters in the user's cell ids
+    (`_merge_report`), `report["seconds"]["text_assemble"]` the text stitch and assemble (not
+    in `track`), and each `report["fit"]["oom_retries"]` entry has `path`: "text" or "click".
     """
     if detect and points is None:
         raise ValueError(
@@ -388,7 +390,7 @@ def run_sequence(
             t_text = time.time() - t_text
         if routing is not None:
             shards = _track_point_windows(
-                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose
+                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect
             )
         if detect:
             _tag_retries(fit_info, "click")
@@ -436,6 +438,7 @@ def run_sequence(
             points, routing, shards, rows, stats.pop("labels_of_id"), cell_ids
         )
         if detect:
+            prompts["sweeps"] = "forward"
             prompts["merge"] = _merge_report(merge_stats, cell_ids)
         missing = [c for c, v in prompts["per_cell"].items() if not v["labels"]]
         if missing:
@@ -658,7 +661,9 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
     return shards, capped_windows
 
 
-def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose):
+def _track_point_windows(
+    demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect=False
+):
     """Track the windows of `plan` that got a click -> shards, in window order.
 
     The windows track cell `cell_ids[k]` as cell `k + 1`, so their ids, `local_to_obj` and
@@ -666,7 +671,10 @@ def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, v
     `fit_info` None (auto_fit off) tracks each window once as configured; otherwise a window
     that runs out of GPU memory is retried with shorter passes. There is no capped re-track: a
     window's pool holds only its clicked cells, and `track_window_points` refuses a window with
-    more of them than the pool.
+    more of them than the pool. `detect=True` runs the forward sweep only: the text path has
+    the frames before a cell's first click, and in that mode a clicked cell is mostly one that
+    the detector misses, often just born, so a backward sweep would follow it into its mother
+    and the merge would give the mother's text track the cell's id.
     """
     number = {c: k for k, c in enumerate(cell_ids, start=1)}
     kw = dict(
@@ -675,6 +683,8 @@ def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, v
         verbose=verbose,
         user_ids=dict(enumerate(cell_ids, start=1)),
     )
+    if detect:
+        kw["reverse"] = False
     shards = []
     for i in sorted(routing.per_window):
         w = plan.windows[i]
