@@ -18,15 +18,23 @@ life [first, last] (01_GT/TRA/man_track.txt):
   iou_median median IoU against its ST mask (01_ST/SEG; the ST label that covers most of the
              TRA marker) on those frames
   click_frame_iou  the IoU on the click frame (0 when the cell has no mask there)
+  frame0_iou the IoU on frame 0 (None when the cell has no marker there); in run 3 only the
+             backward sweep reaches frame 0
 and the same numbers for the text run, following the text label that covers most of the
-cell's TRA marker on the click frame. Per run also: n_cells_clicked, n_in_prompt_labels,
-merged labels (one label in the prompt_labels of two cells), report["seconds"],
+cell's TRA marker on the click frame. Per run also: n_cells_clicked, n_with_labels (cells with
+at least one label in prompt_labels), merged_label_frames (each (frame, label) where one
+output label covers >= 50% of the TRA markers of two clicked cells), report["seconds"],
 report["prompts"]["routing_fallback"], and the cells whose `lost` trail frames are followed
 by later masks (the model found the cell again).
 
+Gate (spec "Real-model gate (PR 1)"): runs 1-3 complete; every clicked cell has a label;
+median frame-0 IoU >= 0.7 in runs 1 and 3; run 1 median frac >= 0.5 (a floor: tracking that
+stops after the click frame scores 0.01-0.07); run 2 median frac within 0.05 of run 1; no
+merged (frame, label) in any click run.
+
 Outputs in OUT, rewritten after every run: <run>.json (metrics), <run>_report.json (the run
 report), <run>_labels.npz (the label volume), <run>_clicks.csv, summary.json (the gate checks
-as booleans).
+as booleans, `all_pass` last).
 
     python scripts/verify_point_prompts.py OUT --weights D --backbone-ckpt B --tracker-ckpt T
     python scripts/verify_point_prompts.py OUT --rescore   # metrics again from OUT, no GPU
@@ -50,6 +58,7 @@ DIAM = 23.3
 COVER = 0.5  # a mask is on its cell when it covers this fraction of the TRA marker
 T_MID, ALIVE_BEFORE, ALIVE_AFTER = 45, 35, 55  # run 3
 GATE_IOU = 0.7
+GATE_FRAC = 0.5
 GATE_FRAC_DIFF = 0.05
 
 TEXT = "run0_text"
@@ -261,6 +270,9 @@ def score_cell(gt: GT, vol: Volume, gid: int, labs, t_click: int) -> dict:
         "frames_on_other_cell": other,
         "first_fail": first_fail,
         "click_frame_iou": _rnd(st_iou(gt, vol, gid, t_click, labs)),
+        "frame0_iou": (
+            _rnd(st_iou(gt, vol, gid, 0, labs)) if gt.box(gid, 0) is not None else None
+        ),
     }
 
 
@@ -271,6 +283,7 @@ def summarize(per: dict) -> dict:
     ciou = [
         v["click_frame_iou"] for v in per.values() if v["click_frame_iou"] is not None
     ]
+    f0iou = [v["frame0_iou"] for v in per.values() if v["frame0_iou"] is not None]
     return {
         "cells": len(per),
         "frac_median": _med(frac),
@@ -280,8 +293,37 @@ def summarize(per: dict) -> dict:
         "click_frame_iou_median": _med(ciou),
         "click_frame_iou_mean": _mean(ciou),
         "click_frame_iou_n": len(ciou),
+        "frame0_iou_median": _med(f0iou),
+        "frame0_iou_mean": _mean(f0iou),
+        "frame0_iou_n": len(f0iou),
         "frames_on_other_cell": int(sum(v["frames_on_other_cell"] for v in vals)),
     }
+
+
+def merged_label_frames(gt: GT, labels: np.ndarray, cells) -> list[dict]:
+    """Each `{frame, label, cells}` where one output label covers >= COVER of the TRA markers
+    of two or more of `cells`: two clicked cells merged on that frame, read from the pixels,
+    whatever the bookkeeping in prompt_labels says."""
+    out = []
+    for t in range(gt.T):
+        on = {}  # label -> the cells whose marker it covers
+        for g in cells:
+            sl = gt.box(g, t)
+            if sl is None:
+                continue
+            v = labels[t][sl][gt.tra[t][sl] == g]
+            v = v[v > 0]
+            if not v.size:
+                continue
+            counts = np.bincount(v.astype(np.int64))
+            for lab in np.nonzero(counts >= COVER * gt.tra_area[t][g])[0].tolist():
+                on.setdefault(lab, []).append(g)
+        out += [
+            {"frame": t, "label": lab, "cells": cs}
+            for lab, cs in sorted(on.items())
+            if len(cs) > 1
+        ]
+    return out
 
 
 def text_label(gt: GT, text: Volume, gid: int, t: int):
@@ -355,11 +397,7 @@ def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) ->
             per_text[c]["text_label"] = lab
         per[c].update(extra[c])
 
-    owners = {}
-    for c, labs in pl.items():
-        for lab in labs:
-            owners.setdefault(lab, set()).add(c)
-    merged = {lab: sorted(cs) for lab, cs in owners.items() if len(cs) > 1}
+    merged = merged_label_frames(gt, labels, cells)
     fallback = report["prompts"].get("routing_fallback", [])
     head = None
     if text is not None:
@@ -379,9 +417,10 @@ def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) ->
         "n_in_prompt_labels": sum(c in prompt_labels for c in cells),
         "missing_from_prompt_labels": [c for c in cells if c not in prompt_labels],
         "n_with_labels": sum(bool(pl.get(c)) for c in cells),
+        "cells_without_labels": [c for c in cells if not pl.get(c)],
         "n_split": sum(len(pl.get(c, [])) > 1 for c in cells),
-        "merged_labels": merged,
-        "two_cells_merged": bool(merged),
+        "n_merged_label_frames": len(merged),
+        "merged_label_frames": merged[:100],
         "n_cells_lost": sum(bool(extra[c]["lost"]) for c in cells),
         "n_cells_found_again": sum(bool(extra[c]["found_again"]) for c in cells),
         "n_cells_found_again_after_gap": sum(
@@ -415,24 +454,27 @@ def gates(runs: dict) -> dict:
     def ok(name):
         return bool((runs.get(name) or {}).get("ok")) and bool(m(name))
 
-    def iou_ok(name):
-        v = m(name).get("summary", {}).get("click_frame_iou_median")
+    def frame0_iou_ok(name):
+        # run 1: frame 0 is the click frame; run 3: only the backward sweep reaches it
+        v = m(name).get("summary", {}).get("frame0_iou_median")
         return v is not None and v >= GATE_IOU
 
     f1 = m("run1_f0").get("summary", {}).get("frac_median")
     f2 = m("run2_f0_chunk32").get("summary", {}).get("frac_median")
     g = {
         "runs_1_3_completed": all(ok(n) for n in CLICK_RUNS),
-        "every_clicked_cell_in_prompt_labels": all(
-            ok(n) and not m(n)["missing_from_prompt_labels"] for n in CLICK_RUNS
+        "every_clicked_cell_has_a_label": all(
+            ok(n) and m(n)["n_with_labels"] == m(n)["n_cells_clicked"]
+            for n in CLICK_RUNS
         ),
-        "run1_click_frame_iou_median_ge_0.7": iou_ok("run1_f0"),
-        "run3_click_frame_iou_median_ge_0.7": iou_ok("run3_f45"),
+        "run1_frame0_iou_median_ge_0.7": frame0_iou_ok("run1_f0"),
+        "run3_frame0_iou_median_ge_0.7": frame0_iou_ok("run3_f45"),
+        "run1_frac_median_ge_0.5": f1 is not None and f1 >= GATE_FRAC,
         "run2_frac_median_within_0.05_of_run1": (
             f1 is not None and f2 is not None and abs(f1 - f2) <= GATE_FRAC_DIFF + 1e-9
         ),
-        "no_two_cells_merged": all(
-            ok(n) and not m(n)["two_cells_merged"] for n in CLICK_RUNS
+        "no_two_cells_merged_on_pixels": all(
+            ok(n) and m(n)["n_merged_label_frames"] == 0 for n in CLICK_RUNS
         ),
     }
     g["all_pass"] = all(g.values())
@@ -457,17 +499,20 @@ def headline(runs: dict) -> dict:
         out[name].update(
             {
                 "n_cells_clicked": m.get("n_cells_clicked"),
-                "n_in_prompt_labels": m.get("n_in_prompt_labels"),
+                "n_with_labels": m.get("n_with_labels"),
                 "frac_median": s.get("frac_median"),
                 "frac_mean": s.get("frac_mean"),
                 "iou_median": s.get("iou_median"),
                 "click_frame_iou_median": s.get("click_frame_iou_median"),
+                "frame0_iou_median": s.get("frame0_iou_median"),
+                "frame0_iou_n": s.get("frame0_iou_n"),
                 "text_frac_median": ts.get("frac_median"),
                 "text_frac_mean": ts.get("frac_mean"),
                 "text_iou_median": ts.get("iou_median"),
                 "text_click_frame_iou_median": ts.get("click_frame_iou_median"),
+                "text_frame0_iou_median": ts.get("frame0_iou_median"),
                 "head_to_head": m.get("head_to_head"),
-                "two_cells_merged": m.get("two_cells_merged"),
+                "n_merged_label_frames": m.get("n_merged_label_frames"),
                 "n_cells_found_again": m.get("n_cells_found_again"),
                 "n_cells_found_again_after_gap": m.get("n_cells_found_again_after_gap"),
                 "routing_fallback_n": m.get("routing_fallback_n"),

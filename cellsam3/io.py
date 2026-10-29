@@ -87,8 +87,10 @@ def read_points(path) -> np.ndarray:
     """`(N, 5)` float64 clicks `(cell, frame, y, x, label)` from a CSV file with a header.
 
     Columns are read by name, in any order: `cell`, `frame`, `y`, `x` are required, `label` is
-    optional (default 1). Any other column, or a missing required one, raises `ValueError`.
-    The values are not range-checked here; `track_video` does that against the movie.
+    optional (default 1). Any other column, or a missing required one, raises `ValueError`, and
+    so does a row with more or fewer fields than the header: a short row would get label 1
+    and an extra field would be dropped, both without a word. The values are not range-checked
+    here; `track_video` does that against the movie.
     """
     cols = ("cell", "frame", "y", "x", "label")
     with open(path, newline="", encoding="utf-8-sig") as f:
@@ -110,13 +112,18 @@ def read_points(path) -> np.ndarray:
         for line in reader:
             if not any(cell.strip() for cell in line):
                 continue
+            if len(line) != len(header):
+                raise ValueError(
+                    f"{Path(path).name}, line {reader.line_num}: {len(line)} fields, the "
+                    f"header has {len(header)} ({','.join(header)})"
+                )
             rec = dict(zip(header, line))
             try:
                 rows.append(
                     [float(rec[c]) for c in cols[:4]]
                     + [float(rec["label"]) if "label" in rec else 1.0]
                 )
-            except (KeyError, ValueError):
+            except ValueError:
                 raise ValueError(
                     f"{Path(path).name}, line {reader.line_num}: cannot read {line} as numbers"
                 ) from None

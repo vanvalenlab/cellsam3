@@ -299,12 +299,18 @@ result.report["prompts"]
 - A cell can have more than one click on a frame, and clicks on more than one frame.
 - All clicks of a cell on one frame must fit in one window. Clicks that are far apart raise
   `ValueError`, because they cannot be on one cell.
-- The function checks the clicks before it uses the model. A bad click causes a `ValueError`
-  that names the row.
+- The function checks each click (the cell id, the frame, the position and the label) before
+  it uses the model. A bad click causes a `ValueError` that names the row.
+- Two other errors come later, but before the function tracks: no window holds all the clicks
+  of a cell on a frame (the error names the cell and the frame), or a window gets more
+  clicked cells than its pool (the error names the window). The windows come from the
+  diameter. Thus, if the function estimates the diameter, these errors come after the
+  estimate, and the estimate uses the GPU.
 
 The CSV file has a header line. The columns are `cell`, `frame`, `y`, `x` and, if necessary,
-`label`, in any sequence. `cellsam3.read_points(path)` reads the file. It accepts a UTF-8 file
-with a byte order mark, as Excel writes it.
+`label`, in any sequence. Each row must have one value for each column. A row with more or
+fewer values causes a `ValueError` that names the line. `cellsam3.read_points(path)` reads the
+file. It accepts a UTF-8 file with a byte order mark, as Excel writes it.
 
 ```text
 cell,frame,y,x,label
@@ -328,10 +334,10 @@ cell,frame,y,x,label
   which windows get them: each window in which all these clicks are at least half a cell
   diameter from a seam. If no window qualifies, the window where the clicks are farthest from
   a seam gets them (a fallback window, listed in the report). If no window holds all the
-  clicks, the run stops with an error that names the cell and the frame (not the row). The
-  function tracks only the windows that get a click.
+  clicks, the run stops before it tracks, with an error that names the cell and the frame
+  (not the row). The function tracks only the windows that get a click.
 - A window has a pool of `max_num_objects` cells. If a window gets more clicked cells, the run
-  stops before it uses the GPU.
+  stops before it tracks, with an error that names the window.
 - A cell has the same id in all windows. Thus a cell in two windows is one track.
 - The function does not remove a clicked cell for its size. `min_area` and `min_area_canvas`
   do not apply.

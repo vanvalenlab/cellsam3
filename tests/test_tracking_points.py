@@ -152,6 +152,36 @@ def test_prompt_labels_for_sparse_cell_ids(tmp_path):
     assert len(list(out.glob("mask*.tif"))) == T
 
 
+BIG = 2**32 + 5  # an int32 array wraps it onto 5
+
+
+def test_huge_cell_ids_are_not_merged(capsys):
+    # cell BIG leaves the movie after frame 7: its loss is reported and printed under its id
+    frames = movie(lambda t: [a(t), b(t)] if t < 8 else [a(t)])
+    pts = [[5, 0, *a(0)], [BIG, 0, *b(0)]]
+    result = track_video(PointDemo(), frames, points=pts, **{**KW, "verbose": True})
+    assert set(result.prompt_labels) == {5, BIG}
+    (l5,), (lb,) = result.prompt_labels[5], result.prompt_labels[BIG]
+    assert l5 != lb and result.n_tracks == 2 and int(result.labels.max()) == 2
+    assert cell_frames(result, 5) == list(range(T))
+    assert cell_frames(result, BIG) == list(range(8))
+    rep = result.report["prompts"]
+    assert set(rep["per_cell"]) == {5, BIG}
+    assert rep["windows"] == {0: [5], 6: [BIG], 7: [BIG]}
+    assert [d["frame"] for d in rep["per_cell"][BIG]["lost"]] == [8, 8]
+    assert rep["per_cell"][5]["lost"] == []
+    for w, cell in ((0, 5), (6, BIG), (7, BIG)):
+        (p,) = rep["passes"][w]  # every first click is on frame 0: no reverse sweep
+        assert p["cells"] == [cell]
+    assert rep["passes"][6][0]["lost"] == {BIG: 8}
+    assert f"lost cell {BIG} at frame 8" in capsys.readouterr().out
+    # an error that the routing raises names the user's id
+    with pytest.raises(ValueError, match=f"cell {BIG}, frame 0: no window holds all 2"):
+        track_video(
+            PointDemo(), THREE, points=[[BIG, 0, 10, 10], [BIG, 0, 290, 290]], **KW
+        )
+
+
 def test_report_prompts_fields():
     # cell 1 is first clicked on frame 4 (the reverse sweep fills frames 0-3); cell 2 has
     # clicks on two frames, one of them refined by a negative click off the disc

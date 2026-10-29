@@ -689,11 +689,14 @@ def track_window_points(
     offload_state: bool = False,
     chunk_frames: int = 0,
     verbose: bool = True,
+    user_ids: dict[int, int] | None = None,
 ) -> Shard:
     """Track the clicked cells of one window, under `torch.no_grad()`.
 
     `clicks` is `{cell: [(t, wy, wx, label), ...]}` in window pixels (`Routing.per_window`).
     The positional order is that of `track_window`, so one out-of-memory retry calls either.
+    `user_ids` maps a cell to the id that the printed lines show: `run_sequence` tracks the
+    cells as 1..N, and the user knows them by their own ids.
     """
     import torch
 
@@ -708,6 +711,7 @@ def track_window_points(
             offload_state,
             chunk_frames,
             verbose,
+            user_ids or {},
         )
 
 
@@ -721,6 +725,7 @@ def _track_window_points(
     offload_state,
     chunk_frames,
     verbose,
+    user_ids,
 ) -> Shard:
     """Implementation of `track_window_points`.
 
@@ -767,8 +772,8 @@ def _track_window_points(
             f"window {index}: {len(cells)} clicked cells exceed the object pool "
             f"max_num_objects={pool}"
         )
-    n_seg = min(chunk_frames or T, T)
-    if n_seg < 2 and T > 1:
+    seg_len = min(chunk_frames or T, T)
+    if seg_len < 2 and T > 1:
         raise ValueError(
             f"window {index}: chunk_frames={chunk_frames} is too short; consecutive "
             f"segments share one frame, so a segment needs at least 2 frames"
@@ -874,7 +879,8 @@ def _track_window_points(
                 f"    window {index}: {'reverse' if reverse else 'forward'} pass from "
                 f"frame {orig(g)} lost "
                 + ", ".join(
-                    f"cell {c} at frame {orig(f)}" for c, f in sorted(lost.items())
+                    f"cell {user_ids.get(c, c)} at frame {orig(f)}"
+                    for c, f in sorted(lost.items())
                 ),
                 flush=True,
             )
@@ -885,7 +891,7 @@ def _track_window_points(
         seq = pils[::-1] if reverse else pils
         carry, a = {}, 0
         while True:
-            b = min(a + n_seg, T)
+            b = min(a + seg_len, T)
             seg = {}
             for c, by_frame in sweep_seeds.items():
                 for f, pts in by_frame.items():

@@ -262,8 +262,13 @@ def run_sequence(
     d_native = float(cfg.diameter)
     plan = plan_windows(H, W, d_native, target=cfg.target, overlap=cfg.overlap)
     routing = None if points is None else route(points, plan, d_native)
+    # Click-only mode tracks the cells as 1..N in id order (number k + 1 is `cell_ids[k]`), and
+    # the report maps them back: a user's id can be any size, and the canvases are int32 arrays
+    # indexed by id (2**32 + 5 would wrap onto cell 5). `route` sees the user's ids, so its
+    # errors name them.
+    cell_ids = None if points is None else sorted({int(c) for c in points[:, 0]})
     if routing is not None and routing.per_window:
-        # the GPU fitter never changes the pool, so fail before any GPU time
+        # the GPU fitter never changes the pool, so fail before any window is tracked
         w_full, cells = max(
             ((w, d) for w, d in routing.per_window.items()), key=lambda kv: len(kv[1])
         )
@@ -339,7 +344,7 @@ def run_sequence(
             )
         else:
             shards = _track_point_windows(
-                demo, frames, plan, routing, cfg, fit_info, verbose
+                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose
             )
     finally:
         demo.max_num_objects = built_pool
@@ -348,7 +353,7 @@ def run_sequence(
     if routing is not None:
         labels, rows, stats = _assemble_points(shards, plan, len(frames), cfg, verbose)
         prompts = _prompts_report(
-            points, routing, shards, rows, stats.pop("labels_of_id")
+            points, routing, shards, rows, stats.pop("labels_of_id"), cell_ids
         )
         missing = [c for c, v in prompts["per_cell"].items() if not v["labels"]]
         if missing:
@@ -521,22 +526,27 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
     return shards, capped_windows
 
 
-def _track_point_windows(demo, frames, plan, routing, cfg, fit_info, verbose):
+def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose):
     """Track the windows of `plan` that got a click -> shards, in window order.
 
-    The fit is the text path's: `fit_info` None (auto_fit off) tracks each window once as
-    configured; otherwise a window that runs out of GPU memory is retried with shorter passes.
-    There is no capped re-track: a window's pool holds only its clicked cells, and
-    `track_window_points` refuses a window with more of them than the pool.
+    The windows track cell `cell_ids[k]` as cell `k + 1`, so their ids, `local_to_obj` and
+    trails hold these numbers (`_prompts_report` maps them back). The fit is the text path's:
+    `fit_info` None (auto_fit off) tracks each window once as configured; otherwise a window
+    that runs out of GPU memory is retried with shorter passes. There is no capped re-track: a
+    window's pool holds only its clicked cells, and `track_window_points` refuses a window with
+    more of them than the pool.
     """
+    number = {c: k for k, c in enumerate(cell_ids, start=1)}
     kw = dict(
         offload_video=cfg.offload_video,
         offload_state=cfg.offload_state,
         verbose=verbose,
+        user_ids=dict(enumerate(cell_ids, start=1)),
     )
     shards = []
     for i in sorted(routing.per_window):
-        w, clicks = plan.windows[i], routing.per_window[i]
+        w = plan.windows[i]
+        clicks = {number[c]: rows for c, rows in routing.per_window[i].items()}
         if fit_info is None:
             sh = track_window_points(
                 demo, frames, w, clicks, i, chunk_frames=cfg.chunk_frames, **kw
@@ -560,13 +570,14 @@ def _track_point_windows(demo, frames, plan, routing, cfg, fit_info, verbose):
 def _assemble_points(shards, plan, n_frames, cfg, verbose):
     """The label volume of a click-only run -> `(labels, rows, stats)` of `assemble_labels`.
 
-    There is no stitch: local id `k + 1` of every window is the cell id `local_to_obj[k]`, so a
-    cell that two windows track is one global id, and `assemble` takes it from the window
-    where it is most interior, as on the text path. No clicked cell is dropped for its size
-    (both area floors 0): the user asked for that cell. `assemble_labels` never joins two ids,
-    and it holds a gap inside one cell open only up to `bridge_max_gap` frames; a longer gap
-    splits the cell into two labels, because the last mask of a lost cell is not a track.
-    `stats["labels_of_id"]` maps each cell id to its labels.
+    There is no stitch: local id `k + 1` of every window is the cell number `local_to_obj[k]`
+    (1..N, see `run_sequence`), so a cell that two windows track is one global id, and
+    `assemble` takes it from the window where it is most interior, as on the text path. No
+    clicked cell is dropped for its size (both area floors 0): the user asked for that cell.
+    `assemble_labels` never joins two ids, and it holds a gap inside one cell open only up to
+    `bridge_max_gap` frames; a longer gap splits the cell into two labels, because the last
+    mask of a lost cell is not a track. `stats["labels_of_id"]` maps each cell number to its
+    labels.
     """
     labels_map = {
         (s.index, k + 1): cell for s in shards for k, cell in enumerate(s.local_to_obj)
@@ -590,8 +601,8 @@ def _assemble_points(shards, plan, n_frames, cfg, verbose):
     )
 
 
-def _prompts_report(points, routing, shards, rows, labels_of_id) -> dict:
-    """`report["prompts"]` of a click-only run.
+def _prompts_report(points, routing, shards, rows, labels_of_id, cell_ids) -> dict:
+    """`report["prompts"]` of a click-only run, in the user's cell ids.
 
     `cells` and `clicks` count the input; `windows` maps each tracked window to its cells and
     `routing_fallback` lists the click groups that no window held half a cell from every seam
@@ -601,21 +612,33 @@ def _prompts_report(points, routing, shards, rows, labels_of_id) -> dict:
     pass, so this is not where the track ends) and `labels` (its CTC labels in time order; `[]`
     when the cell has no mask on any frame). `passes` maps each tracked window to its
     `Shard.init_trail`.
+
+    The shards and `labels_of_id` hold cell numbers: number `k + 1` is `cell_ids[k]`.
     """
+    user = dict(enumerate(cell_ids, start=1))
     n_frames_of = {int(lab): int(e) - int(b) + 1 for lab, b, e, _ in rows.tolist()}
     first = {}
     for c, t in points[:, :2].astype(int).tolist():
         first[c] = min(first.get(c, t), t)
     lost = {c: [] for c in first}
+    passes = {}
     for s in shards:
+        passes[s.index] = []
         for p in s.init_trail:
+            passes[s.index].append(
+                {
+                    **p,
+                    "cells": [user[c] for c in p["cells"]],
+                    "lost": {user[c]: f for c, f in p["lost"].items()},
+                }
+            )
             for c, f in p["lost"].items():
-                lost[c].append(
+                lost[user[c]].append(
                     {"window": s.index, "sweep": p["sweep"], "frame": int(f)}
                 )
     per_cell = {}
-    for c in sorted(first):
-        labs = list(labels_of_id.get(c, []))
+    for k, c in enumerate(cell_ids, start=1):
+        labs = list(labels_of_id.get(k, []))
         per_cell[c] = {
             "first_click": first[c],
             # a cell's labels are runs of one id, so their frames never overlap
@@ -631,5 +654,5 @@ def _prompts_report(points, routing, shards, rows, labels_of_id) -> dict:
         },
         "routing_fallback": list(routing.fallback),
         "per_cell": per_cell,
-        "passes": {s.index: s.init_trail for s in shards},
+        "passes": passes,
     }

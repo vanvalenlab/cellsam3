@@ -83,9 +83,10 @@ class Routing:
 
     `per_window`: window index -> {cell: [(t, wy, wx, label)]} in window pixels, rows sorted by
     `t` and in input order on one frame. A window holds only the frames on which the cell was
-    routed to it, so it can hold some of a cell's click frames and not others. `fallback`: one `{"cell", "frame", "window",
-    "seam_distance"}` entry per (cell, frame) with no window that holds all its clicks at least
-    half a cell from every seam; it went to the window where they are farthest from a seam.
+    routed to it, so it can hold some of a cell's click frames and not others. `fallback`: one
+    `{"cell", "frame", "window", "seam_distance"}` entry per (cell, frame) with no window that
+    holds all its clicks at least half a cell from every seam; it went to the window where they
+    are farthest from a seam.
     """
 
     per_window: dict[int, dict[int, list[tuple[int, float, float, int]]]]

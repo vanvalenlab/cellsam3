@@ -153,9 +153,11 @@ def track_video(
     (an integer >= 1), `frame` counts after `limit_frames`, `y` and `x` are native pixels, and
     label 1 is on the cell, 0 off it. Then only the clicked cells are tracked, forward from
     each cell's first click and backward to frame 0, and `result.prompt_labels` maps each cell
-    to its labels (`sequence.run_sequence`). The clicks are checked before any model call, and
-    a bad one raises `ValueError` naming it. The text prompt is needed only when the diameter
-    is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
+    to its labels (`sequence.run_sequence`). Each click is checked before any model call, and
+    a bad one raises `ValueError` naming its row. The routing (clicks that no window holds,
+    named by cell and frame) and the window pool are checked when the windows are planned:
+    after the diameter estimate, before tracking. The text prompt is needed only when the
+    diameter is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
 
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
     1000 frames of 1024 x 1024).

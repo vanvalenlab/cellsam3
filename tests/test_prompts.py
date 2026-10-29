@@ -227,3 +227,15 @@ def test_read_points_duplicate_column_raises(tmp_path):
     f.write_text("cell,frame,y,x,y\n1,0,5,6,7\n")
     with pytest.raises(ValueError, match="duplicate column 'y'"):
         read_points(f)
+
+
+def test_read_points_row_with_a_wrong_field_count_raises(tmp_path):
+    # a short row must not get label 1, and an extra field must not be dropped
+    f = tmp_path / "p.csv"
+    f.write_text("cell,frame,y,x,label\n1,0,5,6,1\n2,0,7,8\n")
+    with pytest.raises(ValueError, match="p.csv, line 3: 4 fields, the header has 5"):
+        read_points(f)
+    g = tmp_path / "q.csv"
+    g.write_text("cell,frame,y,x\n1,0,5,6,0\n")
+    with pytest.raises(ValueError, match="q.csv, line 2: 5 fields, the header has 4"):
+        read_points(g)
