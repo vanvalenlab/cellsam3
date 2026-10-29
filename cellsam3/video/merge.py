@@ -15,8 +15,10 @@ CLIP_COVER = 0.5
 #: cell, not a new fragment of the clicked cell.
 CLIP_MIN_FRAMES = 3
 
-#: ... and only when the auto mask is at least this fraction of the clicked mask's area: a
-#: detected cell, not a fragment or a lasting detector split of the clicked cell.
+#: ... and only when the auto mask is at least this fraction of the cell's size (the area of the
+#: cell's matched auto mask on that frame, else of its clicked mask): a detected cell, not a
+#: fragment of the clicked cell. The size is not the clicked mask's area when the cell has a
+#: match, so a leak several times the cell's size still protects a neighbour.
 CLIP_MIN_AREA = 0.25
 
 _INT32_MAX = int(np.iinfo(np.int32).max)
@@ -33,24 +35,28 @@ def merge_click_volume(
     kept auto masks that a clicked cell took. The rules, per frame (spec Part 2, step 3):
 
     - Match, one to one: each cell has at most one matched auto id and each auto id matches at
-      most one cell. The order fixes who wins: (1) a track handed over to a cell in a gap
-      (below) is that cell's match; (2) a cell keeps its match of the previous frame while its
-      clicked mask covers at least `CLIP_COVER` of it, also when the IoU falls because the
-      clicked mask grew over a neighbour; (3) the other cells take the auto ids with IoU >=
-      `iou_thresh` that no cell matched, best IoU first, ties to the lower cell number, then
-      to the lower auto id. A matched auto mask is the same cell: it is dropped on that frame.
-      Other auto masks that a clicked mask touches are kept.
+      most one cell. The order fixes who wins: (1) a cell keeps its match of the previous frame
+      while its clicked mask covers at least `CLIP_COVER` of it, also when the IoU falls
+      because the clicked mask grew over a neighbour; (2) the other cells take the auto ids
+      with IoU >= `iou_thresh` that no cell matched, best IoU first, ties to the lower cell
+      number, then to the lower auto id. A track handed over to a cell in a gap (below) counts
+      as that cell's match while the hand-over holds: (2) cannot take it, because an IoU >=
+      `iou_thresh` with another cell ends the hand-over first. A matched auto mask is the same
+      cell: it is dropped on that frame. Other auto masks that a clicked mask touches are kept.
     - The clicked masks are pasted on top, except where a clicked mask covers at least
       `CLIP_COVER` of a kept auto mask, that auto id was present on at least `CLIP_MIN_FRAMES`
-      earlier frames, and that auto mask is at least `CLIP_MIN_AREA` of the clicked mask's
-      area. That auto mask is a detected cell that the clicked mask grew over, so its pixels
-      stay and the clicked mask is clipped there. A hand-over track is a kept auto mask too.
+      earlier frames, and that auto mask is at least `CLIP_MIN_AREA` of the cell's size (the
+      area of the cell's matched auto mask, else of its clicked mask). That auto mask is a
+      detected cell that the clicked mask grew over, so its pixels stay and the clicked mask
+      is clipped there. A hand-over track is a kept auto mask too.
     - An auto id that is kept again after a drop gets a new id from that frame, so one auto id
       never holds two cells.
     - Hand-over: when a cell is present on `t` and absent on `t + 1`, its match on `t`
-      continues under the cell number until the click track comes back or the auto id ends.
-      This is done at the start of each gap. On the frame where the cell comes back, the
-      hand-over ends: the track is dropped if it matches the cell again, else it gets a new id.
+      continues under the cell number until the click track comes back, the auto id ends, or
+      the auto mask has IoU >= `iou_thresh` with another clicked cell (the track has switched
+      to that cell, and the click wins). This is done at the start of each gap. On the frame
+      where a hand-over ends, the normal match applies: the track is dropped if a cell
+      matches it, else it gets a new id.
 
     Cells keep their numbers. Auto id `a` becomes `a + offset`, where `offset` is the largest
     cell number (at least `n_cells`, so a cell with no mask on any frame still owns its number),
@@ -117,7 +123,12 @@ def _merge(auto, clicks, iou_thresh, offset, auto_max, stats):
         for c in cells:
             if c in handed:  # the click track is back: the hand-over ends
                 out_id[handed.pop(c)] = None
-        taken = {a: c for c, a in handed.items()}
+        # the handed-over track has switched to another clicked cell: the hand-over ends. So
+        # no other cell can take a track while it is handed over, with no reservation here.
+        hit = set(pa[iou >= iou_thresh].tolist())
+        for c in [c for c, a in handed.items() if a in hit]:
+            out_id[handed.pop(c)] = None
+        taken = {}
         match = {}
         for c in cells:
             if (prev.get(c), c) in covered:
@@ -132,8 +143,13 @@ def _merge(auto, clicks, iou_thresh, offset, auto_max, stats):
             if c not in match and a not in taken:
                 match[c] = a
                 taken[a] = c
+        m_cell = np.fromiter(match, np.intp, len(match))
+        m_auto = np.fromiter(match.values(), np.intp, len(match))
         drop = np.zeros(auto_max + 1, bool)
-        drop[np.fromiter(match.values(), np.intp, len(match))] = True
+        drop[m_auto] = True
+        # a cell's size: the area of its matched auto mask, else of its clicked mask
+        size = area_c.copy()
+        size[m_cell] = area_a[m_auto]
 
         present = np.flatnonzero(area_a[1:]) + 1
         lut = np.zeros(auto_max + 1, "int32")
@@ -160,7 +176,7 @@ def _merge(auto, clicks, iou_thresh, offset, auto_max, stats):
             cover
             & ~drop[pa]
             & (seen[pa] >= CLIP_MIN_FRAMES)
-            & (area_a[pa] >= CLIP_MIN_AREA * area_c[pc])
+            & (area_a[pa] >= CLIP_MIN_AREA * size[pc])
         )
         if clip.any():
             paste.flat[pos[np.isin(key, keys[clip])]] = False
