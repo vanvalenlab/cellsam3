@@ -176,3 +176,53 @@ def test_track_movie_needs_the_channel_before_building_a_model(tmp_path):
             verbose=False,
         )
     assert demo.n_init == 0 and not (tmp_path / "o").exists()
+
+
+def test_track_movie_cli_points(tmp_path, movie):
+    path, _ = movie
+    csv = tmp_path / "clicks.csv"
+    # cell A of blob_frames; B is not clicked
+    csv.write_text("cell,frame,y,x\n4,0,40,30\n")
+    out = tmp_path / "out"
+    argv = ["--input", str(path), "--output", str(out), *REQ, "--diameter", "12"]
+    argv += ["--points", str(csv), "--report", str(tmp_path / "r.json")]
+    rc = run.main_movie(argv, prog="cellsam3 track-movie", demo=fk.PointDemo())
+    assert rc == 0
+    rep = json.loads((out / "report.json").read_text())
+    assert (
+        rep["prompts"]["cells"] == 1 and rep["prompts"]["per_cell"]["4"]["frames"] == 10
+    )
+    labels = tifffile.imread(out / "labels.tif")
+    assert set(np.unique(labels).tolist()) == {0, 1} and labels[0, 40, 30] == 1
+    assert labels[0, 90, 90] == 0  # cell B
+    saved = json.loads((tmp_path / "r.json").read_text())
+    assert saved["report"]["prompts"]["per_cell"]["4"]["labels"] == [1]
+
+
+@pytest.mark.parametrize("command", ["track", "track-movie"])
+def test_points_flag_reaches_the_runner_as_an_array_or_none(
+    tmp_path, monkeypatch, command
+):
+    seen = {}
+
+    def fake(inp, out, weights, cfg, lineage, **kw):
+        seen.update(kw)
+        return {"ok": True}
+
+    csv = tmp_path / "clicks.csv"
+    csv.write_text("cell,frame,y,x,label\n2,3,10.5,20,1\n2,3,12,22,0\n")
+    if command == "track":
+        monkeypatch.setattr("cellsam3.video.run.track", fake)
+        seq = tmp_path / "mydata" / "01"
+        seq.mkdir(parents=True)
+        argv = ["--input", str(seq), "--output", "o", *REQ, "--diameter", "12"]
+        main = run.main
+    else:
+        monkeypatch.setattr("cellsam3.video.run.track_movie", fake)
+        argv = ["--input", "m.tif", "--output", "o", *REQ]
+        main = run.main_movie
+    assert main([*argv, "--points", str(csv)]) == 0
+    assert seen["points"].tolist() == [[2, 3, 10.5, 20, 1], [2, 3, 12, 22, 0]]
+    assert main(argv) == 0 and seen["points"] is None
+    with pytest.raises(FileNotFoundError):
+        main([*argv, "--points", str(tmp_path / "missing.csv")])

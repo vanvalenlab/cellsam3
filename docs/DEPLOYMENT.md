@@ -158,7 +158,7 @@ The full signature is:
 
 ```python
 track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, config=None,
-            lineage=None, lineage_config=None, verbose=True, **overrides)
+            lineage=None, lineage_config=None, points=None, verbose=True, **overrides)
 ```
 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
@@ -174,6 +174,8 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   checkpoint, every track has parent 0. `lineage_config` is a `LineageConfig`.
 - The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
   the run, the model gets its initial pool again.
+- `points` gives clicks. Then the function tracks only the clicked cells (see
+  [Track the cells you click](#track-the-cells-you-click)).
 
 Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 `Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
@@ -266,6 +268,149 @@ need approximately 4 GB as int32. The CLI has the same cost.
 
 For GPU memory, read [Which GPU do I need](#which-gpu-do-i-need).
 
+### Track the cells you click
+
+You can select the cells to track with clicks (point prompts). Then the tracker tracks only the
+clicked cells. It does not track the other cells.
+
+```python
+import cellsam3
+from cellsam3.video import track_video
+
+points = cellsam3.read_points("clicks.csv")        # (N, 5): cell, frame, y, x, label
+result = track_video(demo, frames, points=points, cell_diameter=23.3)
+result.labels           # (T, H, W) int32, the clicked cells only
+result.prompt_labels    # {cell: [CTC labels]}, in time order
+result.report["prompts"]
+```
+
+#### The clicks
+
+- `points` is an `(N, 5)` array of `(cell, frame, y, x, label)`, or an `(N, 4)` array without
+  `label`. Then `label` is 1.
+- `cell` is your id for the cell: an integer of 1 or more. The ids can have gaps, for example
+  7 and 70000.
+- `frame` is the frame index, from 0. With `limit_frames`, it must be less than `limit_frames`.
+- `y` and `x` are the row and the column in native pixels. A fraction is permitted.
+- `label` 1 puts the point on the cell. `label` 0 puts the point on the background, near the
+  cell.
+- On each frame where a cell has clicks, at least one click must have `label` 1. A click with
+  `label` 0 only refines the clicks with `label` 1 on the same frame.
+- A cell can have more than one click on a frame, and clicks on more than one frame.
+- All clicks of a cell on one frame must fit in one window. Clicks that are far apart raise
+  `ValueError`, because they cannot be on one cell.
+- The function checks each click (the cell id, the frame, the position and the label) before
+  it uses the model. A bad click causes a `ValueError` that names the row.
+- Two other errors come later, but before the function tracks: no window holds all the clicks
+  of a cell on a frame (the error names the cell and the frame), or a window gets more
+  clicked cells than its pool (the error names the window). The windows come from the
+  diameter. Thus, if the function estimates the diameter, these errors come after the
+  estimate, and the estimate uses the GPU.
+
+The CSV file has a header line. The columns are `cell`, `frame`, `y`, `x` and, if necessary,
+`label`, in any sequence. Each row must have one value for each column. A row with more or
+fewer values causes a `ValueError` that names the line. `cellsam3.read_points(path)` reads the
+file. It accepts a UTF-8 file with a byte order mark, as Excel writes it.
+
+```text
+cell,frame,y,x,label
+1,0,120.5,88,1
+1,0,126,95,0
+2,40,300,410,1
+```
+
+#### The text prompt and the diameter
+
+- The tracker does not use a text prompt for the clicked cells.
+- The diameter estimate uses the text detector. Thus `text_prompt` is necessary only when the
+  function estimates the diameter. With `cell_diameter` or a preset, you can omit
+  `text_prompt`.
+
+#### How the run works
+
+- The function tracks each clicked cell forward, from its first click to the last frame. It
+  also tracks the cell backward, from its first click to frame 0.
+- The function decides for each cell and frame (all the clicks of that cell on that frame)
+  which windows get them: each window in which all these clicks are at least half a cell
+  diameter from a seam. If no window qualifies, the window where the clicks are farthest from
+  a seam gets them (a fallback window, listed in the report). If no window holds all the
+  clicks, the run stops before it tracks, with an error that names the cell and the frame
+  (not the row). The function tracks only the windows that get a click.
+- A window has a pool of `max_num_objects` cells. If a window gets more clicked cells, the run
+  stops before it tracks, with an error that names the window.
+- A cell has the same id in all windows. Thus a cell in two windows is one track.
+- The function does not remove a clicked cell for its size. `min_area` and `min_area_canvas`
+  do not apply.
+- The run uses the same GPU fit and the same out-of-memory retry as a run with a text prompt
+  (see [Which GPU do I need](#which-gpu-do-i-need)).
+
+#### The labels
+
+- `result.labels` has the CTC labels 1, 2, 3 and so on, not your cell ids. Use
+  `result.prompt_labels` to find the labels of a cell.
+- If a cell has no mask on some frames, the function fills a gap of `bridge_max_gap` frames
+  (default 8) or less with the last mask. A longer gap stays empty, and the cell gets one more
+  label after the gap.
+- The function never joins two cells into one track.
+- A cell that has no mask on any frame gets `[]`. The run prints a warning for it.
+- Lineage runs as with a text prompt, if you give a checkpoint. If lineage changes a label,
+  `result.prompt_labels` shows the new label.
+
+#### The report
+
+`result.report["prompts"]` has these fields:
+
+| field | contents |
+|---|---|
+| `cells`, `clicks` | the number of clicked cells and the number of clicks |
+| `windows` | `{window: [cells]}`: each window that got clicks, and its cells |
+| `routing_fallback` | the clicks of a cell on a frame that no window held at half a diameter from each seam. Each entry has `cell`, `frame`, `window` (the window that got the clicks) and `seam_distance` |
+| `per_cell` | `{cell: {first_click, frames, lost, labels}}`: the frame of the first click, the number of frames with a mask, the losses and the CTC labels in time order |
+| `passes` | `{window: [pass]}`: each tracker pass, with `sweep` (`forward` or `reverse`), `segment`, `group_frame`, `cells` and `lost` |
+
+`per_cell[cell]["lost"]` has one entry `{window, sweep, frame}` for each pass that lost the
+cell. `frame` is the first frame of that pass on which the cell has no mask. The tracker can
+find the cell again later in the same pass. Thus, use `frames` and `labels` to see where the
+cell is in the result. In `report.json` the keys of `windows`, `per_cell` and `passes` are
+strings, because JSON keys are strings.
+
+#### On the command line
+
+Give `--points FILE.csv` to `cellsam3 track` or `cellsam3 track-movie`:
+
+```bash
+cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
+    --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
+    --channel 0 --diameter 23.3 --points clicks.csv
+```
+
+`--prompt` is necessary only when the command estimates the diameter. The command writes the
+`prompts` fields in `report.json` (`track-movie`) and in the `--report` file.
+
+#### Limits
+
+- A cell that moves out of all windows that got its click is lost. Click it again on a later
+  frame, at its new position.
+- Each window tracks a cell backward only from the cell's first click in that window. When a
+  later click goes only to windows that also got an earlier click of the cell, the frames
+  between the loss and the later click stay empty. A later click in a new window fills them
+  backward.
+- A cell that is lost and found again can split into two labels. This occurs when the gap is
+  longer than `bridge_max_gap` frames.
+- There are no daughter cells: the tracker starts no new track. The track of a clicked cell
+  ends when the cell divides. Lineage normally finds no parents in this mode.
+- The mask of a clicked cell can grow over an adjacent cell, most often a sister cell soon
+  after a division. The ids do not merge, but on those frames one label covers two cells. On
+  `Fluo-N2DL-HeLa/01` this occurred for 2 of 35 cells clicked on frame 45 (5 frames), and for
+  0 of 43 cells clicked on frame 0. Click the two sisters on the same frame, or use text
+  tracking for dense, dividing cells.
+- The time increases with the number of clicked cells, because the tracker keeps one state for
+  each clicked cell.
+- A window gets one tracker pass for each different first-click frame of its cells. Clicks on
+  the same frame are thus the fastest.
+- The labels are renumbered. Use `result.prompt_labels` (or `per_cell[cell]["labels"]` in the
+  report) to find your cells.
+
 ## Command line
 
 The package installs one command, `cellsam3`. It has four subcommands.
@@ -319,6 +464,7 @@ folder, runs the same code as `track_video` and writes the result with `write_ct
 | `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of device 0) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
+| `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)) |
 | `--work-dir` | not used; accepted for old command lines |
 | `--report` | write the config and the run report (JSON) to this path |
 
@@ -358,8 +504,8 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-bias`, `--diameter`,
 `--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
-`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload` and `--report`. It has no
-`--dataset` and no `--work-dir`. These flags are different or new:
+`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points` and `--report`. It
+has no `--dataset` and no `--work-dir`. These flags are different or new:
 
 | flag | meaning |
 |---|---|

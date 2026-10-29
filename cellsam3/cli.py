@@ -2,10 +2,10 @@ r"""Command-line entry point for CellSAM3 inference.
 
     cellsam3 segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
     cellsam3 track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-        --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage.pt] [--dataset NAME]
+        --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage.pt] [--dataset NAME] [--points FILE.csv]
     cellsam3 track-movie MOVIE.tif OUT_DIR --weights ckpt_final_step03500.pt \
         --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt [--channel 0] \
-        [--diameter auto|F] [--prompt wholecell|nuclear] [--overlay]
+        [--diameter auto|F] [--prompt wholecell|nuclear] [--overlay] [--points FILE.csv]
     cellsam3 manifest
 
 `track` reads a CTC folder of t*.tif frames; `track-movie` reads one TIFF or .npy movie and writes

@@ -8,6 +8,7 @@
 
 Without `cell_diameter` (and no CTC preset) the diameter is measured from the frames by the
 detector (`estimate_diameter`); pass `cell_diameter=` when that fails, e.g. on a sparse field.
+`track_video(demo, frames, points=P, cell_diameter=d)` tracks only the cells clicked in `P`.
 
 For a CTC folder of `t*.tif` frames: `cellsam3 track ...`, `python -m cellsam3.video.run` or
 `cellsam3.video.track(...)`. For one TIFF or `.npy` movie: `cellsam3 track-movie ...`, or

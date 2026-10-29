@@ -34,6 +34,16 @@ cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
     --channel 0 --prompt wholecell --overlay
 ```
 
+Track only the cells that you click. The CSV has the columns `cell,frame,y,x[,label]`; on the
+command line, give `--points clicks.csv` (see
+[Track the cells you click](docs/DEPLOYMENT.md#track-the-cells-you-click)):
+
+```python
+points = cellsam3.read_points("clicks.csv")
+result = track_video(demo, frames, points=points, cell_diameter=23.3)  # the clicked cells only
+result.prompt_labels                                                    # {cell: [CTC labels]}
+```
+
 Segment one image:
 
 ```python

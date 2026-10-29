@@ -13,6 +13,7 @@ masks that look like a result, so a movie with several channels and no `channel`
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +81,53 @@ def read_movie(
             flush=True,
         )
     return out
+
+
+def read_points(path) -> np.ndarray:
+    """`(N, 5)` float64 clicks `(cell, frame, y, x, label)` from a CSV file with a header.
+
+    Columns are read by name, in any order: `cell`, `frame`, `y`, `x` are required, `label` is
+    optional (default 1). Any other column, or a missing required one, raises `ValueError`, and
+    so does a row with more or fewer fields than the header: a short row would get label 1
+    and an extra field would be dropped, both without a word. The values are not range-checked
+    here; `track_video` does that against the movie.
+    """
+    cols = ("cell", "frame", "y", "x", "label")
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = [h.strip() for h in next(reader, [])]
+        for h in header:
+            if header.count(h) > 1:
+                raise ValueError(f"{Path(path).name}: duplicate column {h!r}")
+        unknown = [h for h in header if h not in cols]
+        if unknown:
+            raise ValueError(
+                f"{Path(path).name}: unknown column {unknown[0]!r}; "
+                f"expected {', '.join(cols)}"
+            )
+        missing = [c for c in cols[:4] if c not in header]
+        if missing:
+            raise ValueError(f"{Path(path).name}: missing column {missing[0]!r}")
+        rows = []
+        for line in reader:
+            if not any(cell.strip() for cell in line):
+                continue
+            if len(line) != len(header):
+                raise ValueError(
+                    f"{Path(path).name}, line {reader.line_num}: {len(line)} fields, the "
+                    f"header has {len(header)} ({','.join(header)})"
+                )
+            rec = dict(zip(header, line))
+            try:
+                rows.append(
+                    [float(rec[c]) for c in cols[:4]]
+                    + [float(rec["label"]) if "label" in rec else 1.0]
+                )
+            except ValueError:
+                raise ValueError(
+                    f"{Path(path).name}, line {reader.line_num}: cannot read {line} as numbers"
+                ) from None
+    return np.array(rows, dtype=np.float64).reshape(-1, 5)
 
 
 def _in_memory(a) -> np.ndarray:

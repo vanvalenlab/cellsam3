@@ -17,6 +17,7 @@ _LAZY = {
     "load_model": "cellsam3.model",
     "segment": "cellsam3.model",
     "read_movie": "cellsam3.io",
+    "read_points": "cellsam3.io",
 }
 
 
@@ -32,4 +33,4 @@ def __dir__():
     return sorted(list(globals()) + list(_LAZY))
 
 
-__all__ = ["__version__", "load_model", "read_movie", "segment"]
+__all__ = ["__version__", "load_model", "read_movie", "read_points", "segment"]
