@@ -306,9 +306,11 @@ renumbers).
 ## Docs
 
 `docs/DEPLOYMENT.md`: a section "Track the cells you click" (API, CSV, CLI, what the report
-says, limits: a cell that leaves every window that got its click is lost; the frames between
-a loss and a later click of the same cell stay empty (the reverse sweep starts only at first
-clicks); no daughters in click-only mode, and a clicked cell's track ends when it divides;
+says, limits: a cell that leaves every window that got its click is lost; each window tracks a
+cell backward only from the cell's first click in that window, so when a later click goes
+only to windows that also got an earlier click of the cell, the frames between the loss and
+the later click stay empty (a later click in a new window fills them backward); no daughters
+in click-only mode, and a clicked cell's track ends when it divides;
 time grows with the number of clicked cells; one pass per distinct first-click frame;
 labels are renumbered, so use `prompt_labels`). `README.md`: a three-line
 example. ASD-STE100 style, as the existing docs.
