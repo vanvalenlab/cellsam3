@@ -410,9 +410,39 @@ def test_detect_replaces_a_found_cell_with_the_click():
     assert result.n_tracks == text.n_tracks
     merge = result.report["prompts"]["merge"]
     assert merge["auto_dropped"] == T and merge["cells_added"] == []
-    assert merge["auto_split"] == 0 and merge["handed_over"] == {}
+    assert merge["auto_split"] == 0 and merge["handed_over"] == []
     # the click track has the text track's pixels here, so every track is the text run's
     assert track_masks(result) == track_masks(text)
+    # clicked on frame 0, the cell has no text frames before its first match to adopt
+    assert result.report["prompts"]["per_cell"][4]["adopted_text_track"] is None
+
+
+def test_detect_late_click_on_a_found_cell_adopts_its_text_track():
+    # the text track follows disc a from frame 0 and the click is on frame 5: the cell keeps the
+    # text track's frames 0-4 under its id, one track (before adoption: two unlinked labels,
+    # and `prompt_labels` named only the second)
+    frames = detect_movie(a, b, c)
+    text = track_video(MissDemo(), frames, **DKW)
+    pts = [[4, 5, *a(5)]]
+    result = track_video(MissDemo(), frames, points=pts, detect=True, **DKW)
+    (lab,) = result.prompt_labels[4]
+    for t in range(T):
+        assert ((result.labels[t] == lab) == fk.disc(SIZE, *a(t), 5)).all()
+    assert cell_frames(result, 4) == list(range(T))
+    assert result.n_tracks == text.n_tracks and track_masks(result) == track_masks(text)
+    cell = result.report["prompts"]["per_cell"][4]
+    assert cell["adopted_text_track"] == [0, 4] and cell["frames"] == T
+    merge = result.report["prompts"]["merge"]
+    assert merge["auto_dropped"] == T - 5 and merge["cells_added"] == []
+    assert set(merge) == {
+        "auto_dropped",
+        "auto_split",
+        "clipped",
+        "hand_overs",
+        "handed_over",
+        "cells_added",
+        "conflict_px",
+    }
 
 
 def j(t):
@@ -426,7 +456,8 @@ def test_detect_report_merge_uses_user_ids():
     result = track_video(MissDemo(), frames, points=pts, detect=True, **DKW)
     merge = result.report["prompts"]["merge"]
     assert merge["cells_added"] == [7]  # the square: no text track to match
-    assert list(merge["handed_over"]) == [70000] and merge["hand_overs"] == 1
+    # the cells that a text track continued, in user ids, and the count of hand-overs
+    assert merge["handed_over"] == [70000] and merge["hand_overs"] == 1
     assert "offset" not in merge
     assert set(result.prompt_labels) == {7, 70000}
     assert set(result.report["prompts"]["per_cell"]) == {7, 70000}
@@ -520,6 +551,8 @@ def test_detect_tracks_a_clicked_daughter_forward_only():
     assert prompts["sweeps"] == "forward"
     assert {p["sweep"] for ps in prompts["passes"].values() for p in ps} == {"forward"}
     assert prompts["merge"]["auto_dropped"] == 0
+    # the cell matched no text track, so it adopted none
+    assert prompts["per_cell"][9]["adopted_text_track"] is None
     # click-only mode still sweeps backward, into the mother
     only = track_video(MissDemo(), frames, points=pts, **KW)
     (only_lab,) = only.prompt_labels[9]
@@ -527,6 +560,7 @@ def test_detect_tracks_a_clicked_daughter_forward_only():
     for t in range(6):
         assert ((only.labels[t] == only_lab) == fk.disc(SIZE, *mother, 5)).all()
     assert "sweeps" not in only.report["prompts"]
+    assert "adopted_text_track" not in only.report["prompts"]["per_cell"][9]
 
 
 class OOMOnceDemo(MissDemo):
@@ -548,13 +582,17 @@ class OOMOnceDemo(MissDemo):
 
 
 def test_detect_report_tags_retries_and_times_the_text_assembly():
-    pts = [[1, 0, *a(0)]]
+    # clicked on frame 3: a backward sweep would have frames to track
+    pts = [[1, 3, *a(3)]]
     result = track_video(OOMOnceDemo(), THREE, points=pts, detect=True, **DKW)
     # window 0 is a text window and a click window: the path tells the two retries apart
     assert result.report["fit"]["oom_retries"] == [
         {"window": 0, "frames_per_pass": 8, "path": "text"},
         {"window": 0, "frames_per_pass": 8, "path": "click"},
     ]
+    # the retried click window is tracked forward only too: `reverse=False` reaches the retry
+    passes = result.report["prompts"]["passes"]
+    assert {p["sweep"] for ps in passes.values() for p in ps} == {"forward"}
     seconds = result.report["seconds"]
     assert list(seconds) == ["track", "text_assemble", "assemble", "total"]
     # the text-only and click-only reports do not change

@@ -4,12 +4,14 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 
+from cellsam3.video.assemble import assemble_labels
 from cellsam3.video.merge import (
     CLIP_COVER,
     CLIP_MIN_AREA,
     CLIP_MIN_FRAMES,
     merge_click_volume,
 )
+from cellsam3.video.sequence import _Unbridged
 
 SIDE = 64
 
@@ -52,6 +54,27 @@ def merge(auto, clicks, *, iou_thresh=0.5, n_cells=None):
     return out, conflicts, stats
 
 
+def merged_labels(auto, clicks, *, n_cells=None, gap=8, move=10.0):
+    """The merge and `assemble_labels` with the arguments of `run_sequence(detect=True)` ->
+    `(labels, rows as tuples, assemble stats, merge stats)`."""
+    if n_cells is None:
+        n_cells = int(clicks.max())
+    canvases, ms = merge_click_volume(auto, clicks, iou_thresh=0.5, n_cells=n_cells)
+    labels, rows, st = assemble_labels(
+        canvases,
+        auto.shape,
+        bridge_max_gap=gap,
+        bridge_max_move=move,
+        verbose=False,
+        fill_max_gap=gap,
+        fill_max_gap_ids=set(range(1, n_cells + 1)),
+        trace_ids=True,
+        no_bridge_ids=_Unbridged(ms["offset"], int(auto.max()), ms["dropped_ids"]),
+        join_ids=ms["join_ids"],
+    )
+    return labels, [tuple(r) for r in rows.tolist()], st, ms
+
+
 # ------------------------------------------------------------------ spec cases -----------
 def test_missed_cell_is_added():
     T = 6
@@ -87,6 +110,8 @@ def test_found_cell_replaced_no_duplicate():
     assert stats["auto_split"] == 0 and stats["handed_over"] == {}
     # a dropped mask is the same cell, not a conflict
     assert conflicts == [0] * T
+    # the cell takes the auto track on the track's first frame: no earlier frames to adopt
+    assert (stats["join_ids"], stats["adopted"], stats["dropped_ids"]) == ({}, {}, {2})
 
 
 def test_auto_track_switching_to_a_neighbour_is_split():
@@ -601,6 +626,113 @@ def test_clip_needs_half_of_the_auto_mask(cover, clipped):
     assert (out[t][leak] == (3 if clipped else 1)).all()
     assert (out[t][b & ~leak] == 3).all()
     assert conflicts[t] == (0 if clipped else int(leak.sum()))
+
+
+# ------------------------------------------------- adoption and dropped pieces -----------
+def test_click_after_a_text_track_starts_adopts_it():
+    # the text track follows the cell from frame 0, and the cell is clicked on frame 5: the cell
+    # keeps the text track's frames 0-4 and is one track (final review, E1)
+    T = 12
+    x = disc(30, 30, 6)
+    auto = paint(T, {1: on(x, range(T))})
+    clicks = paint(T, {1: on(x, range(5, T))})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["join_ids"] == {2: 1} and ms["adopted"] == {1: [0, 4]}
+    assert rows == [(1, 0, T - 1, 0)] and st["labels_of_id"] == {1: [1]}
+    assert all(((labels[t] == 1) == x).all() for t in range(T))
+
+
+def test_text_dropout_on_the_click_frame_is_adopted():
+    # the text track misses the cell on frame 5 only, and the cell is clicked there (its first
+    # missed frame): the cell takes the text track on frame 6 and keeps its frames 0-4 (E3)
+    T = 12
+    x = disc(30, 30, 6)
+    auto = paint(T, {1: on(x, [t for t in range(T) if t != 5])})
+    clicks = paint(T, {1: on(x, range(5, T))})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["adopted"] == {1: [0, 4]} and ms["cells_added"] == []
+    assert rows == [(1, 0, T - 1, 0)] and st["labels_of_id"] == {1: [1]}
+    assert all(((labels[t] == 1) == x).all() for t in range(T))
+
+
+def test_missed_cell_adopts_nothing():
+    T = 8
+    auto = paint(T, {1: on(disc(16, 16, 6), range(T))})
+    clicks = paint(T, {1: on(disc(48, 40, 6), range(3, T))})
+    _, rows, _, ms = merged_labels(auto, clicks)
+    assert (ms["join_ids"], ms["adopted"], ms["dropped_ids"]) == ({}, {}, set())
+    assert ms["cells_added"] == [1]
+    assert rows == [(1, 3, T - 1, 0), (2, 0, T - 1, 0)]
+
+
+@pytest.mark.parametrize("x_frames", [range(12), [0, 1, *range(7, 12)]])
+def test_only_the_first_match_is_adopted(x_frames):
+    # the cell takes text track Z first (frame 3) and keeps Z's frames 0-2. On frame 7 it takes
+    # text track X, which was there on frames 0-6 too, or only on frames 0-1 (before the cell's
+    # first frame): X is not adopted, and the piece of X before the cell took it is not
+    # bridged to Y, which starts near the end of that piece
+    T = 12
+    end = max(t for t in x_frames if t < 7)  # the last frame of the piece of X
+    z, x, y = disc(32, 16, 6), disc(32, 40, 6), disc(32, 54, 5)
+    auto = paint(
+        T, {1: on(z, range(6)), 2: on(x, x_frames), 3: on(y, range(end + 3, T))}
+    )
+    clicks = paint(T, {1: {**on(z, range(3, 7)), **on(x, range(7, T))}})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["join_ids"] == {2: 1} and ms["adopted"] == {1: [0, 2]}
+    assert ms["dropped_ids"] == {2, 3}
+    assert rows == [(1, 0, T - 1, 0), (2, 0, end, 0), (3, end + 3, T - 1, 0)]
+    assert st["labels_of_id"] == {1: [1], 3: [2], 4: [3]} and st["bridged"] == 0
+    assert all(((labels[t] == 2) == x).all() for t in range(end + 1))
+    assert all(((labels[t] == 1) == z).all() for t in range(3))
+
+
+def test_a_track_is_adopted_once():
+    # cell 1 takes text track X first (frame 2) and keeps X's frames 0-1; X continues cell 1
+    # after its loss (hand-over, frames 5-7); cell 2 takes X on frame 8, its first match. X is
+    # no longer on its original id, so cell 2 adopts nothing
+    T = 12
+    x = disc(32, 32, 6)
+    auto = paint(T, {1: on(x, range(T))})
+    clicks = paint(T, {1: on(x, range(2, 5)), 2: on(x, range(8, T))})
+    _, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["join_ids"] == {3: 1} and ms["adopted"] == {1: [0, 1]}
+    assert ms["dropped_ids"] == {3} and ms["handed_over"] == {1: 1}
+    assert rows == [(1, 0, 7, 0), (2, 8, T - 1, 0)]
+    assert st["labels_of_id"] == {1: [1], 2: [2]}
+
+
+def test_adopted_track_is_not_bridged_to_a_neighbour():
+    # E2: text track X is clicked from frame 5 (the clicked mask 3 px off), and text track Y
+    # starts on frame 6, 17 px away. Before adoption the piece of X before the click was
+    # bridged to Y: one label held X on frames 0-4 and Y from frame 6
+    T = 12
+    x, y = disc(30, 30, 6), disc(30, 47, 6)
+    auto = paint(T, {1: on(x, range(T)), 2: on(y, range(6, T))})
+    clicks = paint(T, {1: on(disc(30, 33, 6), range(5, T))})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["adopted"] == {1: [0, 4]} and st["bridged"] == 0
+    assert rows == [(1, 0, T - 1, 0), (2, 6, T - 1, 0)]
+    assert st["labels_of_id"] == {1: [1], 3: [2]}
+    assert all(((labels[t] == 1) == x).all() for t in range(5))
+    assert all(((labels[t] == 2) == y).all() for t in range(6, T))
+
+
+def test_dropped_piece_is_never_bridged():
+    # as E2, but the cell is clicked on frame 4 with a mask too large to match X (IoU 0.45), and
+    # it takes X on frame 5. X and the cell share frame 4, so X is not adopted (one id would
+    # hold both masks there). The piece of X on frames 0-4 ends where the cell takes X: it is
+    # never bridged, here not to Y
+    T = 12
+    x, y = disc(30, 30, 6), disc(30, 47, 6)
+    auto = paint(T, {1: on(x, range(T)), 2: on(y, range(6, T))})
+    clicks = paint(T, {1: {4: disc(30, 30, 9), **on(disc(30, 33, 6), range(5, T))}})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["adopted"] == {} and ms["dropped_ids"] == {2} and ms["clipped"] == 1
+    assert st["bridged"] == 0
+    assert rows == [(1, 4, T - 1, 0), (2, 0, 4, 0), (3, 6, T - 1, 0)]
+    assert ((labels[4] == 2) == x).all()  # the clip keeps X whole on frame 4
+    assert not (labels[5:] == 2).any()
 
 
 # ------------------------------------------------------------------ ids ------------------

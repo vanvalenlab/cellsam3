@@ -245,13 +245,18 @@ def run_sequence(
     path's canvases and the click path's canvases go into two `(T, H, W)` int32 volumes,
     `merge.merge_click_volume` merges them frame by frame (a clicked cell replaces the text
     track that is the same cell, and adds a cell that the detector missed), and
-    `assemble_labels` bridges and fills the text tracks as on the text path. It never bridges
-    a clicked cell or a text track that the merge split (`_Unbridged`), and it fills a gap
-    inside a clicked cell only up to `bridge_max_gap` frames, as in click-only mode. The label
-    store guard counts the two volumes too. `report["prompts"]["sweeps"]` is "forward",
-    `report["prompts"]["merge"]` holds the merge's counters in the user's cell ids
-    (`_merge_report`), `report["seconds"]["text_assemble"]` the text stitch and assemble (not
-    in `track`), and each `report["fit"]["oom_retries"]` entry has `path`: "text" or "click".
+    `assemble_labels` bridges and fills the text tracks as on the text path. A clicked cell
+    keeps the earlier frames of the text track that it takes first (the merge's adoption,
+    `join_ids`), so a cell that the text path already followed stays one track. It never
+    bridges a clicked cell, a text track that the merge split, or the piece of a text track
+    before a cell took it (`_Unbridged`), and it fills a gap inside a clicked cell only up to
+    `bridge_max_gap` frames, as in click-only mode. The label store guard counts the two
+    volumes too. `report["prompts"]["sweeps"]` is "forward", `report["prompts"]["merge"]`
+    holds the merge's counters in the user's cell ids (`_merge_report`),
+    `per_cell[cell]["adopted_text_track"]` the `[first, last]` frames that the cell adopted
+    (None when it adopted none), `report["seconds"]["text_assemble"]` the text stitch and
+    assemble (not in `track`), and each `report["fit"]["oom_retries"]` entry has `path`:
+    "text" or "click".
     """
     if detect and points is None:
         raise ValueError(
@@ -416,8 +421,10 @@ def run_sequence(
         merged, merge_stats = merge_click_volume(
             auto, clicks, iou_thresh=cfg.stitch_iou, n_cells=len(cell_ids)
         )
-        # the text path's bridges and fills for the auto ids; a clicked cell and a split auto
-        # track are never bridged, and a cell's fill stops at bridge_max_gap (click-only mode)
+        # the text path's bridges and fills for the auto ids; a clicked cell, a split auto
+        # track and the piece of a track before a cell took it are never bridged, a cell
+        # takes the earlier frames of the track it takes first, and a cell's fill stops at
+        # bridge_max_gap (click-only mode)
         labels, rows, stats = assemble_labels(
             _seam_conflicts(merged, auto_conflicts + click_conflicts, merge_stats),
             shape,
@@ -427,7 +434,12 @@ def run_sequence(
             fill_max_gap=cfg.bridge_max_gap,
             fill_max_gap_ids=set(range(1, len(cell_ids) + 1)),
             trace_ids=True,
-            no_bridge_ids=_Unbridged(merge_stats["offset"], int(auto.max(initial=0))),
+            no_bridge_ids=_Unbridged(
+                merge_stats["offset"],
+                int(auto.max(initial=0)),
+                merge_stats["dropped_ids"],
+            ),
+            join_ids=merge_stats["join_ids"],
         )
         del auto, clicks, merged
     else:
@@ -440,6 +452,9 @@ def run_sequence(
         if detect:
             prompts["sweeps"] = "forward"
             prompts["merge"] = _merge_report(merge_stats, cell_ids)
+            for k, c in enumerate(cell_ids, start=1):
+                adopted = merge_stats["adopted"].get(k)
+                prompts["per_cell"][c]["adopted_text_track"] = adopted
         missing = [c for c, v in prompts["per_cell"].items() if not v["labels"]]
         if missing:
             print(
@@ -547,18 +562,21 @@ def _seam_conflicts(merged, seam, stats):
 
 class _Unbridged:
     """The `no_bridge_ids` of `detect=True`: every id of the merged canvases except the text
-    tracks' own ids `offset + 1 .. offset + auto_max` (`merge.merge_click_volume`).
+    tracks' own ids `offset + 1 .. offset + auto_max` (`merge.merge_click_volume`), and those
+    of them in `dropped`.
 
-    That is the clicked cells (1..`offset`) and the new ids that the merge gives a split text
-    track (above `offset + auto_max`). It is a range test, not a set: the merge makes the new
-    ids only while `assemble_labels` reads the canvases.
+    That is the clicked cells (1..`offset`), the new ids that the merge gives a split text
+    track (above `offset + auto_max`), and the text ids that a drop ended (the merge's
+    `dropped_ids`: the piece of a text track before a cell took it). It is a range test and
+    a set that the merge fills: the merge makes the new ids and the drops only while
+    `assemble_labels` reads the canvases.
     """
 
-    def __init__(self, offset: int, auto_max: int):
-        self.offset, self.auto_max = offset, auto_max
+    def __init__(self, offset: int, auto_max: int, dropped: set):
+        self.offset, self.auto_max, self.dropped = offset, auto_max, dropped
 
     def __contains__(self, g) -> bool:
-        return not self.offset < g <= self.offset + self.auto_max
+        return g in self.dropped or not self.offset < g <= self.offset + self.auto_max
 
 
 def _tag_retries(fit_info, path: str) -> None:
@@ -812,13 +830,15 @@ def _merge_report(stats, cell_ids) -> dict:
     """`report["prompts"]["merge"]`: the counters of `merge.merge_click_volume` in the user's
     cell ids.
 
-    The merge holds cell numbers (number `k + 1` is `cell_ids[k]`): the keys of `handed_over`
-    and the entries of `cells_added` are mapped back; the other entries are counts. The auto
-    ids in `handed_over` are the text path's stitched ids, not output labels. The merge's
-    internal id `offset` is left out: the output labels are renumbered.
+    The merge holds cell numbers (number `k + 1` is `cell_ids[k]`): `handed_over` (the cells
+    that a text track continued after a loss) and `cells_added` list user ids; the other
+    entries are counts. The merge's internal ids (`offset`, the text ids of `handed_over`,
+    `join_ids` and `dropped_ids`) are left out: no output shows them, as the output labels are
+    renumbered. `adopted` goes to `per_cell[cell]["adopted_text_track"]` (`run_sequence`).
     """
     user = dict(enumerate(cell_ids, start=1))
-    out = {k: v for k, v in stats.items() if k != "offset"}
-    out["handed_over"] = {user[c]: int(a) for c, a in stats["handed_over"].items()}
+    out = {k: stats[k] for k in ("auto_dropped", "auto_split", "clipped", "hand_overs")}
+    out["handed_over"] = sorted(user[c] for c in stats["handed_over"])
     out["cells_added"] = [user[c] for c in stats["cells_added"]]
+    out["conflict_px"] = stats["conflict_px"]
     return out
