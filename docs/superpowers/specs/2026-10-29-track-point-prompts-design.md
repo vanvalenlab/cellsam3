@@ -283,7 +283,14 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 3. Merge per frame, before `assemble_labels`:
    - An auto track whose mask on frame `t` has IoU >= `stitch_iou` with a clicked cell's mask
      on frame `t` is the same cell on that frame: its mask is dropped on that frame.
-   - Clicked masks are pasted on top: their pixels win.
+   - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
+     mask covers at least half of an auto mask that it did not match on that frame, and that
+     auto id was present on at least 3 earlier frames (a detected cell, not a fragment), the
+     auto pixels stay and the clicked mask is clipped there: the clicked mask has grown over
+     another cell. Each clip is counted. (Ruling 2026-10-29: the PR 1 gate showed a clicked
+     mask growing over a sister cell; without this rule PR 2 would paste the leak over the
+     detector's correct track of the sister. This applies also to an auto track that was
+     handed over to a clicked cell, see below.)
    - An auto track that loses frames this way and appears again later gets a new id from that
      frame, so one auto id never holds two cells.
    - Hand-over: when a clicked cell is lost (its last frame `e`), the auto track that matched
@@ -304,12 +311,27 @@ tracks far from clicks are unchanged.
 
 ### Real-model gate (PR 2)
 
-HeLa/01, text plus clicks: clicks on the GT cells of frame 0 that the text run misses, and on
-10 cells that it finds. Gate: every missed clicked cell is in the output; no frame has two
-labels that overlap by more than 10% of the smaller mask at a clicked cell; every auto track
-that never touches a clicked cell has the same masks as in the text-only run (matched one to
-one, IoU 1.0 on every frame; the label numbers can differ, because `assemble_labels`
-renumbers).
+HeLa/01, one model load, the same scoring as PR 1 (TRA identity, ST masks, a label "covers" a
+cell when it covers at least half of the cell's TRA marker). Runs: (0) text only; (A) text plus
+clicks on the GT cells that the text run misses (a cell is missed on frame t when no text
+label covers it; click each such cell once, on its first missed frame; if fewer than 3 are
+missed on any frame, record that and use the 3 cells with the lowest text fraction instead)
+and on 10 cells that the text run finds on frame 0; (B) text plus the PR 1 run-3 clicks (frame
+45, the cells alive from before frame 35 to after frame 55), where click-only mode leaked.
+
+Gate (amended 2026-10-29; the first version asked for two overlapping labels, which a label
+image cannot hold):
+
+- runs complete; every clicked cell has at least one label in `prompt_labels`;
+- run A: every clicked missed cell is covered by its own label on its click frame;
+- runs A and B: pixel merges (an output label on a frame that covers two GT cells, clicked or
+  not) are no more than in run 0;
+- run A: every run-0 track that no clicked cell's mask touches on any frame has the same masks
+  in run A (matched one to one, IoU 1.0 on every frame; label numbers can differ).
+
+Recorded, not gated: per clicked cell, the fraction of GT frames covered and the IoU, against
+run 0 and against PR 1's click-only runs; the merge counters (`auto_dropped`, `auto_split`,
+`handed_over`, `clipped`, `cells_added`).
 
 ## Docs
 
