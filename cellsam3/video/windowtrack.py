@@ -651,3 +651,279 @@ def _track_window(
         init_trail=init_trail,
         obj_to_local=dict(obj_to_local),
     )
+
+
+def interior_point(mask: np.ndarray) -> tuple[int, int]:
+    """`(y, x)` of the mask pixel farthest from the mask edge (the first one on a tie).
+
+    A click there is the least ambiguous point prompt for the cell: a click near the edge can
+    select a neighbour or the background. The array border counts as an edge, so a cell cut by
+    the window edge is clicked inside its visible part. `mask` must not be empty.
+    """
+    from scipy import ndimage
+
+    d = ndimage.distance_transform_edt(np.pad(np.asarray(mask, bool), 1))[1:-1, 1:-1]
+    y, x = np.unravel_index(int(np.argmax(d)), d.shape)
+    return int(y), int(x)
+
+
+def _masks_by_obj(out) -> dict:
+    """`{object id: bool mask}` of one SAM 3.1 output; `{}` for a frame without output."""
+    if not out:
+        return {}
+    ids = np.asarray(out["out_obj_ids"]).astype("int64").ravel()
+    masks = np.asarray(out["out_binary_masks"])
+    if masks.ndim == 4:
+        masks = masks[:, 0]
+    return {int(o): masks[k].astype(bool, copy=False) for k, o in enumerate(ids)}
+
+
+def track_window_points(
+    demo,
+    frames,
+    win: Window,
+    clicks: dict[int, list[tuple[int, float, float, int]]],
+    index: int,
+    *,
+    offload_video: bool = False,
+    offload_state: bool = False,
+    chunk_frames: int = 0,
+    verbose: bool = True,
+) -> Shard:
+    """Track the clicked cells of one window, under `torch.no_grad()`.
+
+    `clicks` is `{cell: [(t, wy, wx, label), ...]}` in window pixels (`Routing.per_window`).
+    The positional order is that of `track_window`, so one out-of-memory retry calls either.
+    """
+    import torch
+
+    with torch.no_grad():
+        return _track_window_points(
+            demo,
+            frames,
+            win,
+            clicks,
+            index,
+            offload_video,
+            offload_state,
+            chunk_frames,
+            verbose,
+        )
+
+
+def _track_window_points(
+    demo,
+    frames,
+    win,
+    clicks,
+    index,
+    offload_video,
+    offload_state,
+    chunk_frames,
+    verbose,
+) -> Shard:
+    """Implementation of `track_window_points`.
+
+    Two sweeps run the same routine. The forward sweep seeds every click and keeps each cell
+    on the frames at or after its first click. The reverse sweep runs forward on the
+    time-reversed frame list, seeds each cell's clicks on its first click frame (only cells
+    first clicked after frame 0), and keeps the frames before that frame.
+
+    A sweep runs in segments of `chunk_frames` frames (the whole sweep when 0); consecutive
+    segments share one frame. A segment's seeds are the clicks in it, plus a carried seed on
+    its first frame for each cell that the previous segment had on its last frame: one
+    positive click at `interior_point` of that mask. A cell with no mask there is lost and
+    gets no carried seed; a later click starts it again. On the shared frame a carried cell
+    keeps the previous segment's mask.
+
+    The seeds of a segment are grouped by each cell's first seed frame. Each group gets a
+    fresh state and one pass from that frame to the segment end, with all the group's seeds
+    added first. A fresh state per group keeps the passes clear of SAM 3.1's action-history
+    rules and holds only the group's objects. Each state gets an empty `cached_frame_outputs`
+    entry per frame before the first click: SAM 3.1 drops the masks of a frame without one,
+    and only its own text pass makes them.
+
+    Local id `k + 1` is the `k`-th clicked cell by id, and the SAM 3 object id is the cell id.
+    Where masks overlap, the higher cell id wins whatever the order of the passes; the pixels
+    are counted in `overlap_pixels`. Each pass is recorded in `init_trail`, frames in
+    original time and segments half-open; its `lost` holds, per cell, the first frame of the
+    pass on which the cell had no mask.
+    """
+    import torch
+    from PIL import Image
+
+    T = len(frames)
+    side = win.side
+    seeds = {}  # cell -> {frame: [(y, x, label), ...]}
+    for c, rows in clicks.items():
+        for t, y, x, lab in rows:
+            seeds.setdefault(int(c), {}).setdefault(int(t), []).append(
+                (float(y), float(x), int(lab))
+            )
+    cells = sorted(seeds)
+    pool = int(demo.max_num_objects)
+    if len(cells) > pool:
+        raise ValueError(
+            f"window {index}: {len(cells)} clicked cells exceed the object pool "
+            f"max_num_objects={pool}"
+        )
+    n_seg = min(chunk_frames or T, T)
+    if n_seg < 2 and T > 1:
+        raise ValueError(
+            f"window {index}: chunk_frames={chunk_frames} is too short; consecutive "
+            f"segments share one frame, so a segment needs at least 2 frames"
+        )
+    first = {c: min(seeds[c]) for c in cells}
+    local = {c: k + 1 for k, c in enumerate(cells)}
+    labels = np.zeros((T, side, side), "uint16")
+    per_frame, overlap_px, trail = [0] * T, 0, []
+    if not cells:
+        return Shard(
+            index=index,
+            window=win,
+            labels=labels,
+            local_to_obj=[],
+            n_objects_per_frame=per_frame,
+            overlap_pixels=0,
+            init_frame=None,
+        )
+    pils = [Image.fromarray(read(f, win)) for f in frames]
+    _reset_gpu_peak()
+
+    def _pass(reverse, seq, a, b, g, group, seg, carried):
+        """One fresh state on sweep frames `[a, b)`, run from sweep frame `g`.
+
+        Writes the group's kept masks and returns `{cell: (y, x)}`, the seeds to carry to
+        frame `b - 1` (the next segment's first frame).
+        """
+        nonlocal overlap_px
+        orig = (lambda f: T - 1 - f) if reverse else (lambda f: f)
+        st = demo.init_state(resource_path=seq[a:b], offload_video_to_cpu=offload_video)
+        if offload_state:
+            for s in st.get("sam2_inference_states", []):
+                s["storage_device"] = torch.device("cpu")
+        for f in range(b - a):
+            st["cached_frame_outputs"].setdefault(f, {})
+        for f in sorted({f for c in group for f in seg[c]}):
+            for c in group:
+                pts = seg[c].get(f)
+                if not pts:
+                    continue
+                demo.add_prompt(
+                    st,
+                    frame_idx=f - a,
+                    points=torch.tensor(
+                        [[x / side, y / side] for y, x, _ in pts], dtype=torch.float32
+                    ),
+                    point_labels=torch.tensor(
+                        [lab for _, _, lab in pts], dtype=torch.int32
+                    ),
+                    obj_id=c,
+                )
+        lost, carry, last = {}, {}, None  # lost: cell -> first sweep frame with no mask
+        try:
+            for f_state, out in demo.propagate_in_video(
+                st, start_frame_idx=g - a, max_frame_num_to_track=b - g
+            ):
+                for old in [
+                    k
+                    for k in st["cached_frame_outputs"]
+                    if k < f_state - CACHE_LOOKBACK
+                ]:
+                    st["cached_frame_outputs"].pop(old, None)
+                f = a + int(f_state)
+                last = f if last is None else max(last, f)
+                t = orig(f)
+                got = _masks_by_obj(out)
+                for c in group:
+                    m = got.get(c)
+                    if m is None or not m.any():
+                        lost[c] = min(lost.get(c, f), f)
+                        continue
+                    if f == b - 1:
+                        carry[c] = interior_point(m)
+                    keep = t < first[c] if reverse else t >= first[c]
+                    if not keep or (f == a and c in carried):
+                        continue
+                    canvas = labels[t]
+                    overlap_px += int(((canvas != 0) & m).sum())
+                    canvas[m] = np.maximum(canvas[m], local[c])
+                    per_frame[t] += 1
+        except RuntimeError as e:
+            # The tracker lost every object: the pass ends, and the group's cells that still
+            # had a mask are lost from the next frame. Anything else (e.g. CUDA OOM) surfaces.
+            if "No points are provided" not in str(e):
+                raise
+            stop = g if last is None else last + 1
+            if stop < b:
+                for c in group:
+                    lost[c] = min(lost.get(c, stop), stop)
+        st = None
+        _empty_cache()
+        trail.append(
+            {
+                "sweep": "reverse" if reverse else "forward",
+                "segment": [T - b, T - a] if reverse else [a, b],
+                "group_frame": orig(g),
+                "cells": list(group),
+                "lost": {c: orig(f) for c, f in sorted(lost.items())},
+            }
+        )
+        if verbose and lost:
+            print(
+                f"    window {index}: {'reverse' if reverse else 'forward'} pass from "
+                f"frame {orig(g)} lost "
+                + ", ".join(
+                    f"cell {c} at frame {orig(f)}" for c, f in sorted(lost.items())
+                ),
+                flush=True,
+            )
+        return carry
+
+    def _sweep(reverse, sweep_seeds):
+        """Run one sweep segment by segment; `sweep_seeds` are in sweep frames."""
+        seq = pils[::-1] if reverse else pils
+        carry, a = {}, 0
+        while True:
+            b = min(a + n_seg, T)
+            seg = {}
+            for c, by_frame in sweep_seeds.items():
+                for f, pts in by_frame.items():
+                    if a <= f < b:
+                        seg.setdefault(c, {})[f] = list(pts)
+            for c, (y, x) in carry.items():
+                seg.setdefault(c, {}).setdefault(a, []).append((y, x, 1))
+            carried, carry, groups = set(carry), {}, {}
+            for c in sorted(seg):
+                groups.setdefault(min(seg[c]), []).append(c)
+            for g in sorted(groups):
+                carry.update(_pass(reverse, seq, a, b, g, groups[g], seg, carried))
+            if b >= T:
+                return
+            a = b - 1
+
+    _sweep(False, seeds)
+    late = {c: {T - 1 - first[c]: seeds[c][first[c]]} for c in cells if first[c] > 0}
+    if late:
+        _sweep(True, late)
+
+    peak = _gpu_peak_gib()
+    if verbose:
+        n_lost = len({c for p in trail for c in p["lost"]})
+        print(
+            f"    win {index:3d} @({win.y:5d},{win.x:5d}) side={side:4d}  "
+            f"cells={len(cells):4d}  passes={len(trail):3d}  lost={n_lost}  "
+            f"overlap_px={overlap_px}  peak={peak:.1f}GiB",
+            flush=True,
+        )
+    return Shard(
+        index=index,
+        window=win,
+        labels=labels,
+        local_to_obj=list(cells),
+        n_objects_per_frame=per_frame,
+        overlap_pixels=overlap_px,
+        init_frame=min(first.values()),
+        init_trail=trail,
+        obj_to_local={(0, c): local[c] for c in cells},
+    )
