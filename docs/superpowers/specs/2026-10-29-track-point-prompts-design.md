@@ -260,9 +260,14 @@ One H200 job, HeLa/01 (92 frames, 700 x 1100, `--diameter 23.3`, all windows):
 Measures per run, against `01_GT/TRA` (identity) and `01_ST/SEG` (masks), as in the spike: per
 cell, the fraction of its GT frames where its mask covers at least half of its TRA marker;
 the median IoU with its ST mask on those frames; and the same numbers for text-mode tracking
-of the same cells. Gate: runs 1-3 complete; every clicked cell is in `prompt_labels`; median
-frame-0 IoU >= 0.7; run 2 within 0.05 of run 1 on the median fraction; no two cells merged.
-The quality against text mode is recorded, not gated. Results go to
+of the same cells. Gate: runs 1-3 complete; every clicked cell has at least one label in
+`prompt_labels`; median frame-0 IoU >= 0.7 in runs 1 and 3 (in run 3, frame 0 is reached only
+by the backward sweep, over the cells alive on frame 0); run 1 median per-cell fraction >= 0.5
+(a floor, not a quality bar: it fails when tracking stops after the click frame, which Step 0
+saw at 0.01-0.07); run 2 within 0.05 of run 1 on the median fraction; no two cells merged,
+checked on pixels: no output label on a frame covers at least half of the TRA markers of two
+clicked cells. The quality against text mode is recorded, not gated. (Gate checks amended
+2026-10-29 after the final review showed that the first version could not fail.) Results go to
 `docs/superpowers/specs/2026-10-29-point-prompt-runs/`.
 
 ## Part 2 — text plus clicks (PR 2)
