@@ -104,8 +104,10 @@ then clicks on the same state; the design then changes and goes back to the user
 - `t`: frame index, `0 <= t < T` (after `limit_frames`).
 - `y`, `x`: native pixels, `0 <= y < H`, `0 <= x < W`. Floats are allowed.
 - `label`: 1 = the point is on the cell, 0 = the point is not on the cell.
-- Each cell needs at least one positive click. A cell can have several clicks on one frame and
-  clicks on several frames.
+- Each frame on which a cell has clicks needs at least one positive click for that cell: a
+  negative click refines a positive one on the same frame (SAM 3.1 cannot start an object from
+  negative points only). A cell can have several clicks on one frame and clicks on several
+  frames.
 
 `cellsam3/video/prompts.py`, `validate_points(points, n_frames, shape) -> np.ndarray` checks
 all of this and raises `ValueError` that names the first bad row.
@@ -178,8 +180,12 @@ One sweep, in segments of `L` frames (`L = chunk_frames`, or the whole sweep whe
 4. Each yielded frame writes only the group's cells into the window label volume; the shared
    frame `a` keeps the previous segment's masks. `cached_frame_outputs` is pruned as in
    `track_window`.
-5. A cell whose mask is empty is lost in this window from that frame. It gets no carried seed.
-   A later user click starts it again.
+5. A cell whose mask is empty on a frame is "lost" there: the report records the first such
+   frame per pass. A cell lost on the segment's last frame gets no carried seed. Inside a pass,
+   the tracker keeps the object, so it can find the cell again after a gap; then the cell is
+   written and carried again. A later user click also starts it again. (Ruling 2026-10-29,
+   Task 2 review: the code allows the model to find a cell again; the real-model gate records
+   how often it happens.)
 
 Masks of two cells that overlap: the cell written later wins, in cell-id order; the overlap
 pixels are counted in `Shard.overlap_pixels`, as today.
