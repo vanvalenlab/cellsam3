@@ -294,8 +294,8 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
    - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
      mask covers at least half of an auto mask that it did not match on that frame, that
      auto id was present on at least 3 earlier frames, and that auto mask is at least a
-     quarter of the cell's size (the area of the cell's matched auto mask on that frame, or of
-     the clicked mask when the cell has no match), the auto pixels stay and the clicked mask
+     quarter of the cell's size (the larger of the area of the cell's matched auto mask on that
+     frame and half the clicked mask's area), the auto pixels stay and the clicked mask
      is clipped there: the clicked mask has grown over another cell. Each clip is counted.
      (A detector fragment is smaller than that; a leak several times the cell's size still
      protects a neighbour.) (Ruling 2026-10-29: the PR 1 gate showed a clicked
@@ -311,7 +311,10 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
      normal match rule applies) or the auto track ends. A hand-over also ends on a frame where
      the handed-over track matches (IoU >= `stitch_iou`) another clicked cell present on that
      frame: the auto track has switched to that cell, and the click is the authority; normal
-     matching applies from that frame. (Ruling 2026-10-29, Task 6 concern:
+     matching applies from that frame. "Matches" means the matching rule above gives the
+     track to that other cell (its `t - 1` match is tried first, so a neighbour whose mask
+     only grows over the handed-over track keeps its own match, and the hand-over continues).
+     (Ruling 2026-10-29, Task 6 concern:
      else the cell shows under a new auto id during the gap.)
    - Auto ids are offset above the largest cell id.
 4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
