@@ -13,6 +13,7 @@ masks that look like a result, so a movie with several channels and no `channel`
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +81,43 @@ def read_movie(
             flush=True,
         )
     return out
+
+
+def read_points(path) -> np.ndarray:
+    """`(N, 5)` float64 clicks `(cell, frame, y, x, label)` from a CSV file with a header.
+
+    Columns are read by name, in any order: `cell`, `frame`, `y`, `x` are required, `label` is
+    optional (default 1). Any other column, or a missing required one, raises `ValueError`.
+    The values are not range-checked here; `track_video` does that against the movie.
+    """
+    cols = ("cell", "frame", "y", "x", "label")
+    with open(path, newline="") as f:
+        reader = csv.reader(f)
+        header = [h.strip() for h in next(reader, [])]
+        unknown = [h for h in header if h not in cols]
+        if unknown:
+            raise ValueError(
+                f"{Path(path).name}: unknown column {unknown[0]!r}; "
+                f"expected {', '.join(cols)}"
+            )
+        missing = [c for c in cols[:4] if c not in header]
+        if missing:
+            raise ValueError(f"{Path(path).name}: missing column {missing[0]!r}")
+        rows = []
+        for line in reader:
+            if not any(cell.strip() for cell in line):
+                continue
+            rec = dict(zip(header, line))
+            try:
+                rows.append(
+                    [float(rec[c]) for c in cols[:4]]
+                    + [float(rec["label"]) if "label" in rec else 1.0]
+                )
+            except (KeyError, ValueError):
+                raise ValueError(
+                    f"{Path(path).name}, line {reader.line_num}: cannot read {line} as numbers"
+                ) from None
+    return np.array(rows, dtype=np.float64).reshape(-1, 5)
 
 
 def _in_memory(a) -> np.ndarray:
