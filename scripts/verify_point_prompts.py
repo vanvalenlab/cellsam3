@@ -38,6 +38,37 @@ as booleans, `all_pass` last).
 
     python scripts/verify_point_prompts.py OUT --weights D --backbone-ckpt B --tracker-ckpt T
     python scripts/verify_point_prompts.py OUT --rescore   # metrics again from OUT, no GPU
+
+`--pr 2`: the gate for text tracking plus clicks (spec "Real-model gate (PR 2)"), one model
+load, three runs in this order (run A's clicks come from run 0's output):
+
+  run0_text     as above
+  runA_missed   track_video(..., preset="Fluo-N2DL-HeLa", text_prompt="nuclear", points=P,
+                detect=True). P: one click on each GT cell that run 0 misses (no run-0 label
+                covers >= 50% of its TRA marker on some frame), on its first missed frame; if
+                fewer than 3 cells are missed, the 3 cells with the lowest run-0 fraction, each
+                on its first missed frame, else on its first frame. Plus one click on frame 0
+                on each of the 10 lowest GT ids that run 0 finds on frame 0 and that are not in
+                the first group. The choice is in runA_missed_selection.json.
+  runB_f45      the same call with run 3's clicks (frame 45, GT ids alive from before frame 35
+                to after frame 55), where click-only tracking let a mask grow over a sister
+
+The preset gives run A and B the same config as run 0 (diameter 23.3, prompt "nuclear"), so
+the text part of each run is run 0's. Metrics per click run: the PR 1 metrics, plus
+n_pixel_merges (each (frame, label) where one output label covers >= 50% of the TRA markers of
+two GT cells, clicked or not), the merge counters (report["prompts"]["merge"]), the missed
+group's cover on its click frames (run A), and `untouched`: the run-0 labels that no clicked
+cell's mask (the pixels of the clicked cells' labels in the run) overlaps on any frame, and
+whether each one has the same masks in the run under one label (IoU 1.0 on every frame). With
+`--compare PR1_OUT` (a PR 1 output folder), each clicked cell's frac and IoU are also set
+against PR 1's run with the same click (run A's frame-0 clicks: run 1; run B: run 3).
+
+Gate (PR 2): runs 0, A and B complete; every clicked cell has a label (A, B); run A every
+clicked missed cell is covered by its own labels on its click frame; runs A and B have no more
+pixel merges than run 0; run A every untouched run-0 track has the same masks.
+
+    python scripts/verify_point_prompts.py OUT --pr 2 --compare PR1_OUT --weights D ...
+    python scripts/verify_point_prompts.py OUT --pr 2 --compare PR1_OUT --rescore
 """
 
 from __future__ import annotations
@@ -68,6 +99,14 @@ CLICK_RUNS = {
     "run2_f0_chunk32": (0, {"chunk_frames": 32, "chunk_when_capped": 0}),
     "run3_f45": (T_MID, {}),
 }
+
+# PR 2: text tracking plus clicks (detect=True)
+RUN_A, RUN_B = "runA_missed", "runB_f45"
+PR2_RUNS = (RUN_A, RUN_B)
+PR1_RUN_OF = {RUN_A: "run1_f0", RUN_B: "run3_f45"}  # the PR 1 run with the same clicks
+N_FOUND = 10  # run A: cells that run 0 finds on frame 0, clicked too
+MIN_MISSED = 3  # run A: fewer missed cells -> the cells with the lowest run-0 fraction
+TEXT_KEYS = ("n_tracks", "seconds", "fit_levers", "capped_windows")
 
 
 def _rnd(v, k=3):
@@ -356,9 +395,15 @@ def make_clicks(gt: GT, t: int, ids: list[int]) -> np.ndarray:
 
 
 def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) -> dict:
-    """Metrics of one click run; `text` is the text run's Volume or None."""
-    t_click = int(clicks[0, 1])
-    cells = sorted({int(c) for c in clicks[:, 0]})
+    """Metrics of one click run; `text` is the text run's Volume or None.
+
+    A cell's click frame is the first frame of its clicks (PR 1 runs click one frame).
+    """
+    t_of = {}
+    for c, t in clicks[:, :2].astype(int).tolist():
+        t_of[c] = min(t_of.get(c, t), t)
+    cells = sorted(t_of)
+    click_frames = sorted(set(t_of.values()))
     vol = Volume(labels)
     pl = {int(c): [int(x) for x in v] for c, v in prompt_labels.items()}
     per_cell_rep = {int(c): v for c, v in report["prompts"]["per_cell"].items()}
@@ -366,6 +411,7 @@ def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) ->
     per, per_text, extra = {}, {}, {}
     for c in cells:
         labs = pl.get(c, [])
+        t_click = t_of[c]
         per[c] = score_cell(gt, vol, c, labs, t_click)
         present = [t for t in range(gt.T) if labs and vol.pred_area(t, labs) > 0]
         pres = set(present)
@@ -383,6 +429,7 @@ def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) ->
         ]
         found_gap = [d for d in found if d["frame"] not in pres]
         extra[c] = {
+            "click_frame": t_click,
             "labels": labs,
             "frames_with_mask": len(present),
             "mask_frames": [present[0], present[-1]] if present else None,
@@ -411,7 +458,8 @@ def evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text) ->
             ),
         }
     return {
-        "click_frame": t_click,
+        "click_frame": click_frames[0] if len(click_frames) == 1 else None,
+        "click_frames": click_frames,
         "n_clicks": int(len(clicks)),
         "n_cells_clicked": len(cells),
         "n_in_prompt_labels": sum(c in prompt_labels for c in cells),
@@ -445,6 +493,280 @@ def save_run(out: Path, name: str, labels, report) -> None:
     lab = labels.astype(np.uint16) if int(labels.max(initial=0)) <= 65535 else labels
     np.savez_compressed(out / f"{name}_labels.npz", labels=lab)
     dump(out / f"{name}_report.json", report)
+
+
+def save_clicks(out: Path, name: str, clicks: np.ndarray) -> None:
+    np.savetxt(
+        out / f"{name}_clicks.csv",
+        clicks,
+        fmt="%d",
+        delimiter=",",
+        header="cell,frame,y,x,label",
+        comments="",
+    )
+
+
+# --- PR 2: text tracking plus clicks -------------------------------------------------------
+
+
+def text_cover(gt: GT, labels: np.ndarray) -> dict:
+    """Per GT cell with a marker: `{first_frame, alive, missed}`, where `missed` lists the frames
+    on which no single label of `labels` covers >= COVER of its TRA marker."""
+    out = {}
+    for g, (b, e) in sorted(gt.life.items()):
+        alive, missed = [], []
+        for t in range(b, e + 1):
+            sl = gt.box(g, t)
+            if sl is None:
+                continue
+            alive.append(t)
+            v = labels[t][sl][gt.tra[t][sl] == g]
+            v = v[v > 0].astype(np.int64)
+            if not v.size or np.bincount(v).max() < COVER * gt.tra_area[t][g]:
+                missed.append(t)
+        if alive:
+            out[g] = {"first_frame": alive[0], "alive": len(alive), "missed": missed}
+    return out
+
+
+def select_run_a(gt: GT, cover: dict) -> dict:
+    """Run A's cells from run 0's cover: `missed` ([cell, click frame]) and `found` (cells).
+
+    Spec: click each cell that run 0 misses on some frame, once, on its first missed frame. If
+    fewer than MIN_MISSED cells are missed, record it (`fallback`) and take the MIN_MISSED cells
+    with the lowest run-0 fraction (ties: lower id), each on its first missed frame, else on
+    its first frame (frame 0 for a cell alive there). Then N_FOUND cells that run 0 finds on
+    frame 0: the lowest GT ids with a marker on frame 0 that run 0 covers there, not in the
+    first group (one click per cell).
+    """
+    missed = [(g, v["missed"][0]) for g, v in sorted(cover.items()) if v["missed"]]
+    sel = {"n_missed_any_frame": len(missed), "fallback": len(missed) < MIN_MISSED}
+    if sel["fallback"]:
+        low = sorted(
+            cover, key=lambda g: (1 - len(cover[g]["missed"]) / cover[g]["alive"], g)
+        )
+        missed = [
+            (
+                g,
+                cover[g]["missed"][0]
+                if cover[g]["missed"]
+                else cover[g]["first_frame"],
+            )
+            for g in low[:MIN_MISSED]
+        ]
+    taken = {g for g, _ in missed}
+    found = [
+        g
+        for g in gt.ids_on(0)
+        if g not in taken and g in cover and 0 not in cover[g]["missed"]
+    ][:N_FOUND]
+    sel.update(
+        {
+            "missed": [[g, t] for g, t in missed],
+            "found": found,
+            "n_found_short": N_FOUND - len(found),
+        }
+    )
+    return sel
+
+
+def selection_clicks(gt: GT, sel: dict) -> np.ndarray:
+    """(N, 5) clicks of run A: the missed group on their frames, the found group on frame 0."""
+    pairs = [(g, t) for g, t in sel["missed"]] + [(g, 0) for g in sel["found"]]
+    rows = sorted((g, t, *gt.interior_point(g, t), 1) for g, t in pairs)
+    return np.asarray(rows, dtype=np.float64).reshape(-1, 5)
+
+
+def run0_gt_metrics(gt: GT, labels: np.ndarray) -> dict:
+    """Run 0 against GT: its pixel merges and the cells it misses."""
+    merges = merged_label_frames(gt, labels, sorted(gt.life))
+    cover = text_cover(gt, labels)
+    missed = {g: v["missed"] for g, v in cover.items() if v["missed"]}
+    return {
+        "n_pixel_merges": len(merges),
+        "pixel_merges": merges[:100],
+        "gt_cells": len(cover),
+        "gt_cell_frames": sum(v["alive"] for v in cover.values()),
+        "gt_cells_missed_on_a_frame": len(missed),
+        "gt_cell_frames_missed": sum(len(v) for v in missed.values()),
+        "missed_frames": missed,
+    }
+
+
+def own_cover(gt: GT, vol: Volume, gid: int, t: int, labs) -> float:
+    """Fraction of TRA marker `gid` on frame `t` under the labels `labs` (0 when absent)."""
+    sl = gt.box(gid, t)
+    if sl is None or not labs:
+        return 0.0
+    mk = gt.tra[t][sl] == gid
+    return float((vol.mask(t, labs, sl) & mk).sum() / mk.sum())
+
+
+def untouched_tracks(lab0: np.ndarray, lab1: np.ndarray, clicked) -> dict:
+    """Run-0 tracks that no clicked mask touches, and whether `lab1` has each one unchanged.
+
+    A run-0 label is touched when one of its pixels is, on the same frame, a pixel of one of
+    the labels `clicked` in `lab1`. An untouched label is identical when one `lab1` label has
+    exactly its pixels on every frame and no pixel on any other frame (IoU 1.0 on every frame
+    of either; the label numbers can differ). Its partner is the `lab1` label with the most of
+    its pixels on its first frame. A change shows as `iou_min` < 1 in `changed`: values just
+    below 1 on many tracks point to a text path that is not deterministic, a frame range that
+    differs points to a different bridge or split.
+    """
+    clicked = np.asarray(sorted(clicked), dtype=np.int64)
+    n1 = int(lab1.max(initial=0)) + 1
+    p0, p1 = {}, {}  # label -> {frame: {label of the other volume: pixels}}
+    touched = set()
+    for t in range(lab0.shape[0]):
+        a = lab0[t].ravel().astype(np.int64)
+        b = lab1[t].ravel().astype(np.int64)
+        if clicked.size:
+            touched.update(np.unique(a[np.isin(b, clicked)]).tolist())
+        fg = (a > 0) | (b > 0)
+        u, n = np.unique(a[fg] * n1 + b[fg], return_counts=True)
+        for x, y, k in zip((u // n1).tolist(), (u % n1).tolist(), n.tolist()):
+            if x:
+                p0.setdefault(x, {}).setdefault(t, {})[y] = k
+            if y:
+                p1.setdefault(y, {}).setdefault(t, {})[x] = k
+    touched.discard(0)
+    untouched = sorted(set(p0) - touched)
+    changed = []
+    for x in untouched:
+        fr = p0[x]
+        t0 = min(fr)
+        y = max(fr[t0].items(), key=lambda kv: (kv[1], -kv[0]))[0]
+        fy = p1.get(y, {}) if y else {}
+        bad = []
+        for t in sorted(set(fr) | set(fy)):
+            a0 = sum(fr.get(t, {}).values())
+            a1 = sum(fy.get(t, {}).values())
+            inter = fr.get(t, {}).get(y, 0) if y else 0
+            if not (inter == a0 == a1):
+                bad.append((t, inter / (a0 + a1 - inter)))
+        if bad:
+            changed.append(
+                {
+                    "run0_label": x,
+                    "label": y,
+                    "run0_frames": [t0, max(fr)],
+                    "frames": [min(fy), max(fy)] if fy else None,
+                    "n_bad_frames": len(bad),
+                    "first_bad_frame": bad[0][0],
+                    "iou_first_bad": _rnd(bad[0][1], 4),
+                    "iou_min": _rnd(min(v for _, v in bad), 4),
+                }
+            )
+    return {
+        "n_run0_tracks": len(p0),
+        "n_touched": len(touched & set(p0)),
+        "n_untouched": len(untouched),
+        "n_identical": len(untouched) - len(changed),
+        "n_changed": len(changed),
+        "n_changed_iou_min_ge_0.99": sum(c["iou_min"] >= 0.99 for c in changed),
+        "changed": changed[:50],
+    }
+
+
+def compare_pr1(compare: Path, name: str, clicks: np.ndarray, per: dict) -> dict:
+    """This run's per-cell frac and IoU against PR 1's click-only run with the same click.
+
+    The cells compared are those that PR 1's run (`PR1_RUN_OF`) clicked on the same frame at
+    the same pixel: run A's frame-0 clicks against run 1, run B's against run 3.
+    """
+    pr1 = PR1_RUN_OF[name]
+    mp, cp = compare / f"{pr1}.json", compare / f"{pr1}_clicks.csv"
+    if not (mp.exists() and cp.exists()):
+        return {"run": pr1, "error": f"missing {mp} or {cp}"}
+    per1 = (json.loads(mp.read_text()).get("metrics") or {}).get("per_cell") or {}
+    same = {
+        int(r[0]): tuple(int(v) for v in r[1:4])
+        for r in np.loadtxt(cp, delimiter=",", skiprows=1, ndmin=2)
+    }
+    rows = {}
+    for r in clicks:
+        c, v = int(r[0]), per1.get(str(int(r[0])))
+        if v is None or same.get(c) != tuple(int(x) for x in r[1:4]):
+            continue
+        rows[c] = {
+            "frac": per[c]["frac"],
+            "pr1_frac": v["frac"],
+            "iou_median": per[c]["iou_median"],
+            "pr1_iou_median": v["iou_median"],
+            "correct": per[c]["correct"],
+            "pr1_correct": v["correct"],
+        }
+    vals = list(rows.values())
+
+    def med(key):
+        return _med([v[key] for v in vals if v[key] is not None])
+
+    return {
+        "run": pr1,
+        "dir": str(compare),
+        "n_cells": len(rows),
+        "frac_median": med("frac"),
+        "pr1_frac_median": med("pr1_frac"),
+        "frac_mean": _mean([v["frac"] for v in vals if v["frac"] is not None]),
+        "pr1_frac_mean": _mean(
+            [v["pr1_frac"] for v in vals if v["pr1_frac"] is not None]
+        ),
+        "iou_median": med("iou_median"),
+        "pr1_iou_median": med("pr1_iou_median"),
+        "detect_better": sum(v["correct"] > v["pr1_correct"] for v in vals),
+        "pr1_better": sum(v["correct"] < v["pr1_correct"] for v in vals),
+        "tie": sum(v["correct"] == v["pr1_correct"] for v in vals),
+        "per_cell": rows,
+    }
+
+
+def evaluate_detect_run(
+    gt, name, clicks, labels, prompt_labels, report, text, sel, compare
+) -> dict:
+    """Metrics of one PR 2 run: `evaluate_click_run` plus the PR 2 gate numbers.
+
+    `text` is run 0's Volume or None, `sel` run A's selection (None for run B), `compare` a
+    PR 1 output folder or None.
+    """
+    m = evaluate_click_run(gt, name, clicks, labels, prompt_labels, report, text)
+    vol = Volume(labels)
+    pl = {int(c): [int(x) for x in v] for c, v in prompt_labels.items()}
+    cells = sorted({int(c) for c in clicks[:, 0]})
+    merges = merged_label_frames(gt, labels, sorted(gt.life))
+    m["n_pixel_merges"] = len(merges)
+    m["pixel_merges"] = merges[:100]
+    m["merge_counters"] = report["prompts"].get("merge")
+    if sel is not None:
+        rows = []
+        for g, t in sel["missed"]:
+            f = own_cover(gt, vol, g, t, pl.get(g, []))
+            rows.append(
+                {"cell": g, "frame": t, "own_cover": _rnd(f), "covered": f >= COVER}
+            )
+        m["missed_group"] = rows
+        m["n_missed_clicked"] = len(rows)
+        m["n_missed_covered"] = sum(r["covered"] for r in rows)
+        m["selection"] = {
+            k: sel[k] for k in ("n_missed_any_frame", "fallback", "n_found_short")
+        }
+        m["selection"]["n_found"] = len(sel["found"])
+    if text is not None:
+        cover = text_cover(gt, text.labels)
+        for c in cells:
+            v = cover.get(c)
+            m["per_cell"][c]["run0_cover_frac"] = (
+                _rnd(1 - len(v["missed"]) / v["alive"]) if v else None
+            )
+        if sel is not None:
+            now = select_run_a(gt, cover)
+            m["selection"]["matches_run0"] = (
+                now["missed"] == sel["missed"] and now["found"] == sel["found"]
+            )
+        clicked = {lab for c in cells for lab in pl.get(c, [])}
+        m["untouched"] = untouched_tracks(text.labels, labels, clicked)
+    if compare is not None:
+        m["pr1"] = compare_pr1(compare, name, clicks, m["per_cell"])
+    return m
 
 
 def gates(runs: dict) -> dict:
@@ -522,10 +844,121 @@ def headline(runs: dict) -> dict:
     return out
 
 
+def gates_pr2(runs: dict) -> dict:
+    """The checks of the spec's "Real-model gate (PR 2)", as booleans, `all_pass` last."""
+
+    def m(name):
+        return (runs.get(name) or {}).get("metrics") or {}
+
+    def ok(name):
+        return bool((runs.get(name) or {}).get("ok")) and bool(m(name))
+
+    a, u = m(RUN_A), m(RUN_A).get("untouched") or {}
+    merges0 = m(TEXT).get("n_pixel_merges")
+    g = {
+        "runs_0_A_B_completed": all(ok(n) for n in (TEXT, *PR2_RUNS)),
+        "every_clicked_cell_has_a_label": all(
+            ok(n) and m(n)["n_with_labels"] == m(n)["n_cells_clicked"] for n in PR2_RUNS
+        ),
+        "runA_every_missed_cell_covered_on_its_click_frame": (
+            ok(RUN_A)
+            and a.get("n_missed_clicked", 0) > 0
+            and a["n_missed_covered"] == a["n_missed_clicked"]
+        ),
+        "runs_A_B_pixel_merges_le_run0": ok(TEXT)
+        and merges0 is not None
+        and all(ok(n) and m(n)["n_pixel_merges"] <= merges0 for n in PR2_RUNS),
+        "runA_untouched_run0_tracks_identical": (
+            ok(RUN_A)
+            and u.get("n_untouched", 0) > 0
+            and u["n_identical"] == u["n_untouched"]
+        ),
+    }
+    g["all_pass"] = all(g.values())
+    return g
+
+
+def headline_pr2(runs: dict) -> dict:
+    out = {}
+    for name, r in runs.items():
+        m = r.get("metrics") or {}
+        h = out[name] = {
+            "ok": r.get("ok"),
+            "error": r.get("error"),
+            "metrics_error": r.get("metrics_error"),
+            "seconds_wall": r.get("seconds_wall"),
+            "peak_gib": r.get("peak_gib"),
+            "n_pixel_merges": m.get("n_pixel_merges"),
+        }
+        if name == TEXT:
+            h.update(
+                {
+                    k: m.get(k)
+                    for k in (
+                        "n_tracks",
+                        "gt_cells",
+                        "gt_cells_missed_on_a_frame",
+                        "gt_cell_frames_missed",
+                        "fit_levers",
+                        "seconds",
+                    )
+                }
+            )
+            continue
+        s, ts = m.get("summary") or {}, m.get("text_summary") or {}
+        u, p, mc = m.get("untouched") or {}, m.get("pr1") or {}, m.get("merge_counters")
+        h.update(
+            {
+                "n_cells_clicked": m.get("n_cells_clicked"),
+                "n_with_labels": m.get("n_with_labels"),
+                "selection": m.get("selection"),
+                "n_missed_clicked": m.get("n_missed_clicked"),
+                "n_missed_covered": m.get("n_missed_covered"),
+                "untouched": {
+                    k: u.get(k)
+                    for k in (
+                        "n_run0_tracks",
+                        "n_untouched",
+                        "n_identical",
+                        "n_changed_iou_min_ge_0.99",
+                    )
+                },
+                "frac_median": s.get("frac_median"),
+                "frac_mean": s.get("frac_mean"),
+                "iou_median": s.get("iou_median"),
+                "click_frame_iou_median": s.get("click_frame_iou_median"),
+                "run0_frac_median": ts.get("frac_median"),
+                "run0_frac_mean": ts.get("frac_mean"),
+                "run0_iou_median": ts.get("iou_median"),
+                "head_to_head_vs_run0": m.get("head_to_head"),
+                "pr1": {k: v for k, v in p.items() if k != "per_cell"} or None,
+                # handed_over and cells_added as counts here; the lists are in <run>.json
+                "merge_counters": (
+                    None
+                    if mc is None
+                    else {
+                        k: len(v) if isinstance(v, (list, dict)) else v
+                        for k, v in mc.items()
+                    }
+                ),
+                "n_merged_label_frames_clicked": m.get("n_merged_label_frames"),
+                "fit_levers": m.get("fit_levers"),
+                "oom_retries": m.get("oom_retries"),
+                "seconds": m.get("seconds"),
+            }
+        )
+    return out
+
+
 def write_summary(out: Path, runs: dict, meta: dict) -> None:
+    pr2 = meta.get("pr") == 2
     dump(
         out / "summary.json",
-        {**meta, "gates": gates(runs), "runs": headline(runs)},
+        {
+            **meta,
+            "gates": gates_pr2(runs) if pr2 else gates(runs),
+            "runs": headline_pr2(runs) if pr2 else headline(runs),
+        },
     )
 
 
@@ -537,6 +970,59 @@ def text_metrics(result) -> dict:
         "fit_levers": (rep.get("fit") or {}).get("levers"),
         "capped_windows": rep.get("capped_windows"),
     }
+
+
+def pr2_runs(attempt, runs, demo, gt, out, meta, text, compare) -> None:
+    """Runs A and B (`--pr 2`) after run 0; `text` is run 0's Volume, None when it failed."""
+    from cellsam3.video import track_video
+
+    plans = {}
+    if text is None:
+        runs[RUN_A] = {
+            "ok": False,
+            "error": "not run: its clicks come from run 0's output",
+        }
+        dump(out / f"{RUN_A}.json", runs[RUN_A])
+    else:
+        sel = select_run_a(gt, text_cover(gt, text.labels))
+        dump(out / f"{RUN_A}_selection.json", sel)
+        plans[RUN_A] = (selection_clicks(gt, sel), sel)
+        print(
+            f"{RUN_A}: {len(sel['missed'])} missed cells"
+            + (" (fallback: lowest run-0 fraction)" if sel["fallback"] else "")
+            + f" on frames {sorted({t for _, t in sel['missed']})}, "
+            f"{len(sel['found'])} found cells on frame 0",
+            flush=True,
+        )
+    t_b, ids_b = click_set(gt, "run3_f45")
+    plans[RUN_B] = (make_clicks(gt, t_b, ids_b), None)
+    for name, (clicks, sel) in plans.items():
+        save_clicks(out, name, clicks)
+        print(f"{name}: {len(clicks)} clicks", flush=True)
+        attempt(
+            name,
+            lambda c=clicks: track_video(
+                demo,
+                gt.frames,
+                preset=PRESET,
+                text_prompt="nuclear",
+                points=c,
+                detect=True,
+                verbose=True,
+            ),
+            lambda result, c=clicks, n=name, s=sel: evaluate_detect_run(
+                gt,
+                n,
+                c,
+                result.labels,
+                result.prompt_labels,
+                result.report,
+                text,
+                s,
+                compare,
+            ),
+        )
+    write_summary(out, runs, meta)
 
 
 def run_all(args, gt: GT, out: Path, meta: dict) -> dict:
@@ -557,6 +1043,7 @@ def run_all(args, gt: GT, out: Path, meta: dict) -> dict:
         raise
     meta["load_seconds"] = round(time.time() - t0, 1)
     runs, text = {}, None
+    pr2, compare = meta.get("pr") == 2, args.compare
 
     def attempt(name, fn, score):
         """Track (`fn`), save the result, then score it; each step's failure is recorded."""
@@ -587,30 +1074,37 @@ def run_all(args, gt: GT, out: Path, meta: dict) -> dict:
                 print(r["metrics_traceback"], flush=True)
         dump(out / f"{name}.json", r)
         write_summary(out, runs, meta)
-        print(json.dumps(headline({name: r}), default=_json_default)[:3000], flush=True)
+        head = headline_pr2 if pr2 else headline
+        print(json.dumps(head({name: r}), default=_json_default)[:3000], flush=True)
         torch.cuda.empty_cache()
         return result
 
     res = attempt(
         TEXT,
         lambda: track_video(demo, gt.frames, preset=PRESET, verbose=True),
-        text_metrics,
+        (
+            (
+                lambda result: {
+                    **text_metrics(result),
+                    **run0_gt_metrics(gt, result.labels),
+                }
+            )
+            if pr2
+            else text_metrics
+        ),
     )
     if res is not None:
         text = Volume(res.labels)
     del res
 
+    if pr2:
+        pr2_runs(attempt, runs, demo, gt, out, meta, text, compare)
+        return runs
+
     for name, (t, kw) in CLICK_RUNS.items():
         _, ids = click_set(gt, name)
         clicks = make_clicks(gt, t, ids)
-        np.savetxt(
-            out / f"{name}_clicks.csv",
-            clicks,
-            fmt="%d",
-            delimiter=",",
-            header="cell,frame,y,x,label",
-            comments="",
-        )
+        save_clicks(out, name, clicks)
         print(f"{name}: {len(clicks)} clicks on frame {t}", flush=True)
         attempt(
             name,
@@ -660,6 +1154,55 @@ def rescore(gt: GT, out: Path, meta: dict) -> dict:
     return runs
 
 
+def rescore_pr2(gt: GT, out: Path, meta: dict, compare) -> dict:
+    """`--pr 2` metrics again from the saved labels, reports, clicks and run A's selection."""
+    runs, old = {}, {}
+    for name in (TEXT, *PR2_RUNS):
+        p = out / f"{name}.json"
+        old[name] = json.loads(p.read_text()) if p.exists() else {"ok": False}
+        runs[name] = {
+            k: v for k, v in old[name].items() if k not in ("metrics", "metrics_error")
+        }
+
+    def score(name, fn):
+        try:
+            runs[name]["metrics"] = fn()
+        except Exception as e:
+            runs[name]["metrics_error"] = f"{type(e).__name__}: {e}"
+            runs[name]["metrics_traceback"] = traceback.format_exc()[-6000:]
+            print(runs[name]["metrics_traceback"], flush=True)
+        dump(out / f"{name}.json", runs[name])
+
+    text = None
+    if (out / f"{TEXT}_labels.npz").exists():
+        text = Volume(np.load(out / f"{TEXT}_labels.npz")["labels"])
+        kept = {
+            k: v for k, v in (old[TEXT].get("metrics") or {}).items() if k in TEXT_KEYS
+        }
+        score(TEXT, lambda: {**kept, **run0_gt_metrics(gt, text.labels)})
+    for name in PR2_RUNS:
+        lp, rp, cp = (
+            out / f"{name}{s}" for s in ("_labels.npz", "_report.json", "_clicks.csv")
+        )
+        sp = out / f"{RUN_A}_selection.json"
+        if not (lp.exists() and rp.exists() and cp.exists()) or (
+            name == RUN_A and not sp.exists()
+        ):
+            continue
+        report = json.loads(rp.read_text())
+        clicks = np.loadtxt(cp, delimiter=",", skiprows=1, ndmin=2)
+        pl = {int(c): v["labels"] for c, v in report["prompts"]["per_cell"].items()}
+        sel = json.loads(sp.read_text()) if name == RUN_A else None
+        score(
+            name,
+            lambda n=name, c=clicks, p=pl, r=report, s=sel, f=lp: evaluate_detect_run(
+                gt, n, c, np.load(f)["labels"], p, r, text, s, compare
+            ),
+        )
+    write_summary(out, runs, meta)
+    return runs
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out", type=Path)
@@ -671,12 +1214,29 @@ def main(argv=None) -> int:
     ap.add_argument("--commit", default="?")
     ap.add_argument("--code", default=None, help="checkout cellsam3 must import from")
     ap.add_argument("--rescore", action="store_true", help="metrics from OUT, no model")
+    ap.add_argument(
+        "--pr",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="1: click-only gate (default); 2: text tracking plus clicks (detect=True)",
+    )
+    ap.add_argument(
+        "--compare",
+        type=Path,
+        default=None,
+        help="--pr 2: a PR 1 output folder; per-cell numbers against its runs 1 and 3",
+    )
     args = ap.parse_args(argv)
+    if args.compare is not None and args.pr != 2:
+        ap.error("--compare needs --pr 2")
     args.out.mkdir(parents=True, exist_ok=True)
 
     import cellsam3
 
     meta = {
+        "pr": args.pr,
+        "compare": None if args.compare is None else str(args.compare),
         "commit": args.commit,
         "cellsam3_file": cellsam3.__file__,
         "data": str(args.data / args.seq),
@@ -705,14 +1265,18 @@ def main(argv=None) -> int:
     }
     print(f"GT loaded: {meta['gt']}", flush=True)
     if args.rescore:
-        runs = rescore(gt, args.out, meta)
+        runs = (
+            rescore_pr2(gt, args.out, meta, args.compare)
+            if args.pr == 2
+            else rescore(gt, args.out, meta)
+        )
     else:
         if not (args.weights and args.backbone_ckpt and args.tracker_ckpt):
             ap.error("--weights, --backbone-ckpt and --tracker-ckpt are required")
         runs = run_all(args, gt, args.out, meta)
     meta["finished"] = time.strftime("%Y-%m-%d %H:%M:%S %Z")
     write_summary(args.out, runs, meta)
-    g = gates(runs)
+    g = gates_pr2(runs) if args.pr == 2 else gates(runs)
     print("GATES " + json.dumps(g), flush=True)
     return 0 if g["all_pass"] else 1
 
