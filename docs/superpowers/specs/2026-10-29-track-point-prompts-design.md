@@ -279,7 +279,14 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 `detect=False`, so PR 2 does not change PR 1 results.
 
 1. Run the text path as today: shards, stitch, `assemble` -> auto canvases.
-2. Run the click path (Part 1) -> click canvases, cell ids.
+2. Run the click path (Part 1) -> click canvases, cell ids, with the forward sweep only. The
+   frames before a cell's first click come from the text path. (Ruling 2026-10-29, Task 8
+   review: in detect mode the clicked cells are mostly cells the detector misses, often just
+   born; a backward sweep from a newborn cell follows it into its mother before the division,
+   and the merge then replaces the mother's text track with the daughter's id. For a cell
+   clicked on its first missed frame, the frames before the click are covered by the text path
+   anyway. To cover earlier frames of a cell the detector also missed there, click it on an
+   earlier frame.)
 3. Merge per frame, before `assemble_labels`:
    - Each clicked cell has at most one matched auto track per frame, and each auto track
      matches at most one cell (one to one). The match of cell `c` on frame `t`: the auto
@@ -358,7 +365,12 @@ image cannot hold):
 
 Recorded, not gated: per clicked cell, the fraction of GT frames covered and the IoU, against
 run 0 and against PR 1's click-only runs; the merge counters (`auto_dropped`, `auto_split`,
-`handed_over`, `clipped`, `cells_added`).
+`handed_over`, `clipped`, `cells_added`); neighbour losses (cell-frames of unclicked GT cells
+that run 0 covers and the run does not; frames where a clicked cell's label covers half of
+another GT cell's marker, also outside the clicked cell's GT life); the merges in A and B that
+are not in run 0 (the set, not only the count); a second text-only run as a determinism
+control for the untouched-track check. The 10 found cells of run A exclude GT ancestors of the
+missed cells. (Amended 2026-10-29 after the Task 8 review.)
 
 ## Docs
 
