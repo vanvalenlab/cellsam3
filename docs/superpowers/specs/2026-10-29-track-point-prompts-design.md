@@ -281,17 +281,22 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 1. Run the text path as today: shards, stitch, `assemble` -> auto canvases.
 2. Run the click path (Part 1) -> click canvases, cell ids.
 3. Merge per frame, before `assemble_labels`:
-   - An auto track whose mask on frame `t` has IoU >= `stitch_iou` with a clicked cell's mask
-     on frame `t` is the same cell on that frame: its mask is dropped on that frame. An auto
-     track that was the cell's match on frame `t - 1` stays its match on frame `t` while the
-     clicked mask covers at least half of it, also when the IoU falls (the clicked mask grew
-     over a neighbour): else the clip rule below would cut the cell off its own pixels.
-     (Ruling 2026-10-29, Task 6 concern.)
+   - Each clicked cell has at most one matched auto track per frame, and each auto track
+     matches at most one cell (one to one). The match of cell `c` on frame `t`: the auto
+     track that was its match on frame `t - 1`, while the clicked mask covers at least half of
+     it (also when the IoU falls because the clicked mask grew over a neighbour); else the
+     auto track with the best IoU >= `stitch_iou` that no other cell has matched. A matched
+     auto track is the same cell on that frame: its mask is dropped. Other auto tracks that
+     the clicked mask touches are not dropped; they go to the clip rule below. A track handed
+     over to a cell (below) counts as matched to that cell. (Rulings 2026-10-29, Task 6
+     concern and review: else the clip rule cuts a cell off its own pixels, or the leak of a
+     cell over a sister of the same size drops the sister.)
    - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
-     mask covers at least half of an auto mask that it did not match on that frame, and that
-     auto id was present on at least 3 earlier frames (a detected cell, not a fragment), the
-     auto pixels stay and the clicked mask is clipped there: the clicked mask has grown over
-     another cell. Each clip is counted. (Ruling 2026-10-29: the PR 1 gate showed a clicked
+     mask covers at least half of an auto mask that it did not match on that frame, that
+     auto id was present on at least 3 earlier frames, and that auto mask is at least a
+     quarter of the clicked mask's area (a detected cell, not a fragment or a lasting
+     detector split of the same cell), the auto pixels stay and the clicked mask is clipped
+     there: the clicked mask has grown over another cell. Each clip is counted. (Ruling 2026-10-29: the PR 1 gate showed a clicked
      mask growing over a sister cell; without this rule PR 2 would paste the leak over the
      detector's correct track of the sister. This applies also to an auto track that was
      handed over to a clicked cell, see below.)
