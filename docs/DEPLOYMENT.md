@@ -399,6 +399,11 @@ cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
   longer than `bridge_max_gap` frames.
 - There are no daughter cells: the tracker starts no new track. The track of a clicked cell
   ends when the cell divides. Lineage normally finds no parents in this mode.
+- The mask of a clicked cell can grow over an adjacent cell, most often a sister cell soon
+  after a division. The ids do not merge, but on those frames one label covers two cells. On
+  `Fluo-N2DL-HeLa/01` this occurred for 2 of 35 cells clicked on frame 45 (5 frames), and for
+  0 of 43 cells clicked on frame 0. Click the two sisters on the same frame, or use text
+  tracking for dense, dividing cells.
 - The time increases with the number of clicked cells, because the tracker keeps one state for
   each clicked cell.
 - A window gets one tracker pass for each different first-click frame of its cells. Clicks on

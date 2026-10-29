@@ -1,0 +1,162 @@
+{
+ "commit": "655ecfe",
+ "cellsam3_file": "/resnick/scratch/xwang3/claude-tmp/pp_gate/code_655ecfe/cellsam3/__init__.py",
+ "data": "/resnick/groups/vanvalenlab/etsou/datasets/ctc/Fluo-N2DL-HeLa/01",
+ "diameter": 23.3,
+ "argv": [
+  "/resnick/scratch/xwang3/claude-tmp/pp_gate/logs/verify_point_prompts_5680657.py",
+  "/resnick/scratch/xwang3/claude-tmp/pp_gate/out_5680657",
+  "--weights",
+  "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/ckpt_final_step03500.pt",
+  "--backbone-ckpt",
+  "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/experiments/retrain_cont_final/soup_15_34.pt",
+  "--tracker-ckpt",
+  "/resnick/groups/vanvalenlab/etsou/hf_cache/sam3.1_multiplex.pt",
+  "--commit",
+  "655ecfe",
+  "--code",
+  "/resnick/scratch/xwang3/claude-tmp/pp_gate/code_655ecfe"
+ ],
+ "started": "2026-10-29 13:33:01 PDT",
+ "gt": {
+  "frames": 92,
+  "shape": [
+   700,
+   1100
+  ],
+  "gt_tracks": 265,
+  "load_seconds": 2.7
+ },
+ "load_seconds": 29.0,
+ "finished": "2026-10-29 13:51:50 PDT",
+ "gates": {
+  "runs_1_3_completed": true,
+  "every_clicked_cell_has_a_label": true,
+  "run1_frame0_iou_median_ge_0.7": true,
+  "run3_frame0_iou_median_ge_0.7": true,
+  "run1_frac_median_ge_0.5": true,
+  "run2_frac_median_within_0.05_of_run1": true,
+  "no_two_cells_merged_on_pixels": false,
+  "all_pass": false
+ },
+ "runs": {
+  "run0_text": {
+   "ok": true,
+   "error": null,
+   "metrics_error": null,
+   "seconds_wall": 224.1,
+   "peak_gib": 33.8,
+   "n_tracks": 223,
+   "seconds": {
+    "track": 186.2,
+    "assemble": 37.2,
+    "total": 223.4
+   }
+  },
+  "run1_f0": {
+   "ok": true,
+   "error": null,
+   "metrics_error": null,
+   "seconds_wall": 303.1,
+   "peak_gib": 8.9,
+   "n_cells_clicked": 43,
+   "n_with_labels": 43,
+   "frac_median": 1.0,
+   "frac_mean": 0.967,
+   "iou_median": 0.896,
+   "click_frame_iou_median": 0.893,
+   "frame0_iou_median": 0.893,
+   "frame0_iou_n": 43,
+   "text_frac_median": 1.0,
+   "text_frac_mean": 0.988,
+   "text_iou_median": 0.927,
+   "text_click_frame_iou_median": 0.948,
+   "text_frame0_iou_median": 0.948,
+   "head_to_head": {
+    "clicks_better": 0,
+    "text_better": 3,
+    "tie": 40,
+    "text_cells_unmatched_on_click_frame": 0
+   },
+   "n_merged_label_frames": 0,
+   "n_cells_found_again": 6,
+   "n_cells_found_again_after_gap": 0,
+   "routing_fallback_n": 0,
+   "seconds": {
+    "track": 281.9,
+    "assemble": 20.7,
+    "total": 302.6
+   }
+  },
+  "run2_f0_chunk32": {
+   "ok": true,
+   "error": null,
+   "metrics_error": null,
+   "seconds_wall": 173.7,
+   "peak_gib": 7.6,
+   "n_cells_clicked": 43,
+   "n_with_labels": 43,
+   "frac_median": 1.0,
+   "frac_mean": 0.967,
+   "iou_median": 0.896,
+   "click_frame_iou_median": 0.893,
+   "frame0_iou_median": 0.893,
+   "frame0_iou_n": 43,
+   "text_frac_median": 1.0,
+   "text_frac_mean": 0.988,
+   "text_iou_median": 0.927,
+   "text_click_frame_iou_median": 0.948,
+   "text_frame0_iou_median": 0.948,
+   "head_to_head": {
+    "clicks_better": 0,
+    "text_better": 3,
+    "tie": 40,
+    "text_cells_unmatched_on_click_frame": 0
+   },
+   "n_merged_label_frames": 0,
+   "n_cells_found_again": 6,
+   "n_cells_found_again_after_gap": 0,
+   "routing_fallback_n": 0,
+   "seconds": {
+    "track": 152.4,
+    "assemble": 20.8,
+    "total": 173.2
+   }
+  },
+  "run3_f45": {
+   "ok": true,
+   "error": null,
+   "metrics_error": null,
+   "seconds_wall": 389.4,
+   "peak_gib": 7.8,
+   "n_cells_clicked": 35,
+   "n_with_labels": 35,
+   "frac_median": 1.0,
+   "frac_mean": 0.951,
+   "iou_median": 0.909,
+   "click_frame_iou_median": 0.84,
+   "frame0_iou_median": 0.904,
+   "frame0_iou_n": 3,
+   "text_frac_median": 1.0,
+   "text_frac_mean": 0.909,
+   "text_iou_median": 0.923,
+   "text_click_frame_iou_median": 0.917,
+   "text_frame0_iou_median": 0.963,
+   "head_to_head": {
+    "clicks_better": 6,
+    "text_better": 1,
+    "tie": 28,
+    "text_cells_unmatched_on_click_frame": 0
+   },
+   "n_merged_label_frames": 5,
+   "n_cells_found_again": 17,
+   "n_cells_found_again_after_gap": 1,
+   "routing_fallback_n": 0,
+   "seconds": {
+    "track": 350.6,
+    "assemble": 38.3,
+    "total": 388.9
+   }
+  }
+ }
+}

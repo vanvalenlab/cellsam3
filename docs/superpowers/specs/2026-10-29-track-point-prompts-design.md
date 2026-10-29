@@ -147,7 +147,10 @@ Windows without clicks are not tracked.
 ### Tracking one window (`windowtrack.track_window_points`)
 
 Returns a normal `Shard`. Local id `k` is the `k`-th cell of the window (by cell id);
-`local_to_obj` holds the cell ids, and the SAM 3 object id is the cell id.
+`local_to_obj` holds the cell ids, and the SAM 3 object id is the cell id. `run_sequence`
+numbers the cells 1..N (in sorted order of the user's ids) before it tracks, so the windows,
+canvases and SAM 3 object ids hold these numbers; the report maps them back to the user's
+ids. (Final review: ids >= 2^31 wrapped in the int32 canvases and could merge two cells.)
 
 Two sweeps, the same routine:
 
