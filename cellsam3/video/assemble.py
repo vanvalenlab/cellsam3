@@ -193,6 +193,7 @@ def assemble_labels(
     *,
     fill_max_gap: int | None = None,
     trace_ids: bool = False,
+    no_bridge_ids: set | None = None,
 ):
     """Canvases -> `(labels, rows, stats)`: a CTC-valid label volume and its track table.
 
@@ -210,6 +211,9 @@ def assemble_labels(
     labels. `None` fills every gap. `trace_ids=True` adds `stats["labels_of_id"]`, a map from
     each id (the root id after bridging, else the canvas id) to its labels in time order, so a
     caller can tell which labels came from one id. Keys and labels are plain ints.
+    `no_bridge_ids` are ids that the bridging never joins, neither as the track that ends nor
+    as the one that starts: `detect=True` gives the clicked cells, which a click (or the
+    merge's hand-over) continues, never a guess from the centroids. The fill is not changed.
 
     The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
     the volume is the only per-pixel state.
@@ -233,6 +237,7 @@ def assemble_labels(
     n_bridged = 0
     remap = {g: g for g in frames_of}
     if bridge_max_gap > 0 and bridge_max_move > 0 and frames_of:
+        keep = no_bridge_ids or ()
         spans = {
             g: {
                 "first_t": ts[0],
@@ -241,8 +246,10 @@ def assemble_labels(
                 "last_c": last_c[g],
             }
             for g, ts in frames_of.items()
+            if g not in keep
         }
-        remap, n_bridged = bridge_gaps(spans, bridge_max_gap, bridge_max_move)
+        joined, n_bridged = bridge_gaps(spans, bridge_max_gap, bridge_max_move)
+        remap.update(joined)
         merged = {}
         for g, ts in frames_of.items():
             merged.setdefault(remap[g], []).extend(ts)

@@ -271,7 +271,8 @@ For GPU memory, read [Which GPU do I need](#which-gpu-do-i-need).
 ### Track the cells you click
 
 You can select the cells to track with clicks (point prompts). Then the tracker tracks only the
-clicked cells. It does not track the other cells.
+clicked cells. It does not track the other cells. To track the other cells too, read
+[Text tracking plus clicks](#text-tracking-plus-clicks).
 
 ```python
 import cellsam3
@@ -325,6 +326,8 @@ cell,frame,y,x,label
 - The diameter estimate uses the text detector. Thus `text_prompt` is necessary only when the
   function estimates the diameter. With `cell_diameter` or a preset, you can omit
   `text_prompt`.
+- With `detect=True`, the text prompt is always necessary (see
+  [Text tracking plus clicks](#text-tracking-plus-clicks)).
 
 #### How the run works
 
@@ -386,6 +389,72 @@ cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
 
 `--prompt` is necessary only when the command estimates the diameter. The command writes the
 `prompts` fields in `report.json` (`track-movie`) and in the `--report` file.
+
+#### Text tracking plus clicks
+
+Give `detect=True` with `points` to track all the cells that the text prompt finds, and also the
+cells that you click. Use it when the text tracking misses some cells, or when it tracks some
+cells badly.
+
+```python
+result = track_video(demo, frames, points=points, detect=True, text_prompt="nuclear")
+result.labels           # (T, H, W) int32: the text tracks and the clicked cells
+result.prompt_labels    # {cell: [CTC labels]}, in time order
+result.report["prompts"]["merge"]
+```
+
+- `detect=True` needs `points`. Without `points`, the function raises `ValueError`.
+- `detect=True` needs a text prompt: `text_prompt`, or a preset. `cell_diameter` does not
+  remove this need.
+- Without `detect=True`, nothing changes: with `points` the run is click-only, and without
+  `points` it is the normal text tracking.
+
+The function tracks the text prompt as in a run without points. Then it tracks the clicked
+cells as in click-only mode. Then it merges the two results, one frame at a time:
+
+- A clicked cell and a text track are the same cell on a frame when the text track was the
+  match of the cell on the previous frame (and the clicked mask covers at least half of it),
+  or else when their IoU is `stitch_iou` (default 0.5) or more. Each clicked cell has one
+  match at most, and each text track is the match of one clicked cell at most.
+- The clicked mask replaces the text mask of its match. A clicked cell with no match is
+  added: the detector did not find it.
+- The clicked masks go on top of the other text masks, with one exception. A text mask stays
+  where a clicked mask covers at least half of it, when that text track was present on 3 or
+  more earlier frames and its area is at least a quarter of the size of the clicked cell. The
+  size of the clicked cell is the area of its match on that frame or half the area of the
+  clicked mask, whichever is larger. Then the clicked mask has grown over an adjacent cell,
+  and the clicked mask is clipped.
+- When the tracker loses a clicked cell and its match continues, the text track continues
+  with the label of the clicked cell. This stops when the clicked cell comes back, when the
+  text track ends, or when another clicked cell matches the text track.
+- A text track that a clicked cell replaced on some frames gets a new label when it comes
+  back. Thus one label never holds two cells.
+- The text tracks are joined across short gaps and filled as in a run without points. A
+  clicked cell is never joined to another track across a gap.
+- Lineage runs on all tracks, as in a run without points.
+
+`result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
+the others) and the `prompts` fields of click-only mode. `report["write"]["total_conflict_px"]`
+counts the seam conflicts of the text windows and of the click windows, as in a run without
+points. `report["prompts"]["merge"]` has these fields:
+
+| field | contents |
+|---|---|
+| `auto_dropped` | the number of times that a clicked mask replaced a text mask (one for each frame and text track) |
+| `auto_split` | the number of times that a text track got a new label: after a clicked cell replaced it, or after it continued a lost clicked cell |
+| `clipped` | the number of times that a clicked mask was clipped on another cell |
+| `hand_overs` | the number of times that a text track continued a lost clicked cell |
+| `handed_over` | `{cell: text id}`: the first text track that continued each lost cell. The text id is an internal id, not a CTC label |
+| `cells_added` | the clicked cells that matched no text track on any frame |
+| `conflict_px` | the number of text-mask pixels that the clicked masks took |
+
+The run keeps two more label volumes in host memory during the merge, one for the text tracks
+and one for the clicked cells. Each volume is T x H x W x 4 bytes, for example 4 GB for 1000
+frames of 1024 x 1024. The label store guard (`max_store_gib`) counts the two volumes.
+
+On the command line, give `--detect` together with `--points`. Without `--points`, the command
+stops with a usage error. `cellsam3 track-movie` uses `--prompt wholecell` by default;
+`cellsam3 track` takes the prompt from the dataset name or from `--prompt`.
 
 #### Limits
 
@@ -465,6 +534,7 @@ folder, runs the same code as `track_video` and writes the result with `write_ct
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
 | `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)) |
+| `--detect` | with `--points`: also track every cell that the text prompt finds; the clicked cells replace or add to them (see [Text tracking plus clicks](#text-tracking-plus-clicks)) |
 | `--work-dir` | not used; accepted for old command lines |
 | `--report` | write the config and the run report (JSON) to this path |
 
@@ -504,8 +574,8 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-bias`, `--diameter`,
 `--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
-`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points` and `--report`. It
-has no `--dataset` and no `--work-dir`. These flags are different or new:
+`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
+`--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
 
 | flag | meaning |
 |---|---|

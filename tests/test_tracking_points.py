@@ -1,15 +1,18 @@
-"""Click-only tracking end to end: `track_video(points=...)` and the folder runner on synthetic
-movies with the stand-in predictor `PointDemo` (container: the window tracker imports torch)."""
+"""Click tracking end to end: `track_video(points=...)`, with and without `detect=True`, the
+folder runner and the CLI on synthetic movies with the stand-in predictor `PointDemo`
+(container: the window tracker imports torch)."""
 
 import json
 
 import numpy as np
 import pytest
 import test_tracking_fakes as fk
+import tifffile
 from test_tracking_fakes import ImageDemo, PointDemo
 
-from cellsam3.video import TrackingConfig, Weights, track_video, write_ctc
+from cellsam3.video import TrackingConfig, Weights, run, track_video, write_ctc
 from cellsam3.video.run import track
+from cellsam3.video.sequence import run_sequence
 
 SIZE = 300
 D = 10.0  # window side 126: 16 windows on 300 x 300 at the default overlap
@@ -326,3 +329,206 @@ def test_folder_runner_takes_points_without_a_prompt(tmp_path):
             demo=PointDemo(),
             points=[[1, 12, 5, 5]],
         )
+
+
+# ------------------------------------------------------------- text plus clicks --------------
+SQ = (40, 230)  # the centre of a 9 x 9 square cell, in windows 2 and 3
+
+
+class MissDemo(PointDemo):
+    """`PointDemo` whose text prompt misses every square cell (a bright component that fills
+    its bounding box, also when a window cuts it). A click still finds a square: the click
+    path reads the clicked component."""
+
+    def _scene(self, f):
+        out = []
+        for k, m in super()._scene(f):
+            ys, xs = np.nonzero(m)
+            if m.sum() < 0.95 * (np.ptp(ys) + 1) * (np.ptp(xs) + 1):
+                out.append((k, m))
+        return out
+
+
+def detect_movie(*discs):
+    """Discs at `discs(t)` (as `movie`) plus the static square cell at `SQ`."""
+    frames = movie(lambda t: [d(t) for d in discs])
+    frames[:, SQ[0] - 4 : SQ[0] + 5, SQ[1] - 4 : SQ[1] + 5] = 3000
+    return frames
+
+
+def square_mask():
+    m = np.zeros((SIZE, SIZE), bool)
+    m[SQ[0] - 4 : SQ[0] + 5, SQ[1] - 4 : SQ[1] + 5] = True
+    return m
+
+
+def track_masks(result):
+    """Each track's mask over all frames, as bytes: the tracks compared without their labels."""
+    return {(result.labels == lab).tobytes() for lab in result.rows[:, 0].tolist()}
+
+
+DKW = dict(text_prompt="nuclear", **KW)
+
+
+def test_detect_adds_missed_and_keeps_others():
+    frames = detect_movie(a, b, c)
+    text = track_video(MissDemo(), frames, **DKW)
+    assert not text.labels[:, SQ[0], SQ[1]].any()  # the detector misses the square
+    result = track_video(MissDemo(), frames, points=[[9, 0, *SQ]], detect=True, **DKW)
+    (lab,) = result.prompt_labels[9]
+    assert all(((result.labels[t] == lab) == square_mask()).all() for t in range(T))
+    # every text track is in the result with the same masks; the square is the one more
+    whole = np.broadcast_to(square_mask(), result.labels.shape)
+    assert track_masks(result) == track_masks(text) | {whole.tobytes()}
+    assert result.n_tracks == text.n_tracks + 1
+    assert result.report["prompt"] == "nuclear"
+    merge = result.report["prompts"]["merge"]
+    assert merge["cells_added"] == [9] and merge["auto_dropped"] == 0
+    assert merge["clipped"] == 0 and merge["conflict_px"] == 0
+    # the text path's report fields stay, and its seam conflicts are not the merge's
+    for key in (
+        "stitch",
+        "windows_empty",
+        "capped_windows",
+        "objects_per_frame_median",
+    ):
+        assert key in result.report
+    assert (
+        result.report["write"]["total_conflict_px"]
+        == text.report["write"]["total_conflict_px"]
+    )
+
+
+def test_detect_replaces_a_found_cell_with_the_click():
+    frames = detect_movie(a, b, c)
+    text = track_video(MissDemo(), frames, **DKW)
+    result = track_video(MissDemo(), frames, points=[[4, 0, *a(0)]], detect=True, **DKW)
+    (lab,) = result.prompt_labels[4]
+    for t in range(T):
+        on_a = fk.disc(SIZE, *a(t), 5)
+        assert ((result.labels[t] == lab) == on_a).all()  # one label, no second mask
+    assert result.n_tracks == text.n_tracks
+    merge = result.report["prompts"]["merge"]
+    assert merge["auto_dropped"] == T and merge["cells_added"] == []
+    assert merge["auto_split"] == 0 and merge["handed_over"] == {}
+    # the click track has the text track's pixels here, so every track is the text run's
+    assert track_masks(result) == track_masks(text)
+
+
+def j(t):
+    # jumps on frame 6: the click track loses it (no overlap), the text track keeps it
+    return (150, 200) if t < 6 else (150, 215)
+
+
+def test_detect_report_merge_uses_user_ids():
+    frames = detect_movie(a, j)
+    pts = [[7, 0, *SQ], [70000, 0, *j(0)]]
+    result = track_video(MissDemo(), frames, points=pts, detect=True, **DKW)
+    merge = result.report["prompts"]["merge"]
+    assert merge["cells_added"] == [7]  # the square: no text track to match
+    assert list(merge["handed_over"]) == [70000] and merge["hand_overs"] == 1
+    assert "offset" not in merge
+    assert set(result.prompt_labels) == {7, 70000}
+    assert set(result.report["prompts"]["per_cell"]) == {7, 70000}
+    # the text track carries cell 70000 after its click track is lost: one label
+    assert len(result.prompt_labels[70000]) == 1
+    assert cell_frames(result, 70000) == list(range(T))
+    lost = result.report["prompts"]["per_cell"][70000]["lost"]
+    assert {d["frame"] for d in lost} == {6}
+    json.dumps(result.report)  # plain types only
+
+
+def test_detect_requires_points():
+    demo = MissDemo()
+    with pytest.raises(ValueError, match="detect=True needs points"):
+        track_video(demo, THREE, detect=True, **DKW)
+    assert demo.n_init == 0
+    with pytest.raises(ValueError, match="detect=True needs points"):
+        run_sequence(demo, [], TrackingConfig(diameter=D), "nuclear", detect=True)
+
+
+def test_detect_requires_a_text_prompt():
+    demo = MissDemo()
+    pts = [[1, 0, *a(0)]]
+    # cell_diameter (in KW) does not remove the need: the text prompt finds the cells
+    with pytest.raises(
+        ValueError, match=r"text_prompt .* is required with detect=True"
+    ):
+        track_video(demo, THREE, points=pts, detect=True, **KW)
+    assert demo.n_init == 0 and demo.clicks == []
+    with pytest.raises(ValueError, match="detect=True needs the text prompt"):
+        run_sequence(
+            demo, THREE, TrackingConfig(diameter=D), None, points=pts, detect=True
+        )
+
+
+def test_detect_store_guard_counts_the_two_volumes():
+    # the windows hold 0.0057 GiB; the two 12 x 300 x 300 int32 volumes add 0.0080 GiB
+    kw = dict(DKW, max_store_gib=0.01)
+    track_video(MissDemo(), THREE, **kw)  # the text path fits
+    demo = MissDemo()
+    with pytest.raises(MemoryError, match="label volumes of detect=True"):
+        track_video(demo, THREE, points=[[1, 0, *a(0)]], detect=True, **kw)
+    assert demo.n_init == 0
+
+
+def test_folder_runner_detect_needs_the_prompt(tmp_path):
+    # "mydata" implies no prompt: detect mode needs one, also with a diameter, and it fails
+    # before the model build (demo=None would build it from the empty Weights)
+    seq = tmp_path / "mydata" / "01"
+    fk.write_sequence(seq, list(THREE))
+    pts = [[1, 0, *a(0)]]
+    cfg = TrackingConfig(diameter=D, chunk_when_capped=0)
+    with pytest.raises(ValueError, match="cannot derive the prompt"):
+        track(seq, tmp_path / "o", Weights(), cfg, points=pts, detect=True)
+    cfg = TrackingConfig(diameter=D, chunk_when_capped=0, prompt="nuclear")
+    rep = track(
+        seq,
+        tmp_path / "RES",
+        Weights(),
+        cfg,
+        demo=MissDemo(),
+        verbose=False,
+        points=pts,
+        detect=True,
+    )
+    assert rep["prompt"] == "nuclear" and rep["prompts"]["merge"]["auto_dropped"] == T
+
+
+REQ = ["--weights", "w.pt", "--backbone-ckpt", "b.pt", "--tracker-ckpt", "t.pt"]
+
+
+def test_track_movie_cli_detect(tmp_path):
+    path = tmp_path / "movie.tif"
+    tifffile.imwrite(
+        path,
+        np.stack(fk.blob_frames(10)),
+        photometric="minisblack",
+        metadata={"axes": "TYX"},
+    )
+    csv = tmp_path / "clicks.csv"
+    csv.write_text(
+        "cell,frame,y,x\n4,0,40,30\n"
+    )  # cell A, which the detector finds too
+    out = tmp_path / "out"
+    argv = ["--input", str(path), "--output", str(out), *REQ, "--diameter", "12"]
+    argv += ["--chunk-when-capped", "0", "--points", str(csv), "--detect"]
+    assert run.main_movie(argv, prog="cellsam3 track-movie", demo=PointDemo()) == 0
+    rep = json.loads((out / "report.json").read_text())
+    assert (
+        rep["prompt"] == "wholecell" and rep["prompts"]["merge"]["auto_dropped"] == 10
+    )
+    (lab,) = rep["prompts"]["per_cell"]["4"]["labels"]
+    labels = tifffile.imread(out / "labels.tif")
+    assert labels[0, 40, 30] == lab
+    assert labels[0, 90, 90] not in (0, lab)  # cell B: the text track stays
+
+
+@pytest.mark.parametrize("command", ["track", "track-movie"])
+def test_detect_without_points_is_refused(tmp_path, capsys, command):
+    main = run.main if command == "track" else run.main_movie
+    argv = ["--input", str(tmp_path / "in"), "--output", str(tmp_path / "o"), *REQ]
+    with pytest.raises(SystemExit) as e:
+        main([*argv, "--prompt", "nuclear", "--detect"])
+    assert e.value.code == 2
+    assert "--detect needs --points" in capsys.readouterr().err

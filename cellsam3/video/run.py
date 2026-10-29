@@ -12,7 +12,8 @@ preset diameter). Requires SAM 3 (`sam3`) and a CUDA GPU.
 `track_movie` / `main_movie` (`cellsam3 track-movie`) do the same for one TIFF or `.npy` movie
 file, and also write a label stack and, on request, an overlay movie. Both commands build their
 flags from the same `add_weight_args`, `add_config_args`, `add_points_args` and `add_run_args`;
-`--points FILE.csv` tracks only the clicked cells (see `track_video`).
+`--points FILE.csv` tracks only the clicked cells, and `--points FILE.csv --detect` adds them to
+the text-prompt result (see `track_video`).
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ def track(
     demo=None,
     verbose: bool = True,
     points=None,
+    detect: bool = False,
 ) -> dict:
     """Track `input_dir` (a folder of `t*.tif` frames) and write the RES folder `output_dir`.
 
@@ -73,7 +75,8 @@ def track(
     parent). `config.diameter == 0` -> the diameter is estimated from the frames as in
     `track_video`, and recorded in `report["scale"]`. `points` are clicks as in `track_video`:
     only the clicked cells are tracked, and the prompt is needed (and derived) only when the
-    diameter is estimated. Returns the run report.
+    diameter is estimated. `detect=True` adds the clicked cells to the text-prompt result; it
+    needs `points` and the prompt. Returns the run report.
     """
     from cellsam3.video.api import _fill_diameter, _track, write_ctc
     from cellsam3.video.config import prompt_for
@@ -86,6 +89,8 @@ def track(
     from cellsam3.video.prompts import validate_points
 
     config.validate()
+    if detect and points is None:
+        raise ValueError("detect=True needs points")
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     t0 = time.time()
     files = list_frames(input_dir)
@@ -97,6 +102,10 @@ def track(
         points = validate_points(
             points, len(track_files), read_gray01(track_files[0]).shape[:2]
         )
+    prompt = config.prompt
+    if prompt is None and (points is None or detect or config.diameter <= 0):
+        # before the slow model build: a name that implies no prompt fails at once
+        prompt = prompt_for(dataset or input_dir.resolve().parent.name)
     # the model is built before the frames are read: the prepared frames of a large movie
     # must not sit in host memory during the build
     if demo is None:
@@ -104,16 +113,22 @@ def track(
 
         demo = build_model(weights, max_num_objects=config.max_num_objects)
     prepared = preprocess_grays([read_gray01(f) for f in track_files])
-    prompt = config.prompt
-    if prompt is None and (points is None or config.diameter <= 0):
-        prompt = prompt_for(dataset or input_dir.resolve().parent.name)
     # the lineage step reads the raw files in frame-number order
     raw = sorted(files, key=frame_number)
     raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
     config, est = _fill_diameter(demo, prepared, config, prompt, verbose)
     result = _track(
-        demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose, points
+        demo,
+        prepared,
+        raw,
+        config,
+        prompt,
+        weights.lineage,
+        lineage,
+        verbose,
+        points,
+        detect,
     )
     digits = max(3, len(track_files[0].stem) - 1)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +158,7 @@ def track_movie(
     demo=None,
     verbose: bool = True,
     points=None,
+    detect: bool = False,
 ) -> dict:
     """Track one movie file and write everything a user looks at into `out_dir`.
 
@@ -158,7 +174,8 @@ def track_movie(
     finished run. `demo` is an already-built model, built from `weights` when omitted.
     `points` are clicks as in `track_video`: only the clicked cells are tracked, the prompt is
     required only when the diameter is estimated, and the clicks are checked against the movie
-    before the model is built. Returns the run report.
+    before the model is built. `detect=True` adds the clicked cells to the text-prompt result;
+    it needs `points` and the prompt. Returns the run report.
     """
     from cellsam3.io import read_movie
     from cellsam3.video.api import track_video, write_ctc
@@ -166,10 +183,12 @@ def track_movie(
     from cellsam3.video.prompts import validate_points
 
     config.validate()
-    if config.prompt is None and (points is None or config.diameter <= 0):
+    if detect and points is None:
+        raise ValueError("detect=True needs points")
+    if config.prompt is None and (points is None or detect or config.diameter <= 0):
         raise ValueError(
             "config.prompt ('wholecell' or 'nuclear') is required for a movie"
-            + ("" if points is None else " when the diameter is estimated")
+            + ("" if points is None or detect else " when the diameter is estimated")
         )
     if not fps > 0:
         raise ValueError(f"fps must be > 0, got {fps!r}")
@@ -193,6 +212,7 @@ def track_movie(
         lineage=weights.lineage,
         lineage_config=lineage,
         points=points,
+        detect=detect,
         verbose=verbose,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -306,14 +326,20 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
 
 
 def add_points_args(g) -> None:
-    """`--points`, shared by both commands; `main` and `main_movie` read the file with
-    `cellsam3.read_points`."""
+    """`--points` and `--detect`, shared by both commands; `main` and `main_movie` read the file
+    with `cellsam3.read_points` and refuse `--detect` without `--points` (`_read_points_arg`)."""
     g.add_argument(
         "--points",
         default=None,
         metavar="FILE.csv",
         help="CSV of clicks with the columns cell,frame,y,x[,label]; tracks only the "
         "clicked cells",
+    )
+    g.add_argument(
+        "--detect",
+        action="store_true",
+        help="with --points: also track every cell the text prompt finds; clicked cells "
+        "replace or add to them",
     )
 
 
@@ -520,9 +546,10 @@ def _stop_on_gpu_memory(prog: str | None, run) -> int:
 
 
 def main(argv=None, prog: str | None = None) -> int:
-    a = build_parser(prog).parse_args(argv)
+    ap = build_parser(prog)
+    a = ap.parse_args(argv)
     cfg, dataset = config_from_args(a)
-    points = _read_points_arg(a)
+    points = _read_points_arg(ap, a)
 
     def run() -> int:
         report = track(
@@ -533,6 +560,7 @@ def main(argv=None, prog: str | None = None) -> int:
             LineageConfig(bias=a.lineage_bias),
             dataset=dataset,
             points=points,
+            detect=a.detect,
         )
         _write_report(a.report, cfg, report)
         return 0
@@ -546,9 +574,10 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
     The config starts from `TrackingConfig()` (`movie_config_from_args`). `demo` is an
     already-built model, for tests; omitted, it is built from the weight flags.
     """
-    a = build_movie_parser(prog).parse_args(argv)
+    ap = build_movie_parser(prog)
+    a = ap.parse_args(argv)
     cfg = movie_config_from_args(a)
-    points = _read_points_arg(a)
+    points = _read_points_arg(ap, a)
 
     def run() -> int:
         report = track_movie(
@@ -563,6 +592,7 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
             fps=a.fps,
             demo=demo,
             points=points,
+            detect=a.detect,
         )
         _write_report(a.report, cfg, report)
         return 0
@@ -570,8 +600,14 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
     return _stop_on_gpu_memory(prog, run)
 
 
-def _read_points_arg(a: argparse.Namespace):
-    """The clicks of `--points` (None without it), read before any model is built."""
+def _read_points_arg(ap: argparse.ArgumentParser, a: argparse.Namespace):
+    """The clicks of `--points` (None without it), read before any model is built.
+
+    `--detect` without `--points` ends the command with a usage error (exit 2): it has no
+    clicks to add.
+    """
+    if a.detect and not a.points:
+        ap.error("--detect needs --points FILE.csv: it adds the clicked cells")
     if not a.points:
         return None
     from cellsam3.io import read_points

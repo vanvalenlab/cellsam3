@@ -44,6 +44,9 @@ result = track_video(demo, frames, points=points, cell_diameter=23.3)  # the cli
 result.prompt_labels                                                    # {cell: [CTC labels]}
 ```
 
+Add `detect=True` and a text prompt (`--detect` on the command line) to track all the cells
+that the text prompt finds, plus the clicked cells.
+
 Segment one image:
 
 ```python

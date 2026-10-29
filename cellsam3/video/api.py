@@ -11,7 +11,8 @@
 Without `cell_diameter` (or a preset) the diameter is measured from the frames by the same
 detector that tracks (`scale.estimate_diameter`); `cell_diameter=30` skips that step.
 `track_video(demo, frames, points=P, cell_diameter=30)` tracks only the cells clicked in `P`;
-`result.prompt_labels` maps each clicked cell to its labels.
+`result.prompt_labels` maps each clicked cell to its labels. `detect=True` (with a text prompt)
+tracks every cell the text prompt finds, plus the clicked cells.
 
 The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
 attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
@@ -126,6 +127,7 @@ def track_video(
     lineage: str | None = None,
     lineage_config: LineageConfig | None = None,
     points=None,
+    detect: bool = False,
     verbose: bool = True,
     **overrides,
 ) -> TrackedVideo:
@@ -159,16 +161,31 @@ def track_video(
     after the diameter estimate, before tracking. The text prompt is needed only when the
     diameter is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
 
+    `detect=True` with `points` keeps the text-prompt result and adds the clicked cells to it:
+    a clicked cell replaces the text track that is the same cell, and a cell that the detector
+    missed is added (`merge.merge_click_volume`). It needs the text prompt (`text_prompt`, or a
+    preset that implies one), also with `cell_diameter`. `report["prompts"]["merge"]` has the
+    merge's counters. Without `points` it raises `ValueError`.
+
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
-    1000 frames of 1024 x 1024).
+    1000 frames of 1024 x 1024). `detect=True` also holds two such volumes during the merge.
     """
     from cellsam3.video.config import prompt_for
     from cellsam3.video.frames import preprocess_grays, to_gray01
 
+    if detect and points is None:
+        raise ValueError(
+            "detect=True needs points: it adds the clicked cells to the text-prompt result"
+        )
     cfg = _resolve_config(preset, config, cell_diameter, text_prompt, overrides)
     if cfg.prompt is None:
         if preset is not None:
             prompt = prompt_for(preset)
+        elif detect:
+            raise ValueError(
+                "text_prompt ('wholecell' or 'nuclear') is required with detect=True: it "
+                "finds the cells that the clicks add to"
+            )
         elif points is not None and cfg.diameter > 0:
             prompt = None  # click-only at a known scale: no text detector call
         elif points is not None:
@@ -196,7 +213,16 @@ def track_video(
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
     ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
     result = _track(
-        demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose, points
+        demo,
+        prepared,
+        frames,
+        cfg,
+        prompt,
+        ckpt,
+        lineage_config,
+        verbose,
+        points,
+        detect,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -251,12 +277,14 @@ def _track(
     lineage_config,
     verbose,
     points=None,
+    detect=False,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
     `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
     the images the lineage node features read (the folder runner reads them from the files, as
-    stored). `points` makes the run click-only (`sequence.run_sequence`).
+    stored). `points` makes the run click-only, and with `detect` adds the clicked cells to the
+    text-prompt result (`sequence.run_sequence`).
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
 
@@ -264,7 +292,7 @@ def _track(
     prepare_model(demo, cfg)
     # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
     labels, rows, report = run_sequence(
-        demo, prepared, cfg, prompt, verbose=verbose, points=points
+        demo, prepared, cfg, prompt, verbose=verbose, points=points, detect=detect
     )
     clicked = "prompts" in report
     if lineage_ckpt:
