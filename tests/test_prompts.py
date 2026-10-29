@@ -72,8 +72,24 @@ def test_validate_float_integer_frame_ok_fraction_rejected():
 
 def test_validate_negative_only_cell_raises():
     rows = [[1, 0, 5, 6, 1], [4, 0, 9, 9, 0]]
-    with pytest.raises(ValueError, match="cell 4 has no positive click"):
+    with pytest.raises(ValueError, match="cell 4, frame 0 has no positive click"):
         validate_points(rows, 10, SHAPE)
+
+
+def test_validate_negative_only_frame_raises():
+    # a positive click on another frame does not seed this one
+    rows = [[1, 0, 5, 6, 1], [1, 3, 9, 9, 0], [1, 3, 9, 12, 0]]
+    msg = (
+        r"cell 1, frame 3 has no positive click \(label 1\); a negative click refines a "
+        r"positive one on the same frame"
+    )
+    with pytest.raises(ValueError, match=msg):
+        validate_points(rows, 10, SHAPE)
+    # a negative click next to a positive one on the same frame is a refinement
+    ok = validate_points(
+        [[1, 0, 5, 6, 1], [1, 3, 9, 9, 1], [1, 3, 9, 12, 0]], 10, SHAPE
+    )
+    assert ok[:, 4].tolist() == [1, 1, 0]
 
 
 def test_seam_distance_conventions(plan):

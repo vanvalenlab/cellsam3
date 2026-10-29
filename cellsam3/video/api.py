@@ -10,6 +10,8 @@
 
 Without `cell_diameter` (or a preset) the diameter is measured from the frames by the same
 detector that tracks (`scale.estimate_diameter`); `cell_diameter=30` skips that step.
+`track_video(demo, frames, points=P, cell_diameter=30)` tracks only the cells clicked in `P`;
+`result.prompt_labels` maps each clicked cell to its labels.
 
 The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
 attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
@@ -36,12 +38,16 @@ class TrackedVideo:
 
     `labels` is `(T, H, W)` int32 (0 = background, ids persistent over time); `rows` is the
     `(N, 4)` int64 CTC track table `(label, first, last, parent)`, parent 0 = none; `report`
-    is the run report.
+    is the run report. `prompt_labels` is `{cell id: [labels in time order]}` for a run with
+    `points`: the labels are renumbered 1..N, and a cell gets more than one label when a long
+    gap splits its track; `[]` for a clicked cell with no mask on any frame. `{}` without
+    points.
     """
 
     labels: np.ndarray
     rows: np.ndarray
     report: dict = field(default_factory=dict)
+    prompt_labels: dict = field(default_factory=dict)
 
     @property
     def tracks(self) -> dict:
@@ -119,6 +125,7 @@ def track_video(
     config: TrackingConfig | None = None,
     lineage: str | None = None,
     lineage_config: LineageConfig | None = None,
+    points=None,
     verbose: bool = True,
     **overrides,
 ) -> TrackedVideo:
@@ -141,6 +148,15 @@ def track_video(
     Parent links are added when `lineage` (a lineage scorer checkpoint) is given, else when
     `demo.lineage_ckpt` is set (see `load_video_model`); `lineage_config` sets that step.
 
+    `points` are clicks: an `(N, 5)` array-like of `(cell, frame, y, x, label)`, or `(N, 4)`
+    with label 1 (`cellsam3.read_points` reads them from a CSV file). `cell` is the user's id
+    (an integer >= 1), `frame` counts after `limit_frames`, `y` and `x` are native pixels, and
+    label 1 is on the cell, 0 off it. Then only the clicked cells are tracked, forward from
+    each cell's first click and backward to frame 0, and `result.prompt_labels` maps each cell
+    to its labels (`sequence.run_sequence`). The clicks are checked before any model call, and
+    a bad one raises `ValueError` naming it. The text prompt is needed only when the diameter
+    is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
+
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
     1000 frames of 1024 x 1024).
     """
@@ -149,9 +165,17 @@ def track_video(
 
     cfg = _resolve_config(preset, config, cell_diameter, text_prompt, overrides)
     if cfg.prompt is None:
-        if preset is None:
+        if preset is not None:
+            prompt = prompt_for(preset)
+        elif points is not None and cfg.diameter > 0:
+            prompt = None  # click-only at a known scale: no text detector call
+        elif points is not None:
+            raise ValueError(
+                "text_prompt ('wholecell' or 'nuclear') is required to estimate the cell "
+                "diameter; pass cell_diameter= to track the clicks without it"
+            )
+        else:
             raise ValueError("text_prompt ('wholecell' or 'nuclear') is required")
-        prompt = prompt_for(preset)
     else:
         prompt = cfg.prompt
     if not isinstance(frames, np.ndarray):
@@ -160,11 +184,18 @@ def track_video(
         frames = frames[: cfg.limit_frames]
     if not len(frames):
         raise ValueError("no frames to track")
+    if points is not None:
+        from cellsam3.video.prompts import validate_points
+
+        # before the preprocessing and the diameter estimate: a bad click fails at once
+        points = validate_points(points, len(frames), np.shape(frames[0])[:2])
     # the [0, 1] grays are needed only to preprocess; do not hold them through the run
     prepared = preprocess_grays([to_gray01(f) for f in frames])
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
     ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
-    result = _track(demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose)
+    result = _track(
+        demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose, points
+    )
     if est is not None:
         result.report["scale"] = est.to_dict()
     return result
@@ -209,23 +240,35 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
 
 
 def _track(
-    demo, prepared, raw_frames, cfg, prompt, lineage_ckpt, lineage_config, verbose
+    demo,
+    prepared,
+    raw_frames,
+    cfg,
+    prompt,
+    lineage_ckpt,
+    lineage_config,
+    verbose,
+    points=None,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
     `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
     the images the lineage node features read (the folder runner reads them from the files, as
-    stored).
+    stored). `points` makes the run click-only (`sequence.run_sequence`).
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
 
     t0 = time.time()
     prepare_model(demo, cfg)
     # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
-    labels, rows, report = run_sequence(demo, prepared, cfg, prompt, verbose=verbose)
+    labels, rows, report = run_sequence(
+        demo, prepared, cfg, prompt, verbose=verbose, points=points
+    )
+    clicked = "prompts" in report
     if lineage_ckpt:
         from cellsam3.video.lineage import add_parent_links
 
+        probes = _label_probes(labels) if clicked else None
         labels, rows, report["lineage"] = add_parent_links(
             labels,
             raw_frames,
@@ -233,8 +276,48 @@ def _track(
             lineage_config or LineageConfig(),
             verbose=verbose,
         )
+        if clicked:
+            _relabel_prompts(report["prompts"], labels, probes)
     report["seconds"]["total"] = round(time.time() - t0, 1)
-    return TrackedVideo(labels=labels, rows=rows, report=report)
+    prompt_labels = (
+        {c: list(v["labels"]) for c, v in report["prompts"]["per_cell"].items()}
+        if clicked
+        else {}
+    )
+    return TrackedVideo(
+        labels=labels, rows=rows, report=report, prompt_labels=prompt_labels
+    )
+
+
+def _label_probes(labels) -> list:
+    """Per frame, `(labels, flat index of one pixel of each)`.
+
+    The lineage step relabels the volume in place and moves no pixel: a mother track cut at a
+    division continues under a new label. Reading the probes again after it gives each old
+    label's new label on every frame. A click-only volume is mostly background, so only its
+    nonzero pixels are sorted.
+    """
+    out = []
+    for lab in labels:
+        flat = lab.ravel()
+        nz = np.flatnonzero(flat)
+        ids, first = np.unique(flat[nz], return_index=True)
+        out.append((ids, nz[first]))
+    return out
+
+
+def _relabel_prompts(prompts: dict, labels, probes) -> None:
+    """Map `prompts["per_cell"][cell]["labels"]` through the lineage relabel, in time order."""
+    per_cell = prompts["per_cell"]
+    cell_of = {lab: c for c, v in per_cell.items() for lab in v["labels"]}
+    new = {c: [] for c in per_cell}
+    for t, (ids, at) in enumerate(probes):
+        for old, lab in zip(ids.tolist(), labels[t].ravel()[at].tolist()):
+            c = cell_of.get(old)
+            if c is not None and lab not in new[c]:
+                new[c].append(int(lab))
+    for c, labs in new.items():
+        per_cell[c]["labels"] = labs
 
 
 def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:

@@ -23,7 +23,9 @@ def validate_points(points, n_frames: int, shape: tuple[int, int]) -> np.ndarray
     """`(N, 5)` float64 array `(cell, t, y, x, label)` from `(N, 4)` or `(N, 5)` clicks.
 
     A 4-column input gets label 1. Raises `ValueError` for the first bad row, and for a cell
-    that has no positive click (a cell with only background clicks has nothing to track).
+    with clicks on a frame but no positive click there: SAM 3.1 cannot start an object from
+    background points, and a window whose first frame for the cell held only those would get
+    no seed. A negative click refines a positive one on the same frame.
     """
     pts = np.asarray(points, dtype=np.float64)
     if pts.size == 0:
@@ -49,10 +51,13 @@ def validate_points(points, n_frames: int, shape: tuple[int, int]) -> np.ndarray
             )
         if lab not in (0.0, 1.0):
             raise ValueError(f"row {i}: label {lab:g} must be 0 or 1")
-    positive = {int(c) for c in pts[pts[:, 4] == 1, 0]}
-    for c in sorted({int(c) for c in pts[:, 0]}):
-        if c not in positive:
-            raise ValueError(f"cell {c} has no positive click (label 1)")
+    positive = {(int(c), int(t)) for c, t in pts[pts[:, 4] == 1, :2]}
+    for c, t in sorted({(int(c), int(t)) for c, t in pts[:, :2]}):
+        if (c, t) not in positive:
+            raise ValueError(
+                f"cell {c}, frame {t} has no positive click (label 1); a negative click "
+                "refines a positive one on the same frame"
+            )
     return pts
 
 

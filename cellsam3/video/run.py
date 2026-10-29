@@ -11,7 +11,8 @@ preset diameter). Requires SAM 3 (`sam3`) and a CUDA GPU.
 
 `track_movie` / `main_movie` (`cellsam3 track-movie`) do the same for one TIFF or `.npy` movie
 file, and also write a label stack and, on request, an overlay movie. Both commands build their
-flags from the same `add_weight_args`, `add_config_args` and `add_run_args`.
+flags from the same `add_weight_args`, `add_config_args`, `add_points_args` and `add_run_args`;
+`--points FILE.csv` tracks only the clicked cells (see `track_video`).
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ def track(
     dataset: str | None = None,
     demo=None,
     verbose: bool = True,
+    points=None,
 ) -> dict:
     """Track `input_dir` (a folder of `t*.tif` frames) and write the RES folder `output_dir`.
 
@@ -69,7 +71,9 @@ def track(
     `cellsam3.video.model.build_model`); it is built from `weights` when omitted. The prompt is
     `config.prompt`, else the one implied by `dataset` (default: the name of the input folder's
     parent). `config.diameter == 0` -> the diameter is estimated from the frames as in
-    `track_video`, and recorded in `report["scale"]`. Returns the run report.
+    `track_video`, and recorded in `report["scale"]`. `points` are clicks as in `track_video`:
+    only the clicked cells are tracked, and the prompt is needed (and derived) only when the
+    diameter is estimated. Returns the run report.
     """
     from cellsam3.video.api import _fill_diameter, _track, write_ctc
     from cellsam3.video.config import prompt_for
@@ -79,27 +83,33 @@ def track(
         preprocess_grays,
         read_gray01,
     )
+    from cellsam3.video.prompts import validate_points
 
     config.validate()
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     t0 = time.time()
-    if demo is None:
-        from cellsam3.video.model import build_model
-
-        demo = build_model(weights, max_num_objects=config.max_num_objects)
     files = list_frames(input_dir)
     track_files = files[: config.limit_frames] if config.limit_frames else files
     if not track_files:
         raise FileNotFoundError(f"no .tif frames in {input_dir}")
     prepared = preprocess_grays([read_gray01(f) for f in track_files])
-    prompt = config.prompt or prompt_for(dataset or input_dir.resolve().parent.name)
+    if points is not None:
+        points = validate_points(points, len(prepared), prepared[0].shape[:2])
+    # after the frames and the clicks are checked: building the model takes a minute
+    if demo is None:
+        from cellsam3.video.model import build_model
+
+        demo = build_model(weights, max_num_objects=config.max_num_objects)
+    prompt = config.prompt
+    if prompt is None and (points is None or config.diameter <= 0):
+        prompt = prompt_for(dataset or input_dir.resolve().parent.name)
     # the lineage step reads the raw files in frame-number order
     raw = sorted(files, key=frame_number)
     raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
     config, est = _fill_diameter(demo, prepared, config, prompt, verbose)
     result = _track(
-        demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose
+        demo, prepared, raw, config, prompt, weights.lineage, lineage, verbose, points
     )
     digits = max(3, len(track_files[0].stem) - 1)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +138,7 @@ def track_movie(
     fps: int = 8,
     demo=None,
     verbose: bool = True,
+    points=None,
 ) -> dict:
     """Track one movie file and write everything a user looks at into `out_dir`.
 
@@ -140,17 +151,21 @@ def track_movie(
     the movie is read before the model is built, so a bad `fps` or a missing channel fails at
     once, not after the tracking. `report.json` is written before the overlay (and again after
     it), so an overlay that fails, e.g. for a missing encoder, never loses the report of a
-    finished run. `demo` is an already-built model, built from `weights` when omitted. Returns
-    the run report.
+    finished run. `demo` is an already-built model, built from `weights` when omitted.
+    `points` are clicks as in `track_video`: only the clicked cells are tracked, the prompt is
+    required only when the diameter is estimated, and the clicks are checked against the movie
+    before the model is built. Returns the run report.
     """
     from cellsam3.io import read_movie
     from cellsam3.video.api import track_video, write_ctc
     from cellsam3.video.overlay import write_labels_tif, write_overlay
+    from cellsam3.video.prompts import validate_points
 
     config.validate()
-    if config.prompt is None:
+    if config.prompt is None and (points is None or config.diameter <= 0):
         raise ValueError(
             "config.prompt ('wholecell' or 'nuclear') is required for a movie"
+            + ("" if points is None else " when the diameter is estimated")
         )
     if not fps > 0:
         raise ValueError(f"fps must be > 0, got {fps!r}")
@@ -159,6 +174,9 @@ def track_movie(
     frames = read_movie(
         movie_path, channel=channel, time_axis=time_axis, verbose=verbose
     )
+    if points is not None:
+        n = min(len(frames), config.limit_frames or len(frames))
+        points = validate_points(points, n, frames.shape[1:3])
     if demo is None:
         from cellsam3.video.model import build_model
 
@@ -170,6 +188,7 @@ def track_movie(
         text_prompt=config.prompt,
         lineage=weights.lineage,
         lineage_config=lineage,
+        points=points,
         verbose=verbose,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -282,6 +301,18 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
     )
 
 
+def add_points_args(g) -> None:
+    """`--points`, shared by both commands; `main` and `main_movie` read the file with
+    `cellsam3.read_points`."""
+    g.add_argument(
+        "--points",
+        default=None,
+        metavar="FILE.csv",
+        help="CSV of clicks with the columns cell,frame,y,x[,label]; tracks only the "
+        "clicked cells",
+    )
+
+
 def add_run_args(g) -> None:
     """The run flags (frame limit, GPU budget and fit, offload, report file), shared by both
     commands. `--no-auto-fit` and `--offload` go through `config_overrides`, so they count as
@@ -333,6 +364,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "Default: the name of the input folder's parent, if it is one of these",
     )
     add_config_args(g)
+    add_points_args(ap.add_argument_group("points"))
     g = ap.add_argument_group("run")
     add_run_args(g)
     g.add_argument(
@@ -380,6 +412,7 @@ def build_movie_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     add_weight_args(ap.add_argument_group("weights"))
     add_config_args(ap.add_argument_group("tracking"), prompt_default="wholecell")
+    add_points_args(ap.add_argument_group("points"))
     add_run_args(ap.add_argument_group("run"))
     return ap
 
@@ -485,6 +518,7 @@ def _stop_on_gpu_memory(prog: str | None, run) -> int:
 def main(argv=None, prog: str | None = None) -> int:
     a = build_parser(prog).parse_args(argv)
     cfg, dataset = config_from_args(a)
+    points = _read_points_arg(a)
 
     def run() -> int:
         report = track(
@@ -494,6 +528,7 @@ def main(argv=None, prog: str | None = None) -> int:
             cfg,
             LineageConfig(bias=a.lineage_bias),
             dataset=dataset,
+            points=points,
         )
         _write_report(a.report, cfg, report)
         return 0
@@ -509,6 +544,7 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
     """
     a = build_movie_parser(prog).parse_args(argv)
     cfg = movie_config_from_args(a)
+    points = _read_points_arg(a)
 
     def run() -> int:
         report = track_movie(
@@ -522,11 +558,21 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
             overlay=a.overlay,
             fps=a.fps,
             demo=demo,
+            points=points,
         )
         _write_report(a.report, cfg, report)
         return 0
 
     return _stop_on_gpu_memory(prog, run)
+
+
+def _read_points_arg(a: argparse.Namespace):
+    """The clicks of `--points` (None without it), read before any model is built."""
+    if not a.points:
+        return None
+    from cellsam3.io import read_points
+
+    return read_points(a.points)
 
 
 def _write_report(path, cfg: TrackingConfig, report: dict) -> None:
