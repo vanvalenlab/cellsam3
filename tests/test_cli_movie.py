@@ -181,9 +181,8 @@ def test_track_movie_needs_the_channel_before_building_a_model(tmp_path):
 def test_track_movie_cli_points(tmp_path, movie):
     path, _ = movie
     csv = tmp_path / "clicks.csv"
-    csv.write_text(
-        "cell,frame,y,x\n4,0,40,30\n"
-    )  # cell A of blob_frames; B is not clicked
+    # cell A of blob_frames; B is not clicked
+    csv.write_text("cell,frame,y,x\n4,0,40,30\n")
     out = tmp_path / "out"
     argv = ["--input", str(path), "--output", str(out), *REQ, "--diameter", "12"]
     argv += ["--points", str(csv), "--report", str(tmp_path / "r.json")]
@@ -201,7 +200,9 @@ def test_track_movie_cli_points(tmp_path, movie):
 
 
 @pytest.mark.parametrize("command", ["track", "track-movie"])
-def test_points_flag_is_read_before_the_run(tmp_path, monkeypatch, command):
+def test_points_flag_reaches_the_runner_as_an_array_or_none(
+    tmp_path, monkeypatch, command
+):
     seen = {}
 
     def fake(inp, out, weights, cfg, lineage, **kw):

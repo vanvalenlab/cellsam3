@@ -262,6 +262,17 @@ def run_sequence(
     d_native = float(cfg.diameter)
     plan = plan_windows(H, W, d_native, target=cfg.target, overlap=cfg.overlap)
     routing = None if points is None else route(points, plan, d_native)
+    if routing is not None and routing.per_window:
+        # the GPU fitter never changes the pool, so fail before any GPU time
+        w_full, cells = max(
+            ((w, d) for w, d in routing.per_window.items()), key=lambda kv: len(kv[1])
+        )
+        if len(cells) > cfg.max_num_objects:
+            raise ValueError(
+                f"window {w_full} gets {len(cells)} clicked cells, more than the object "
+                f"pool max_num_objects={cfg.max_num_objects}; raise max_num_objects or "
+                "click fewer cells"
+            )
     # click-only mode tracks, and so stores, only the windows that got a click
     n_store = plan.n_windows if routing is None else len(routing.per_window)
     store_gib = n_store * len(frames) * plan.side**2 * 2 / 2**30

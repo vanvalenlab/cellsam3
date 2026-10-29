@@ -39,10 +39,8 @@ def c(t):
 
 
 def seam(t):
-    return (
-        40,
-        100 + 2 * t,
-    )  # in windows 0 and 1; leaves window 0 whole by the last frame
+    # in windows 0 and 1; leaves window 0 whole by the last frame
+    return 40, 100 + 2 * t
 
 
 THREE = movie(lambda t: [a(t), b(t), c(t)])
@@ -106,6 +104,41 @@ def test_click_past_limit_frames_raises_before_tracking():
     frames = movie(lambda t: [a(t)], n=20)
     with pytest.raises(ValueError, match="row 0: frame 12"):
         track_video(demo, frames, points=[[1, 12, *a(12)]], limit_frames=10, **KW)
+    assert demo.clicks == [] and demo.n_init == 0
+
+
+def test_click_past_limit_frames_raises_before_the_diameter_estimate():
+    demo = PointDemo()
+    frames = movie(lambda t: [a(t)], n=20)
+    with pytest.raises(ValueError, match="row 0: frame 12"):
+        track_video(
+            demo,
+            frames,
+            points=[[1, 12, *a(12)]],
+            text_prompt="nuclear",
+            limit_frames=10,
+            chunk_when_capped=0,
+            verbose=False,
+        )
+    assert demo.prompts == [] and demo.clicks == [] and demo.n_init == 0
+
+
+def test_reclick_in_a_new_window_fills_the_gap_backward():
+    # the disc leaves the windows of the first click; the click on frame 16 goes to a window
+    # with no earlier click of the cell, so its backward sweep from that click fills the gap
+    frames = movie(lambda t: [(40, 40 + 8 * t)], n=20)
+    pts = [[1, 0, 40, 40], [1, 16, 40, 40 + 8 * 16]]
+    result = track_video(PointDemo(), frames, points=pts, **KW)
+    assert set(result.report["prompts"]["windows"]) == {0, 1, 2}
+    assert len(result.prompt_labels[1]) == 1
+    assert cell_frames(result, 1) == list(range(20))
+
+
+def test_more_cells_in_a_window_than_the_pool_raises_before_tracking():
+    demo = PointDemo()
+    pts = [[1, 0, 40, 40], [2, 0, 40, 60], [3, 0, 60, 40]]  # all in window 0
+    with pytest.raises(ValueError, match=r"window 0 gets 3 .* max_num_objects=2"):
+        track_video(demo, THREE, points=pts, max_num_objects=2, **KW)
     assert demo.clicks == [] and demo.n_init == 0
 
 
@@ -218,9 +251,8 @@ class OOMPointDemo(PointDemo):
 def test_click_window_oom_is_retried_with_shorter_passes():
     result = track_video(OOMPointDemo(1), THREE, points=[[1, 0, *a(0)]], **KW)
     assert result.report["fit"]["oom_retries"] == [{"window": 0, "frames_per_pass": 8}]
-    assert (
-        len(cell_frames(result, 1)) == T
-    )  # carried across the seam of the 8-frame chunks
+    # carried across the seam of the 8-frame chunks
+    assert len(cell_frames(result, 1)) == T
 
 
 def test_prompt_labels_follow_the_lineage_relabel(monkeypatch):

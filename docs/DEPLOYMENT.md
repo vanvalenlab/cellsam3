@@ -324,8 +324,14 @@ cell,frame,y,x,label
 
 - The function tracks each clicked cell forward, from its first click to the last frame. It
   also tracks the cell backward, from its first click to frame 0.
-- The function sends each click to each window in which the click is at least half a cell
-  diameter from a seam. It tracks only the windows that get a click.
+- The function decides for each cell and frame (all the clicks of that cell on that frame)
+  which windows get them: each window in which all these clicks are at least half a cell
+  diameter from a seam. If no window qualifies, the window where the clicks are farthest from
+  a seam gets them (a fallback window, listed in the report). If no window holds all the
+  clicks, the run stops with an error that names the cell and the frame (not the row). The
+  function tracks only the windows that get a click.
+- A window has a pool of `max_num_objects` cells. If a window gets more clicked cells, the run
+  stops before it uses the GPU.
 - A cell has the same id in all windows. Thus a cell in two windows is one track.
 - The function does not remove a clicked cell for its size. `min_area` and `min_area_canvas`
   do not apply.
@@ -379,8 +385,10 @@ cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
 
 - A cell that moves out of all windows that got its click is lost. Click it again on a later
   frame, at its new position.
-- The backward sweep starts only at the first click of each cell. Thus the frames between a
-  loss and a later click of the same cell stay empty.
+- Each window tracks a cell backward only from the cell's first click in that window. When a
+  later click goes only to windows that also got an earlier click of the cell, the frames
+  between the loss and the later click stay empty. A later click in a new window fills them
+  backward.
 - A cell that is lost and found again can split into two labels. This occurs when the gap is
   longer than `bridge_max_gap` frames.
 - There are no daughter cells: the tracker starts no new track. The track of a clicked cell
@@ -485,8 +493,8 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-bias`, `--diameter`,
 `--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
-`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points` and `--report`. It has no
-`--dataset` and no `--work-dir`. These flags are different or new:
+`--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points` and `--report`. It
+has no `--dataset` and no `--work-dir`. These flags are different or new:
 
 | flag | meaning |
 |---|---|

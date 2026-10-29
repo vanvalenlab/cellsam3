@@ -92,14 +92,18 @@ def track(
     track_files = files[: config.limit_frames] if config.limit_frames else files
     if not track_files:
         raise FileNotFoundError(f"no .tif frames in {input_dir}")
-    prepared = preprocess_grays([read_gray01(f) for f in track_files])
     if points is not None:
-        points = validate_points(points, len(prepared), prepared[0].shape[:2])
-    # after the frames and the clicks are checked: building the model takes a minute
+        # a bad click fails before the slow model build; one frame gives the shape
+        points = validate_points(
+            points, len(track_files), read_gray01(track_files[0]).shape[:2]
+        )
+    # the model is built before the frames are read: the prepared frames of a large movie
+    # must not sit in host memory during the build
     if demo is None:
         from cellsam3.video.model import build_model
 
         demo = build_model(weights, max_num_objects=config.max_num_objects)
+    prepared = preprocess_grays([read_gray01(f) for f in track_files])
     prompt = config.prompt
     if prompt is None and (points is None or config.diameter <= 0):
         prompt = prompt_for(dataset or input_dir.resolve().parent.name)
