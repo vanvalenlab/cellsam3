@@ -12,8 +12,8 @@ preset diameter). Requires SAM 3 (`sam3`) and a CUDA GPU.
 `track_movie` / `main_movie` (`cellsam3 track-movie`) do the same for one TIFF or `.npy` movie
 file, and also write a label stack and, on request, an overlay movie. Both commands build their
 flags from the same `add_weight_args`, `add_config_args`, `add_points_args` and `add_run_args`;
-`--points FILE.csv` tracks only the clicked cells, and `--points FILE.csv --detect` adds them to
-the text-prompt result (see `track_video`).
+`--points FILE.csv` tracks only the clicked cells, and `--points FILE.csv --detect` also tracks
+the cells that the text prompt finds, with the clicked cells added to them (see `track_video`).
 """
 
 from __future__ import annotations
@@ -333,7 +333,7 @@ def add_points_args(g) -> None:
         default=None,
         metavar="FILE.csv",
         help="CSV of clicks with the columns cell,frame,y,x[,label]; tracks only the "
-        "clicked cells",
+        "clicked cells (with --detect, also the cells the text prompt finds)",
     )
     g.add_argument(
         "--detect",

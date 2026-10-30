@@ -320,6 +320,12 @@ every text track that no click touches is unchanged by construction.
      quarter of the cell's size (the larger of the area of the cell's matched auto mask on that
      frame and half the clicked mask's area), the auto pixels stay and the clicked mask
      is clipped there: the clicked mask has grown over another cell. Each clip is counted.
+     "An auto mask that it did not match" includes a text mask that ANOTHER clicked cell
+     matched, but only when the clipping cell has a match of its own on that frame: the
+     clipped pixels then go to the other cell's clicked mask where it has them, and stay empty
+     where it has none. (Ruling 2026-10-29, PR 2 final fix wave #2: else a leak painted over a
+     sister whose text label the click point had given to her; the guard keeps the case "one
+     text label holds two clicked cells" from losing the second cell.)
      (A detector fragment is smaller than that; a leak several times the cell's size still
      protects a neighbour.) (Ruling 2026-10-29: the PR 1 gate showed a clicked
      mask growing over a sister cell; without this rule PR 2 would paste the leak over the

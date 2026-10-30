@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import test_tracking_fakes as fk
 import tifffile
+from scipy import ndimage
 from test_tracking_fakes import ImageDemo, PointDemo
 
 from cellsam3.video import TrackingConfig, Weights, run, track_video, write_ctc
@@ -389,6 +390,7 @@ def test_detect_adds_missed_and_keeps_others():
     cell = result.report["prompts"]["per_cell"][9]
     assert cell["adopted_text_track"] is None
     assert cell["why_not_adopted"] == NOT_ADOPTED_NO_MATCH
+    assert cell["clipped"] == 0
     # the text path's report fields stay
     for key in (
         "stitch",
@@ -634,6 +636,43 @@ def test_detect_click_on_a_text_dropout_adopts_the_text_label():
         assert ((result.labels[t] == lab) == want).all()
     cell = result.report["prompts"]["per_cell"][4]
     assert cell["adopted_text_track"] == [0, 4] and cell["why_not_adopted"] is None
+
+
+class ShrinkDemo(PointDemo):
+    """`PointDemo` whose text prompt finds each disc as a small part of it (the mask eroded 3
+    times), as a detector that under-segments. A click still finds the whole disc."""
+
+    def _scene(self, f):
+        return [
+            (k, ndimage.binary_erosion(m, iterations=3)) for k, m in super()._scene(f)
+        ]
+
+
+def test_detect_click_point_picks_an_under_segmented_text_label():
+    # P1, end to end: the text masks of the r=8 discs are 81 of 197 px (IoU 0.41 with the
+    # clicked masks). Each cell takes the text label under its click point: no ring of the
+    # clicked mask around a text mask, no cell "added", and cell 70000 (clicked on frame 5,
+    # cell number 2 in the merge) keeps the text label's frames 0-4
+    frames = movie(lambda t: [a(t), c(t)], r=8)
+    text = track_video(ShrinkDemo(), frames, **DKW)
+    text_a = int(text.labels[0][a(0)])
+    assert text.tracks[text_a] == (0, T - 1)
+    pts = [[5, 0, *c(0)], [70000, 5, *a(5)]]
+    result = track_video(ShrinkDemo(), frames, points=pts, detect=True, **DKW)
+    assert result.n_tracks == 2
+    (lab,) = result.prompt_labels[70000]
+    for t in range(T):
+        want = text.labels[t] == text_a if t < 5 else fk.disc(SIZE, *a(t), 8)
+        assert ((result.labels[t] == lab) == want).all()
+    (lab_c,) = result.prompt_labels[5]
+    assert all(
+        ((result.labels[t] == lab_c) == fk.disc(SIZE, *c(t), 8)).all() for t in range(T)
+    )
+    merge = result.report["prompts"]["merge"]
+    assert merge["cells_added"] == [] and merge["clipped"] == 0
+    assert merge["auto_dropped"] == T + (T - 5)
+    cell = result.report["prompts"]["per_cell"][70000]
+    assert cell["adopted_text_track"] == [0, 4] and cell["clipped"] == 0
 
 
 class OOMOnceDemo(MissDemo):

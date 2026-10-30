@@ -19,7 +19,7 @@ from cellsam3.video.sequence import _assemble_detect, _assemble_text
 
 SIDE = 64
 D = 20.0  # the text path bridges 0.5 * D = 10 px per frame of gap, over 8 frames at most
-CFG = TrackingConfig(diameter=D)
+CFG = TrackingConfig(diameter=D, bridge_max_gap=8, bridge_max_move=0.5)
 
 
 def disc(cy, cx, r):
@@ -45,12 +45,17 @@ def paint(T, tracks):
     return vol
 
 
-def merge(auto, clicks, *, iou_thresh=0.5, n_cells=None):
+def merge(auto, clicks, *, iou_thresh=0.5, n_cells=None, runs=None, points=None):
     """Consume the canvases -> `(volume, conflicts per frame, stats)`."""
     if n_cells is None:
         n_cells = int(clicks.max())
     canvases, stats = merge_click_volume(
-        auto, clicks, iou_thresh=iou_thresh, n_cells=n_cells
+        auto,
+        clicks,
+        iou_thresh=iou_thresh,
+        n_cells=n_cells,
+        runs=runs,
+        points=points,
     )
     out = np.zeros_like(auto)
     conflicts = []
@@ -68,16 +73,25 @@ def text_labels(auto):
     return labels, [tuple(r) for r in rows.tolist()]
 
 
-def merged_labels(auto, clicks, *, n_cells=None):
+def merged_labels(auto, clicks, *, n_cells=None, points=None):
     """`run_sequence(detect=True)` from the text canvases `auto` on: the text path's final
-    labels, then the merge and the final assembly (`sequence._assemble_detect`) ->
-    `(labels, rows as tuples, assemble stats, merge stats)`."""
+    labels, then the merge (with the text labels' runs from their rows, and `points` in cell
+    numbers) and the final assembly (`sequence._assemble_detect`) -> `(labels, rows as
+    tuples, assemble stats, merge stats)`."""
     if n_cells is None:
         n_cells = int(clicks.max())
-    text, _ = text_labels(auto)
+    text, text_rows = text_labels(auto)
+    runs = {lab: (b, e) for lab, b, e, _ in text_rows}
     seams = np.zeros(len(auto), "int64")
-    labels, rows, st, ms = _assemble_detect(text, clicks, seams, n_cells, CFG, False)
+    labels, rows, st, ms = _assemble_detect(
+        text, clicks, seams, n_cells, CFG, False, runs=runs, points=points
+    )
     return labels, [tuple(r) for r in rows.tolist()], st, ms
+
+
+def click(cell, t, y, x, label=1):
+    """One click row `(cell number, frame, y, x, label)`, as the merge reads it."""
+    return [cell, t, y, x, label]
 
 
 def owners(labels, sources):
@@ -451,7 +465,8 @@ def test_hand_over_records_cell_and_auto_id():
 
 def test_iou_tie_at_the_threshold_goes_to_the_lower_auto_id():
     """Two auto halves of one cell, each with IoU exactly 0.5: the lower auto id is the match,
-    so the cell hands over to it after frame 2."""
+    so the cell hands over to it after frame 2. The other half is a text label of T frames
+    (at least CLIP_MIN_FRAMES) and a quarter of the cell's size or more: the clip keeps it."""
     T = 5
     left, right = box(28, 36, 20, 25), box(28, 36, 25, 30)
     auto = paint(T, {1: on(left, range(T)), 2: on(right, range(T))})
@@ -459,14 +474,11 @@ def test_iou_tie_at_the_threshold_goes_to_the_lower_auto_id():
     out, conflicts, stats = merge(auto, clicks)
     want = np.zeros_like(auto)
     want[:, left] = 1
-    want[:3, right] = (
-        1  # pasted: auto id 2 is present on fewer than CLIP_MIN_FRAMES frames
-    )
-    want[3:, right] = 2 + 1
+    want[:, right] = 2 + 1
     np.testing.assert_array_equal(out, want)
     assert stats["handed_over"] == {1: 1}
-    assert (stats["auto_dropped"], stats["clipped"]) == (3, 0)
-    assert conflicts == [int(right.sum())] * 3 + [0] * 2
+    assert (stats["auto_dropped"], stats["clipped"]) == (3, 3)
+    assert conflicts == [0] * T
 
 
 def test_iou_tie_between_two_cells_goes_to_the_lower_cell():
@@ -495,14 +507,70 @@ def test_low_iou_thresh_drops_only_the_best_match():
     clicks = paint(T, {1: on(big | small, range(T))})
     out, conflicts, stats = merge(auto, clicks, iou_thresh=0.3)
     want = np.zeros_like(auto)
-    want[:, big | small] = 1
-    want[CLIP_MIN_FRAMES:, small] = 2 + 1
+    want[:, big] = 1
+    want[:, small] = 2 + 1  # a text label of T frames: clipped from its first frame
     np.testing.assert_array_equal(out, want)
     assert stats["auto_dropped"] == T
-    assert stats["clipped"] == T - CLIP_MIN_FRAMES
-    assert conflicts == [int(small.sum())] * CLIP_MIN_FRAMES + [0] * (
-        T - CLIP_MIN_FRAMES
-    )
+    assert stats["clipped"] == T and stats["clipped_per_cell"] == {1: T}
+    assert conflicts == [0] * T
+
+
+@pytest.mark.parametrize("on_text", [True, False])
+def test_click_point_on_a_small_text_mask_matches_it(on_text):
+    """Review probe P1: the text path segments the cell as a small mask (81 px, IoU 0.26 with
+    the clicked mask of 317 px), and the cell is clicked on frame 5. A click point on the text
+    mask makes it the cell's match (the user pointed at it): it is dropped, the cell is not
+    "added", it adopts the text label's frames 0-4, and no ring is cut out of the clicked
+    mask. A click point off the text mask (`on_text` False) leaves the text mask: it matches
+    nothing, so it is a detected cell inside the clicked mask, and the clip keeps it."""
+    T, t0 = 12, 5
+    small, big = disc(32, 32, 5), disc(32, 32, 10)
+    auto = paint(T, {1: on(small, range(T))})
+    clicks = paint(T, {1: on(big, range(t0, T))})
+    pts = [click(1, t0, 32, 32 if on_text else 40)]
+    labels, rows, _, ms = merged_labels(auto, clicks, points=pts)
+    if on_text:
+        assert rows == [(1, 0, T - 1, 0)]
+        assert all(((labels[t] == 1) == small).all() for t in range(t0))
+        assert all(((labels[t] == 1) == big).all() for t in range(t0, T))
+        assert ms["cells_added"] == [] and ms["adopted"] == {1: [0, t0 - 1]}
+        assert (ms["auto_dropped"], ms["clipped"]) == (T - t0, 0)
+    else:
+        assert rows == [(1, t0, T - 1, 0), (2, 0, T - 1, 0)]
+        assert all(((labels[t] == 1) == (big & ~small)).all() for t in range(t0, T))
+        assert ms["cells_added"] == [1]
+        assert (ms["auto_dropped"], ms["clipped"]) == (0, T - t0)
+        assert ms["clipped_per_cell"] == {1: T - t0}
+
+
+def test_click_point_does_not_take_another_cells_match():
+    """Cell 1 keeps its text label X from frame 2 (its clicked mask covers X). Cell 2 is clicked
+    on frame 3 with a point on X: X is cell 1's match, so cell 2 does not take it, and it is
+    added. A negative click on X does not count either."""
+    T = 6
+    x = disc(32, 24, 6)
+    auto = paint(T, {1: on(x, range(T))})
+    clicks = paint(T, {1: on(x, range(2, T)), 2: on(disc(32, 44, 6), range(3, T))})
+    pts = [click(1, 2, 32, 24), click(2, 3, 32, 44), click(2, 3, 32, 24, 0)]
+    out, _, stats = merge(auto, clicks, points=pts)
+    assert stats["cells_added"] == [2]
+    assert stats["auto_dropped"] == T - 2
+    np.testing.assert_array_equal(out[2:], clicks[2:])
+
+
+@pytest.mark.parametrize(
+    "row, match",
+    [
+        (click(3, 0, 1, 1), "outside the 2 cells"),
+        (click(1, 2, 1, 1), "2x8x8 volume"),
+        (click(1, 0, 8, 1), "2x8x8 volume"),
+        ([1, 0, 1, 1], r"\(N, 5\)"),
+    ],
+)
+def test_points_must_be_in_the_volume(row, match):
+    z = np.zeros((2, 8, 8), "int32")
+    with pytest.raises(ValueError, match=match):
+        merge_click_volume(z, z, iou_thresh=0.5, n_cells=2, points=[row])
 
 
 # ------------------------------------------------------------------ clip rule ------------
@@ -521,18 +589,29 @@ def test_clicked_mask_grown_over_a_detected_cell_is_clipped():
     assert conflicts == [0] * T
 
 
-def test_new_fragment_inside_a_clicked_mask_is_not_clipped():
-    T = 6
-    cell, frag = disc(32, 32, 8), disc(32, 32, 3)
-    # the detector splits a fragment off the cell on the last frame only
-    auto = paint(T, {1: on(cell, range(T)), 2: {T - 1: frag}})
+@pytest.mark.parametrize(
+    "run, clipped", [(1, False), (CLIP_MIN_FRAMES - 1, False), (CLIP_MIN_FRAMES, True)]
+)
+def test_new_fragment_inside_a_clicked_mask(run, clipped):
+    """The detector splits a part (81 px, more than a quarter of the cell's 236 px match) off
+    the clicked cell on the last `run` frames. A text label of fewer than CLIP_MIN_FRAMES
+    frames is a fragment of the clicked cell: the clicked pixels win. A longer one is a
+    detected cell, and the merge reads its whole run, so it is clipped from its first frame
+    (with the count of earlier frames, never: the run ends on the last frame)."""
+    T = 8
+    s = T - run
+    cell, frag = disc(32, 32, 10), disc(32, 32, 5)
+    assert frag.sum() >= CLIP_MIN_AREA * (cell.sum() - frag.sum())
+    auto = paint(T, {1: on(cell, range(T)), 2: on(frag, range(s, T))})
     clicks = paint(T, {1: on(cell, range(T))})
     out, conflicts, stats = merge(auto, clicks)
-    want = np.zeros_like(auto)
-    want[:, cell] = 1  # the clicked pixels win
+    want = clicks.copy()
+    if clipped:
+        want[s:, frag] = 2 + 1
     np.testing.assert_array_equal(out, want)
-    assert stats["clipped"] == 0
-    assert conflicts[T - 1] == int(frag.sum())
+    assert stats["clipped"] == (run if clipped else 0)
+    n = 0 if clipped else int(frag.sum())
+    assert conflicts == [0] * s + [n] * run
 
 
 def test_lasting_fragment_is_not_clipped():
@@ -546,6 +625,98 @@ def test_lasting_fragment_is_not_clipped():
     np.testing.assert_array_equal(out, clicks)
     assert stats["clipped"] == 0
     assert conflicts == [int(frag.sum())] * T
+
+
+@pytest.mark.parametrize("via", ["merge", "detect"])
+def test_new_neighbour_under_a_leak_is_clipped_from_its_first_frame(via):
+    """The real gate on c48d7ac (run B, GT 139 and 140, frames 58-60; run A, GT 371, frames
+    56-58): the text label of a neighbour starts on frame s, and the clicked mask has grown
+    over it from that frame. The merge reads the label's whole run (`via` "detect": from the
+    text path's rows, as `run_sequence` passes them; "merge": read from the labels), so the
+    clip keeps the neighbour from frame s. With the count of earlier frames, the leak painted
+    one label over both cells on frames s to s + 2."""
+    T, s = 10, 4
+    a, b = disc(32, 24, 6), disc(32, 35, 4)
+    auto = paint(T, {1: on(a, range(T)), 2: on(b, range(s, T))})
+    clicks = paint(T, {1: {**on(a, range(s)), **on(a | b, range(s, T))}})
+    if via == "merge":
+        out, conflicts, stats = merge(auto, clicks)
+        want = np.zeros_like(auto)
+        want[:, a] = 1
+        want[s:, b] = 2 + 1
+        np.testing.assert_array_equal(out, want)
+        assert conflicts == [0] * T
+    else:
+        labels, rows, _, stats = merged_labels(auto, clicks)
+        assert rows == [(1, 0, T - 1, 0), (2, s, T - 1, 0)]
+        assert all(((labels[t] == 1) == a).all() for t in range(T))
+        assert all(((labels[t] == 2) == b).all() for t in range(s, T))
+    assert stats["clipped"] == T - s and stats["clipped_per_cell"] == {1: T - s}
+
+
+@pytest.mark.parametrize("how", ["point", "iou", "no_own_match"])
+def test_leak_over_a_neighbours_matched_text_mask_is_clipped(how):
+    """The real gate (run B, frame 45, GT 135 and 136), offline: cell 1's clicked mask holds its
+    own text label X1 and half or more of X2, the text label of clicked cell 2. On frame 0
+    cell 2 matches X2: by its click point ("point": its clicked mask is a small part of X2,
+    so it keeps X2 on that frame only) or by IoU 0.5 ("iou": the right half of X2; this gap
+    is older than the click point rule). X2 is cell 2 there, so cell 1 is clipped out of X2:
+    no label holds X1 and most of X2. "no_own_match": X1 is not a text label, so cell 1 has
+    no match and can be a cell that the detector merged into X2: it is not clipped (as in
+    `test_iou_tie_between_two_cells_goes_to_the_lower_cell`)."""
+    T = 5
+    x1, x2 = box(24, 40, 8, 24), box(24, 40, 24, 40)  # 256 px each
+    left, right = box(24, 40, 24, 32), box(24, 40, 32, 40)  # the halves of X2
+    tracks = {2: on(x2, range(T))}
+    if how != "no_own_match":
+        tracks[1] = on(x1, range(T))
+    auto = paint(T, tracks)
+    one, two, pts = x1 | left, right, None
+    if how == "point":
+        two = box(24, 40, 36, 40)  # 64 px of X2: IoU 0.25
+        one = one | box(24, 40, 32, 34)  # 0.62 of X2
+        pts = [click(2, 0, 30, 38)]
+    clicks = paint(T, {1: on(one, range(T)), 2: on(two, range(T))})
+    out, _, stats = merge(auto, clicks, points=pts)
+    held = one & x2  # cell 1's pixels on X2
+    assert (out[:, two] == 2).all()
+    if how == "no_own_match":
+        assert stats["cells_added"] == [1]
+        assert (out[:, held] == 1).all() and stats["clipped"] == 0
+        return
+    assert stats["cells_added"] == [] and stats["clipped_per_cell"] == {1: T}
+    assert (out[0][held] == 0).all()  # X2 is cell 2's match: dropped, not kept
+    if how == "point":
+        # frames 1-4: cell 2 covers less than half of X2, so X2 is no match; the clip keeps
+        # it, under a new id after its drop
+        assert (out[1:, held] == stats["offset"] + auto.max() + 1).all()
+    else:
+        assert (out[1:, held] == 0).all()
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_runs_from_the_rows_equal_the_runs_read_from_the_labels(seed):
+    """`runs` from the text path's rows (as `run_sequence` passes them) and `runs=None` (read
+    from the labels) give the same merge."""
+    rng = np.random.default_rng(seed)
+    T = 12
+    spots = [disc(cy, cx, 6) for cy in (14, 32, 50) for cx in (14, 32, 50)]
+    auto = np.zeros((T, SIDE, SIDE), "int32")
+    for i, k in enumerate(rng.permutation(len(spots))[:6].tolist(), start=1):
+        t0, t1 = sorted(rng.integers(0, T, 2).tolist())
+        for t in range(t0, t1 + 1):
+            auto[t][spots[k]] = i
+    text, text_rows = text_labels(auto)
+    clicks = np.zeros_like(auto)
+    for c in (1, 2):
+        t0 = int(rng.integers(0, T))
+        for t in range(t0, T):
+            clicks[t][spots[rng.integers(len(spots))] | spots[c]] = c
+    runs = {lab: (b, e) for lab, b, e, _ in text_rows}
+    out_a, conf_a, st_a = merge(text, clicks, n_cells=2, runs=runs)
+    out_b, conf_b, st_b = merge(text, clicks, n_cells=2)
+    np.testing.assert_array_equal(out_a, out_b)
+    assert conf_a == conf_b and st_a == st_b
 
 
 @pytest.mark.parametrize("missing, clipped", [(0, True), (1, False)])
@@ -571,15 +742,15 @@ def test_clip_needs_a_cell_sized_auto_mask(matched, missing, clipped):
     else:
         auto = paint(T, {2: on(part, range(T))})
         clicks = paint(T, {1: on(cell, range(T))})
-        # frames 0 to t - 1: the fragment is new, so it is pasted over
         want = clicks.copy()
-    if clipped:
-        want[t][part] = 2 + 1
-    else:
-        want[t][part] = 1
+    # matched: the leak covers the neighbour on t only; else the fragment is under the clicked
+    # mask on every frame of its run of T frames
+    frames = [t] if matched else range(T)
+    for f in frames:
+        want[f][part] = 2 + 1 if clipped else 1
     out, conflicts, stats = merge(auto, clicks)
     np.testing.assert_array_equal(out, want)
-    assert stats["clipped"] == int(clipped)
+    assert stats["clipped"] == (len(frames) if clipped else 0)
     assert stats["cells_added"] == ([] if matched else [1])
     assert conflicts[t] == (0 if clipped else int(part.sum()))
 
@@ -612,13 +783,30 @@ def test_clip_size_is_at_least_half_the_clicked_mask(frag_rows, clipped):
 
 
 @pytest.mark.parametrize(
-    "earlier, clipped", [(CLIP_MIN_FRAMES, True), (CLIP_MIN_FRAMES - 1, False)]
+    "first, last, clipped",
+    [
+        (
+            6 - CLIP_MIN_FRAMES,
+            5,
+            True,
+        ),  # a run of CLIP_MIN_FRAMES frames that ends on t
+        (7 - CLIP_MIN_FRAMES, 5, False),  # one frame shorter
+        (
+            5,
+            4 + CLIP_MIN_FRAMES,
+            True,
+        ),  # starts on t: the run is known on its first frame
+        (5, 3 + CLIP_MIN_FRAMES, False),
+    ],
 )
-def test_clip_needs_a_detected_cell(earlier, clipped):
-    t = 5
+def test_clip_needs_a_detected_cell(first, last, clipped):
+    """The clicked mask of cell 1 grows over b on frame t = 5 only. The clip keeps b when b's
+    text label has a run (its first to its last frame) of CLIP_MIN_FRAMES frames or more,
+    also when that run starts on t."""
+    t, T = 5, max(6, last + 1)
     a, b = disc(32, 24, 6), disc(32, 35, 4)
-    auto = paint(t + 1, {1: on(a, range(t + 1)), 2: on(b, range(t - earlier, t + 1))})
-    clicks = paint(t + 1, {1: {**on(a, range(t)), t: a | b}})
+    auto = paint(T, {1: on(a, range(T)), 2: on(b, range(first, last + 1))})
+    clicks = paint(T, {1: {**on(a, range(T)), t: a | b}})
     out, conflicts, stats = merge(auto, clicks)
     assert stats["clipped"] == int(clipped)
     assert (out[t][b] == (3 if clipped else 1)).all()
@@ -760,6 +948,68 @@ def test_dropped_piece_is_never_bridged():
     assert rows == [(1, 4, T - 1, 0), (2, 0, 4, 0), (3, 6, T - 1, 0)]
     assert ((labels[4] == 2) == x).all()  # the clip keeps X whole on frame 4
     assert not (labels[5:] == 2).any()
+
+
+@pytest.mark.parametrize("probe", ["fragment", "pass_over"])
+def test_hidden_text_label_splits_and_the_fill_writes_nothing(probe):
+    """Review probe fill_check and P4: a small text label that a clicked mask hides, with no
+    match and too small for the clip, on frames 3-5 ("fragment": a 13-px part of the clicked
+    cell) or 5-7 ("pass_over": a 29-px label that a moving clicked cell passes over). The fill
+    holds the label's last mask only on pixels that no clicked mask holds, and that mask is
+    under the clicked mask too: the fill writes nothing, and the label splits into two."""
+    if probe == "fragment":
+        T, hidden = 10, range(3, 6)
+        cell, frag = disc(30, 30, 8), disc(30, 34, 2)
+        auto = paint(T, {1: on(cell & ~frag, range(T)), 2: on(frag, range(T))})
+        clicks = paint(T, {1: on(cell, hidden)})
+        want_rows = [(1, 0, T - 1, 0), (2, 0, 2, 0), (3, 6, T - 1, 0)]
+        want_ids = {1: [1], 3: [2, 3]}
+    else:
+        T, hidden = 14, range(5, 8)
+        frag = disc(32, 32, 3)
+        auto = paint(T, {1: on(frag, range(T))})
+        clicks = paint(T, {1: {t: disc(32, 8 + 4 * t, 10) for t in range(T)}})
+        want_rows = [(1, 0, T - 1, 0), (2, 0, 4, 0), (3, 8, T - 1, 0)]
+        want_ids = {1: [1], 2: [2, 3]}
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert rows == want_rows and st["labels_of_id"] == want_ids
+    assert (st["filled_px"], st["fragments_from_gaps"], ms["clipped"]) == (0, 1, 0)
+    assert not np.isin(labels[list(hidden)], want_ids[max(want_ids)]).any()
+
+
+def test_text_label_keeps_the_unlimited_fill():
+    """A text label whose mask jumps under a clicked mask (no match, too small for the clip)
+    for 10 frames, more than `bridge_max_gap`: the fill holds its last mask, which no clicked
+    pixel covers, over the whole gap, as on the text path (the limit `fill_max_gap_ids` is for
+    the clicked cells only). A limit for every id would split the label into two."""
+    T, hidden = 16, range(3, 13)
+    assert len(hidden) > CFG.bridge_max_gap
+    home, away = disc(32, 16, 4), disc(32, 44, 3)
+    auto = paint(T, {1: {t: away if t in hidden else home for t in range(T)}})
+    clicks = paint(T, {1: on(disc(32, 44, 10), hidden)})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["cells_added"] == [1] and ms["clipped"] == 0
+    assert rows == [(1, 3, 12, 0), (2, 0, T - 1, 0)]
+    assert all(((labels[t] == 2) == home).all() for t in range(T))
+    assert st["filled_px"] == len(hidden) * int(home.sum())
+
+
+@pytest.mark.parametrize("speed, extra", [(2, (6, 7)), (4, (5, 7))])
+def test_stale_text_fill_beside_a_moving_cell_is_a_short_label(speed, extra):
+    """Review probe P5: the text canvases lose a moving cell on frames 4-7, and the text path
+    bridges the gap and fills it with the frame-3 mask. The clicked cell is tracked on every
+    frame. Where it has moved away from the held mask, the held mask is no match and stays
+    as a short extra label (`auto_split` counts it)."""
+    T = 12
+    pos = {t: (32, 10 + speed * t) for t in range(T)}
+    gap = range(4, 8)
+    auto = paint(T, {1: {t: disc(*pos[t], 6) for t in range(T) if t not in gap}})
+    assert text_labels(auto)[1] == [(1, 0, T - 1, 0)]
+    clicks = paint(T, {1: {t: disc(*pos[t], 6) for t in range(T)}})
+    labels, rows, _, ms = merged_labels(auto, clicks)
+    assert rows == [(1, 0, T - 1, 0), (2, *extra, 0)]
+    assert ms["auto_split"] == 1 and ms["clipped"] == 0
+    assert all(((labels[t] == 1) == clicks[t].astype(bool)).all() for t in range(T))
 
 
 def test_a_bridged_text_history_is_adopted():

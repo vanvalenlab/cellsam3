@@ -153,10 +153,10 @@ def track_video(
     `points` are clicks: an `(N, 5)` array-like of `(cell, frame, y, x, label)`, or `(N, 4)`
     with label 1 (`cellsam3.read_points` reads them from a CSV file). `cell` is the user's id
     (an integer >= 1), `frame` counts after `limit_frames`, `y` and `x` are native pixels, and
-    label 1 is on the cell, 0 off it. Then only the clicked cells are tracked, forward from
-    each cell's first click and backward to frame 0, and `result.prompt_labels` maps each cell
-    to its labels (`sequence.run_sequence`). Each click is checked before any model call, and
-    a bad one raises `ValueError` naming its row. The routing (clicks that no window holds,
+    label 1 is on the cell, 0 off it. Then (without `detect`) only the clicked cells are
+    tracked, forward from each cell's first click and backward to frame 0, and
+    `result.prompt_labels` maps each cell to its labels (`sequence.run_sequence`). Each click
+    is checked before any model call, and a bad one raises `ValueError` naming its row. The routing (clicks that no window holds,
     named by cell and frame) and the window pool are checked when the windows are planned:
     after the diameter estimate, before tracking. The text prompt is needed only when the
     diameter is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
@@ -165,13 +165,16 @@ def track_video(
     The text tracking runs to its final labels first, as without points (its own bridging and
     gap fill). Then the clicked cells are tracked forward only, from their first click, and
     merged onto these labels (`merge.merge_click_volume`): a clicked cell replaces the text
-    label that is the same cell, and a cell that the detector missed is added. No bridging
-    runs after the merge, so a text label that no clicked mask touches keeps its masks. The
-    frames before a cell's first click come from the text labels. A clicked cell keeps the
-    earlier frames of the first text label that it replaces, under its own id (adoption),
-    when that text label ends before the cell's first frame and no other clicked cell
-    replaced it before (`report["prompts"]["per_cell"][cell]["adopted_text_track"]` gives the
-    frames, `why_not_adopted` the reason when there are none). It needs the text prompt
+    label that is the same cell (the masks agree, or one of its positive click points is on
+    the text label), and a cell that the detector missed is added. No bridging runs after the
+    merge, so a text label that no clicked mask touches keeps its masks (before the lineage
+    step; lineage can cut tracks differently). The frames before a cell's first click come
+    from the text labels. A clicked cell keeps the earlier frames of the first text label
+    that it replaces, under its own id (adoption), when that text label ends before the
+    cell's first frame and no other clicked cell replaced it before
+    (`report["prompts"]["per_cell"][cell]["adopted_text_track"]` gives the frames,
+    `why_not_adopted` the reason when there are none, `clipped` the clips of the cell's mask
+    on other cells). It needs the text prompt
     (`text_prompt`, or a preset that implies one), also with `cell_diameter`.
     `report["prompts"]["merge"]` has the merge's counters and `report["prompts"]["text_write"]`
     the text tracking's assembly record. Without `points` it raises `ValueError`.

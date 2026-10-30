@@ -158,7 +158,8 @@ The full signature is:
 
 ```python
 track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, config=None,
-            lineage=None, lineage_config=None, points=None, verbose=True, **overrides)
+            lineage=None, lineage_config=None, points=None, detect=False, verbose=True,
+            **overrides)
 ```
 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
@@ -175,7 +176,9 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
 - The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
   the run, the model gets its initial pool again.
 - `points` gives clicks. Then the function tracks only the clicked cells (see
-  [Track the cells you click](#track-the-cells-you-click)).
+  [Track the cells you click](#track-the-cells-you-click)). With `detect=True`, it also tracks
+  the cells that the text prompt finds (see
+  [Text tracking plus clicks](#text-tracking-plus-clicks)).
 
 Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 `Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
@@ -416,7 +419,7 @@ points. Then it tracks the clicked cells as in click-only mode, but forward only
 first click of each cell to the last frame. Then it merges the clicked cells onto the text
 labels, one frame at a time. After the merge, the function does not join tracks across gaps.
 Thus a text label that no clicked mask touches keeps the same masks as in a run without
-points.
+points, before lineage runs. Lineage can cut the tracks in a different way.
 
 The function does not track a clicked cell backward in this mode. With `detect=True` you
 usually click the cells that the text tracking misses, and many of these cells have just
@@ -428,12 +431,20 @@ tracking also misses the cell on these frames, click the cell on an earlier fram
 
 The merge has these rules:
 
-- A clicked cell and a text label are the same cell on a frame when the text label was the
-  match of the cell on the previous frame (and the clicked mask covers at least half of it),
-  or else when their IoU is `stitch_iou` (default 0.5) or more. Each clicked cell has one
-  match at most, and each text label is the match of one clicked cell at most.
+- A clicked cell and a text label are the same cell on a frame (a match) in one of these
+  conditions, in this order:
+  1. The text label was the match of the cell on the previous frame, and the clicked mask
+     covers at least half of it.
+  2. You clicked the cell on this frame, and a positive click point of the cell is on the
+     text label. Thus a text mask that is too small for the clicked mask is still the cell.
+  3. Their IoU is `stitch_iou` (default 0.5) or more.
+
+  Each clicked cell has one match at most, and each text label is the match of one clicked
+  cell at most.
 - The clicked mask replaces the text mask of its match. A clicked cell with no match is
-  added: the detector did not find it.
+  added: the detector did not find it. A text mask that is not a match is not replaced, also
+  when it is in the clicked mask, and it can cut the clicked mask (see "Clip" below). To make
+  a text mask in the clicked mask the match of the cell, put a click point on it.
 - Adoption: the text label that is the first match of a clicked cell gives its frames before
   that match to the clicked cell. This occurs only when that text label ends before the first
   frame of the clicked cell, and only when no other clicked cell replaced that text label
@@ -445,15 +456,21 @@ The merge has these rules:
   before the match. On such a frame, the run cannot tell if the text label is the clicked cell
   or an adjacent cell. Then the text label keeps a label of its own on its frames before the
   match, and the clicked cell starts a new label. The report gives the reason (see below).
-- The clicked masks go on top of the other text masks, with one exception. A text mask stays
-  where a clicked mask covers at least half of it, when that text label was present on 3 or
-  more earlier frames and its area is at least a quarter of the size of the clicked cell. The
-  size of the clicked cell is the area of its match on that frame or half the area of the
-  clicked mask, whichever is larger. Then the clicked mask has grown over an adjacent cell,
-  and the clicked mask is clipped.
+- Clip: the clicked masks go on top of the other text masks, with one exception. A text mask
+  stays where a clicked mask covers at least half of it, when that text label has 3 or more
+  frames (from its first to its last frame) and its area is at least a quarter of the size of
+  the clicked cell. The size of the clicked cell is the area of its match on that frame or
+  half the area of the clicked mask, whichever is larger. Then the clicked mask has grown
+  over an adjacent cell, and the clicked mask is clipped. The merge reads the finished text
+  labels, so this rule applies from the first frame of a text label. The rule also applies
+  to the match of another clicked cell, but only when the clicked cell has a match of its
+  own: then the pixels go to the other clicked cell where its clicked mask is, and stay empty
+  where it is not. A clicked cell with no match is not clipped on the match of another
+  clicked cell, because the text tracking can put two adjacent cells in one text label.
 - When the tracker loses a clicked cell and its match continues, the text label continues
   with the label of the clicked cell. This stops when the clicked cell comes back, when the
-  text label ends, or when another clicked cell matches the text label.
+  text label ends, or when another clicked cell matches the text label. If the text label
+  changes to a different cell during this time, the label of the clicked cell goes with it.
 - A text label that a clicked cell replaced on some frames gets a new label when it comes
   back.
 - After the merge, the run does not join tracks across gaps. Thus it never joins a part that
@@ -465,8 +482,10 @@ The merge has these rules:
 - A gap inside a clicked cell that no text label continues is filled as in click-only mode:
   only when it is `bridge_max_gap` frames (default 8) or less. A longer gap stays empty, and
   the cell gets one more label after the gap. A text label is one unbroken run of frames.
-  After the merge, it has a gap only where a clicked mask covered all of it on a frame. That
-  gap is filled as in a run without points, but only on pixels that no other label holds.
+  After the merge, it has a gap only where a clicked mask covered all of it on a frame and did
+  not match it. The fill holds the last mask of the text label only on pixels that no other
+  label holds. Usually the clicked mask also covers these pixels. Then the fill writes
+  nothing, and the text label splits into two labels.
 - Lineage runs on all tracks, as in a run without points.
 
 `result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
@@ -482,8 +501,10 @@ also has `path`: `text` (a text window) or `click` (a click window), because a t
 a click window can have the same number. `per_cell[cell]` also has `adopted_text_track`:
 `[first, last]`, the first and the last frame that the cell adopted from a text label, or
 `None` (`null` in `report.json`) if the cell adopted no text label. `frames` and `labels`
-include the adopted frames. `per_cell[cell]["why_not_adopted"]` is `None` if the cell adopted
-frames. If not, it is one of these reasons:
+include the adopted frames. `per_cell[cell]["clipped"]` is the number of times that the merge
+clipped the mask of the cell (one for each frame and text label).
+`per_cell[cell]["why_not_adopted"]` is `None` if the cell adopted frames. If not, it is one of
+these reasons:
 
 | reason | meaning |
 |---|---|
@@ -498,10 +519,10 @@ frames. If not, it is one of these reasons:
 |---|---|
 | `auto_dropped` | the number of times that a clicked mask replaced a text mask (one for each frame and text label) |
 | `auto_split` | the number of times that a text label got a new label: after a clicked cell replaced it, or after it continued a lost clicked cell |
-| `clipped` | the number of times that a clicked mask was clipped on another cell |
+| `clipped` | the number of times that a clicked mask was clipped on another cell (one for each frame, clicked cell and text label). `per_cell[cell]["clipped"]` gives the number for each cell |
 | `hand_overs` | the number of times that a text label continued a lost clicked cell |
 | `handed_over` | `[cells]`: the clicked cells that a text label continued after a loss |
-| `cells_added` | the clicked cells that matched no text label on any frame |
+| `cells_added` | the clicked cells that matched no text label on any frame: on no frame did a text mask agree with the clicked mask, or have a positive click point of the cell on it. A text mask in the clicked mask of such a cell is not replaced, and it can cut the clicked mask (see "Clip") |
 | `conflict_px` | the number of text-mask pixels that the clicked masks took |
 
 During the merge, the run keeps three label volumes in host memory: the text labels, the
@@ -545,8 +566,17 @@ otherwise.
   0 of 43 cells clicked on frame 0. Click the two sisters on the same frame, or use text
   tracking for dense, dividing cells. With `detect=True`, the merge clips the clicked mask
   where it covers half or more of the text label of an adjacent cell. It does not clip when
-  that text label is on fewer than 3 earlier frames or smaller than a quarter of the size of
-  the clicked cell.
+  that text label has fewer than 3 frames or is smaller than a quarter of the size of the
+  clicked cell. Thus in `detect=True` mode too, one label can cover two adjacent cells: when
+  the text tracking did not find the adjacent cell on that frame, when its text label is too
+  short or too small, or when the clicked mask covers less than half of it.
+- With `detect=True`, if the text tracking puts two adjacent cells in one text label and you
+  click only one of them, the clicked cell can match that text label. Then the other cell has
+  no mask on these frames. Click both cells.
+- With `detect=True`, a held mask of the text tracking can stay as a short extra label. The
+  text tracking fills a gap in a track with the last mask before the gap. If you click that
+  cell and it moves during the gap, the held mask is not the match of the cell on some
+  frames. Then it stays beside the clicked cell, and `auto_split` counts its new label.
 - The time increases with the number of clicked cells, because the tracker keeps one state for
   each clicked cell.
 - A window gets one tracker pass for each different first-click frame of its cells. Clicks on
@@ -607,7 +637,7 @@ folder, runs the same code as `track_video` and writes the result with `write_ct
 | `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of device 0) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
-| `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)) |
+| `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)). With `--detect`, it also tracks the cells that the text prompt finds |
 | `--detect` | with `--points`: also track every cell that the text prompt finds; the clicked cells replace or add to them (see [Text tracking plus clicks](#text-tracking-plus-clicks)) |
 | `--work-dir` | not used; accepted for old command lines |
 | `--report` | write the config and the run report (JSON) to this path |
