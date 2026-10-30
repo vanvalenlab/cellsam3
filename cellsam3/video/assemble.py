@@ -195,7 +195,6 @@ def assemble_labels(
     fill_max_gap: int | None = None,
     fill_max_gap_ids: set | None = None,
     trace_ids: bool = False,
-    no_bridge_ids: set | None = None,
     join_ids: Mapping | None = None,
 ):
     """Canvases -> `(labels, rows, stats)`: a CTC-valid label volume and its track table.
@@ -215,26 +214,16 @@ def assemble_labels(
     that `fill_max_gap` applies to; the other ids are filled across every gap. `None` applies
     it to every id. `detect=True` limits the fill of the clicked cells only, as in click-only
     mode (the last mask of a lost cell is not a track), and keeps the text path's fill for the
-    text tracks. `trace_ids=True` adds `stats["labels_of_id"]`, a map from each id (the root id
+    text labels. `trace_ids=True` adds `stats["labels_of_id"]`, a map from each id (the root id
     after bridging, else the canvas id) to its labels in time order, so a caller can tell which
     labels came from one id. Keys and labels are plain ints.
-    `no_bridge_ids` are ids that the bridging never joins, neither as the track that ends nor
-    as the one that starts: `detect=True` gives the clicked cells, which a click (or the
-    merge's hand-over) continues, never a guess from the centroids, the new ids of the text
-    tracks that the merge split (a split piece joined back would hold two cells), and the
-    text ids that the merge dropped (the piece of a text track before a cell took it ends
-    there; joined to another track, it would hold two cells). It is a set or any other
-    container that supports `in`, read only after the last canvas: the merge makes its new
-    ids and drops only while this function reads the canvases, so `detect=True` gives an id
-    range and a set that the merge fills. `no_bridge_ids` does not change the fill.
     `join_ids` `{id: target}` gives all frames of an id to the target id before the bridging
-    (a join that does not depend on the centroids): `detect=True` gives the text track that a
+    (a join that does not depend on the centroids): `detect=True` gives the text label that a
     clicked cell takes first to that cell (merge "adoption"). The caller makes sure that the
     two ids are never on the same frame (the target would hold two masks there); a target
     that is also a key raises `ValueError`. After the join the target is one id for the
-    bridging, the fill and `labels_of_id`. Like `no_bridge_ids` it is read only after the
-    last canvas, so the merge fills it while this function reads the canvases. `None` joins
-    nothing.
+    bridging, the fill and `labels_of_id`. It is read only after the last canvas, so the merge
+    fills it while this function reads the canvases. `None` joins nothing.
 
     The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
     the volume is the only per-pixel state.
@@ -272,7 +261,6 @@ def assemble_labels(
     # bridge fragments across short gaps
     n_bridged = 0
     if bridge_max_gap > 0 and bridge_max_move > 0 and frames_of:
-        keep = () if no_bridge_ids is None else no_bridge_ids
         spans = {
             g: {
                 "first_t": ts[0],
@@ -281,7 +269,6 @@ def assemble_labels(
                 "last_c": last_c[g],
             }
             for g, ts in frames_of.items()
-            if g not in keep
         }
         joined, n_bridged = bridge_gaps(spans, bridge_max_gap, bridge_max_move)
         remap = {g: joined.get(r, r) for g, r in remap.items()}

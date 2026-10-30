@@ -11,6 +11,7 @@ import tifffile
 from test_tracking_fakes import ImageDemo, PointDemo
 
 from cellsam3.video import TrackingConfig, Weights, run, track_video, write_ctc
+from cellsam3.video.merge import NOT_ADOPTED_NO_FRAMES, NOT_ADOPTED_NO_MATCH
 from cellsam3.video.run import track
 from cellsam3.video.sequence import run_sequence
 
@@ -385,7 +386,10 @@ def test_detect_adds_missed_and_keeps_others():
     merge = result.report["prompts"]["merge"]
     assert merge["cells_added"] == [9] and merge["auto_dropped"] == 0
     assert merge["clipped"] == 0 and merge["conflict_px"] == 0
-    # the text path's report fields stay, and its seam conflicts are not the merge's
+    cell = result.report["prompts"]["per_cell"][9]
+    assert cell["adopted_text_track"] is None
+    assert cell["why_not_adopted"] == NOT_ADOPTED_NO_MATCH
+    # the text path's report fields stay
     for key in (
         "stitch",
         "windows_empty",
@@ -393,10 +397,10 @@ def test_detect_adds_missed_and_keeps_others():
         "objects_per_frame_median",
     ):
         assert key in result.report
-    assert (
-        result.report["write"]["total_conflict_px"]
-        == text.report["write"]["total_conflict_px"]
-    )
+    assert result.report["stitch"] == text.report["stitch"]
+    # the text path's assembly is that of the text-only run; the final one bridges nothing
+    assert result.report["prompts"]["text_write"] == text.report["write"]
+    assert result.report["write"]["bridged"] == 0
 
 
 def test_detect_replaces_a_found_cell_with_the_click():
@@ -414,13 +418,15 @@ def test_detect_replaces_a_found_cell_with_the_click():
     # the click track has the text track's pixels here, so every track is the text run's
     assert track_masks(result) == track_masks(text)
     # clicked on frame 0, the cell has no text frames before its first match to adopt
-    assert result.report["prompts"]["per_cell"][4]["adopted_text_track"] is None
+    cell = result.report["prompts"]["per_cell"][4]
+    assert cell["adopted_text_track"] is None
+    assert cell["why_not_adopted"] == NOT_ADOPTED_NO_FRAMES
 
 
 def test_detect_late_click_on_a_found_cell_adopts_its_text_track():
-    # the text track follows disc a from frame 0 and the click is on frame 5: the cell keeps the
-    # text track's frames 0-4 under its id, one track (before adoption: two unlinked labels,
-    # and `prompt_labels` named only the second)
+    # E1: the text label follows disc a from frame 0 and the click is on frame 5: the cell
+    # keeps the text label's frames 0-4 under its id, one label over the whole movie (before
+    # adoption: two unlinked labels, and `prompt_labels` named only the second)
     frames = detect_movie(a, b, c)
     text = track_video(MissDemo(), frames, **DKW)
     pts = [[4, 5, *a(5)]]
@@ -432,6 +438,7 @@ def test_detect_late_click_on_a_found_cell_adopts_its_text_track():
     assert result.n_tracks == text.n_tracks and track_masks(result) == track_masks(text)
     cell = result.report["prompts"]["per_cell"][4]
     assert cell["adopted_text_track"] == [0, 4] and cell["frames"] == T
+    assert cell["why_not_adopted"] is None
     merge = result.report["prompts"]["merge"]
     assert merge["auto_dropped"] == T - 5 and merge["cells_added"] == []
     assert set(merge) == {
@@ -553,6 +560,7 @@ def test_detect_tracks_a_clicked_daughter_forward_only():
     assert prompts["merge"]["auto_dropped"] == 0
     # the cell matched no text track, so it adopted none
     assert prompts["per_cell"][9]["adopted_text_track"] is None
+    assert prompts["per_cell"][9]["why_not_adopted"] == NOT_ADOPTED_NO_MATCH
     # click-only mode still sweeps backward, into the mother
     only = track_video(MissDemo(), frames, points=pts, **KW)
     (only_lab,) = only.prompt_labels[9]
@@ -561,6 +569,71 @@ def test_detect_tracks_a_clicked_daughter_forward_only():
         assert ((only.labels[t] == only_lab) == fk.disc(SIZE, *mother, 5)).all()
     assert "sweeps" not in only.report["prompts"]
     assert "adopted_text_track" not in only.report["prompts"]["per_cell"][9]
+    assert "why_not_adopted" not in only.report["prompts"]["per_cell"][9]
+    assert "text_write" not in only.report["prompts"]
+
+
+def nb(t):
+    # a neighbour of `a`, 12 px to its right (window 0 only)
+    return 40, 52 + t
+
+
+@pytest.mark.parametrize("neighbour", [False, True])
+def test_detect_adopts_a_text_history_that_the_text_path_bridged(neighbour):
+    # scenario A: disc a is gone on frames 4-6, so its text window restarts and has two ids for
+    # it; the text path bridges them into one text label. The cell is clicked on frame 8 and
+    # keeps the whole text label (merged onto the text canvases, it would adopt only frame 7
+    # of the second id). A2 (`neighbour`): a neighbour starts on frame 7, 16 px from a's last
+    # position before the gap: a bridge candidate too, but the text path bridges a. The text
+    # track that starts near the clicked cell keeps its own label (as E2), and every text
+    # track keeps its masks
+    def discs(t):
+        out = [b(t), c(t)] + ([] if t in (4, 5, 6) else [a(t)])
+        return out + ([nb(t)] if neighbour and t >= 7 else [])
+
+    frames = movie(discs)
+    text = track_video(MissDemo(), frames, **DKW)
+    text_a = int(text.labels[0][a(0)])
+    assert text.tracks[text_a] == (0, T - 1) and text.report["write"]["bridged"] == 1
+    result = track_video(MissDemo(), frames, points=[[4, 8, *a(8)]], detect=True, **DKW)
+    (lab,) = result.prompt_labels[4]
+    assert ((result.labels == lab) == (text.labels == text_a)).all()
+    assert cell_frames(result, 4) == list(range(T))
+    assert track_masks(result) == track_masks(text)
+    cell = result.report["prompts"]["per_cell"][4]
+    assert cell["adopted_text_track"] == [0, 7] and cell["why_not_adopted"] is None
+    assert result.report["prompts"]["text_write"] == text.report["write"]
+    assert result.report["write"]["bridged"] == 0
+    if neighbour:
+        n_lab = int(result.labels[7][nb(7)])
+        assert n_lab not in (0, lab)
+        assert all(result.labels[t][nb(t)] == n_lab for t in range(7, T))
+        assert not (result.labels[:7] == n_lab).any()
+
+
+def test_detect_click_on_a_text_dropout_adopts_the_text_label():
+    # E3: on frame 5 disc a is a square, which the detector misses: the text window restarts,
+    # and the text path bridges the two ids and fills frame 5 with the frame-4 mask. The cell is
+    # clicked on frame 5, its first missed frame: it takes the text label there (IoU 0.78) and
+    # keeps frames 0-4
+    frames = THREE.copy()
+    y, x = a(5)
+    frames[5][fk.disc(SIZE, y, x, 5)] = 100
+    frames[5][y - 4 : y + 5, x - 4 : x + 5] = 3000
+    text = track_video(MissDemo(), frames, **DKW)
+    text_a = int(text.labels[0][a(0)])
+    assert text.tracks[text_a] == (0, T - 1) and text.report["write"]["bridged"] == 1
+    result = track_video(MissDemo(), frames, points=[[4, 5, y, x]], detect=True, **DKW)
+    (lab,) = result.prompt_labels[4]
+    assert cell_frames(result, 4) == list(range(T))
+    for t in range(T):
+        want = text.labels[t] == text_a
+        if t == 5:
+            want = np.zeros_like(want)
+            want[y - 4 : y + 5, x - 4 : x + 5] = True  # the clicked mask
+        assert ((result.labels[t] == lab) == want).all()
+    cell = result.report["prompts"]["per_cell"][4]
+    assert cell["adopted_text_track"] == [0, 4] and cell["why_not_adopted"] is None
 
 
 class OOMOnceDemo(MissDemo):
@@ -628,12 +701,14 @@ def test_detect_requires_a_text_prompt():
         )
 
 
-def test_detect_store_guard_counts_the_two_volumes():
-    # the windows hold 0.0057 GiB; the two 12 x 300 x 300 int32 volumes add 0.0080 GiB
-    kw = dict(DKW, max_store_gib=0.01)
+def test_detect_store_guard_counts_the_three_volumes():
+    # the windows hold 0.0057 GiB and each 12 x 300 x 300 int32 volume 0.0040 GiB: the text
+    # labels, the click labels and the output need 0.0177 GiB, more than 0.015 GiB (two
+    # volumes would fit, 0.0137 GiB)
+    kw = dict(DKW, max_store_gib=0.015)
     track_video(MissDemo(), THREE, **kw)  # the text path fits
     demo = MissDemo()
-    with pytest.raises(MemoryError, match="label volumes of detect=True"):
+    with pytest.raises(MemoryError, match="output label volumes of detect=True"):
         track_video(demo, THREE, points=[[1, 0, *a(0)]], detect=True, **kw)
     assert demo.n_init == 0
 

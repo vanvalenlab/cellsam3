@@ -1,4 +1,4 @@
-"""Clicked cells merged into the text-prompt result, one frame at a time (`detect=True`)."""
+"""Clicked cells merged onto the text-prompt result, one frame at a time (`detect=True`)."""
 
 from __future__ import annotations
 
@@ -22,18 +22,29 @@ CLIP_MIN_FRAMES = 3
 #: a match that is a small part of the cell does not let a small fragment cut the cell.
 CLIP_MIN_AREA = 0.25
 
+#: Why a clicked cell adopted no text label (`stats["not_adopted"]`, and the report's
+#: `per_cell[cell]["why_not_adopted"]`).
+NOT_ADOPTED_NO_MATCH = "the cell matched no text label"
+NOT_ADOPTED_TAKEN = "another clicked cell took the first matched text label before"
+NOT_ADOPTED_NO_FRAMES = "the first matched text label has no frames before the match"
+NOT_ADOPTED_LATE = (
+    "the first matched text label does not end before the first frame of the cell"
+)
+
 _INT32_MAX = int(np.iinfo(np.int32).max)
 
 
 def merge_click_volume(
     auto: np.ndarray, clicks: np.ndarray, *, iou_thresh: float, n_cells: int
 ) -> tuple[Iterator[tuple[int, np.ndarray, int]], dict]:
-    """Clicked cells merged into the text path's canvases -> `(canvases, stats)`.
+    """Clicked cells merged onto the text path's final labels -> `(canvases, stats)`.
 
-    `auto` holds the text path's ids (the `assemble` canvases) and `clicks` the click path's
-    cell numbers 1..`n_cells`, both `(T, H, W)` int32. `canvases` yields `(t, canvas,
-    conflicts)` for `assemble_labels`, one frame at a time; `conflicts` counts the pixels of
-    kept auto masks that a clicked cell took. The rules, per frame (spec Part 2, step 3):
+    `auto` holds the text path's final labels (`sequence._text_labels`: bridged and filled,
+    each label one run of frames) and `clicks` the click path's cell numbers 1..`n_cells`,
+    both `(T, H, W)` int32. An "auto id" below is one such text label. `canvases` yields `(t,
+    canvas, conflicts)` for `assemble_labels`, one frame at a time; `conflicts` counts the
+    pixels of kept auto masks that a clicked cell took. The rules, per frame (spec Part 2,
+    step 3):
 
     - Match, one to one: each cell has at most one matched auto id and each auto id matches at
       most one cell. The order fixes who wins: (1) a cell keeps its match of the previous frame
@@ -60,12 +71,14 @@ def merge_click_volume(
       the track does not end the hand-over. This is done at the start of each gap. On the
       frame where a hand-over ends, the normal match applies: the track is dropped if a cell
       matches it, else it gets a new id.
-    - Adoption: the auto track that a cell matches first (its first match on any frame) is
-      the cell before that frame too, so its frames before the match go to the cell
-      (`join_ids`): a cell that the text path already followed stays one track. Only a track
-      that was never dropped before, that has earlier frames, and that ends before the cell's
-      first frame: on a frame that holds both the track and the cell, the track is not known
-      to be the cell, and one id would hold both masks.
+    - Adoption: the text label that a cell matches first (its first match on any frame) gives
+      its frames before that match to the cell (`join_ids`), when that text label ends before
+      the cell's first frame and no other cell took it before: a cell that the text path
+      already followed stays one track. A text label is one run of frames, so it ends before
+      the cell's first frame only when the cell matches it on the cell's first frame. Else the
+      text label and the cell are both on a frame before the match, where the label is not
+      known to be the cell, and one id would hold both masks: the cell stays split, and
+      `not_adopted` says why.
 
     Cells keep their numbers. Auto id `a` becomes `a + offset`, where `offset` is the largest
     cell number (at least `n_cells`, so a cell with no mask on any frame still owns its number),
@@ -76,10 +89,10 @@ def merge_click_volume(
     `clipped` (frame, cell, auto id) clips, `hand_overs` the hand-overs (one per gap) that
     reached a frame, `handed_over` `{cell: auto id}` of each cell's first such hand-over,
     `cells_added` the cells that matched no auto id on any frame. Also filled as the canvases
-    are consumed, for `assemble_labels`: `join_ids` `{a + offset: cell}` of the adoptions and
-    `dropped_ids`, the set of ids `a + offset` that a drop ended (the piece of a track before a
-    cell took it, never to be bridged to another track); and `adopted` `{cell: [first, last]}`,
-    the frames of each adopted track.
+    are consumed: `join_ids` `{a + offset: cell}` of the adoptions, for `assemble_labels`;
+    `adopted` `{cell: [first, last]}`, the frames that each cell adopted; and `not_adopted`
+    `{cell: reason}` (a `NOT_ADOPTED_*` text) for each cell whose first match adopted nothing.
+    A cell that matched nothing is in no entry of these (`NOT_ADOPTED_NO_MATCH`).
     """
     if auto.ndim != 3 or auto.shape != clicks.shape:
         raise ValueError(
@@ -98,8 +111,8 @@ def merge_click_volume(
         "cells_added": [],
         "offset": offset,
         "join_ids": {},
-        "dropped_ids": set(),
         "adopted": {},
+        "not_adopted": {},
     }
     return _merge(auto, clicks, iou_thresh, offset, auto_max, stats), stats
 
@@ -162,14 +175,18 @@ def _merge(auto, clicks, iou_thresh, offset, auto_max, stats):
         # hand-over ends (the track is dropped below)
         for c in [c for c, a in handed.items() if a in taken]:
             del handed[c]
-        # adoption: a cell's first match, on its original id, with no frame shared with the cell
+        # adoption, on a cell's first match: `a not in out_id` is a label that no cell took
+        # before (it still has its own id), and `last_t[a]` the last of its earlier frames
         for c, a in match.items():
-            if (
-                c not in found
-                and a not in out_id
-                and seen[a]
-                and last_t[a] < first_frame[c]
-            ):
+            if c in found:
+                continue
+            if a in out_id:
+                stats["not_adopted"][c] = NOT_ADOPTED_TAKEN
+            elif not seen[a]:
+                stats["not_adopted"][c] = NOT_ADOPTED_NO_FRAMES
+            elif last_t[a] >= first_frame[c]:
+                stats["not_adopted"][c] = NOT_ADOPTED_LATE
+            else:
                 stats["join_ids"][a + offset] = c
                 stats["adopted"][c] = [int(first_t[a]), int(last_t[a])]
         m_cell = np.fromiter(match, np.intp, len(match))
@@ -184,8 +201,6 @@ def _merge(auto, clicks, iou_thresh, offset, auto_max, stats):
         lut = np.zeros(auto_max + 1, "int32")
         for a in present.tolist():
             if drop[a]:
-                if a not in out_id:  # the piece under the original id ends here
-                    stats["dropped_ids"].add(a + offset)
                 out_id[a] = None
                 continue
             oid = out_id.get(a, a + offset)

@@ -1,19 +1,25 @@
-"""Clicked cells merged into the text-prompt result (`merge_click_volume`), pure numpy."""
+"""Clicked cells merged onto the text-prompt result (`merge_click_volume`, and the detect
+path's assembly `sequence._assemble_detect` on the text path's labels), pure numpy."""
 
 import numpy as np
 import pytest
 import test_tracking_fakes as fk
 
-from cellsam3.video.assemble import assemble_labels
+from cellsam3.video.config import TrackingConfig
 from cellsam3.video.merge import (
     CLIP_COVER,
     CLIP_MIN_AREA,
     CLIP_MIN_FRAMES,
+    NOT_ADOPTED_LATE,
+    NOT_ADOPTED_NO_FRAMES,
+    NOT_ADOPTED_TAKEN,
     merge_click_volume,
 )
-from cellsam3.video.sequence import _Unbridged
+from cellsam3.video.sequence import _assemble_detect, _assemble_text
 
 SIDE = 64
+D = 20.0  # the text path bridges 0.5 * D = 10 px per frame of gap, over 8 frames at most
+CFG = TrackingConfig(diameter=D)
 
 
 def disc(cy, cx, r):
@@ -54,25 +60,33 @@ def merge(auto, clicks, *, iou_thresh=0.5, n_cells=None):
     return out, conflicts, stats
 
 
-def merged_labels(auto, clicks, *, n_cells=None, gap=8, move=10.0):
-    """The merge and `assemble_labels` with the arguments of `run_sequence(detect=True)` ->
+def text_labels(auto):
+    """The text path's final labels of the text canvases `auto` (`sequence._assemble_text`,
+    as `run_sequence` without points) -> `(labels, rows as tuples)`."""
+    canvases = ((t, auto[t], 0) for t in range(len(auto)))
+    labels, rows, _ = _assemble_text(canvases, auto.shape, CFG, D, False)
+    return labels, [tuple(r) for r in rows.tolist()]
+
+
+def merged_labels(auto, clicks, *, n_cells=None):
+    """`run_sequence(detect=True)` from the text canvases `auto` on: the text path's final
+    labels, then the merge and the final assembly (`sequence._assemble_detect`) ->
     `(labels, rows as tuples, assemble stats, merge stats)`."""
     if n_cells is None:
         n_cells = int(clicks.max())
-    canvases, ms = merge_click_volume(auto, clicks, iou_thresh=0.5, n_cells=n_cells)
-    labels, rows, st = assemble_labels(
-        canvases,
-        auto.shape,
-        bridge_max_gap=gap,
-        bridge_max_move=move,
-        verbose=False,
-        fill_max_gap=gap,
-        fill_max_gap_ids=set(range(1, n_cells + 1)),
-        trace_ids=True,
-        no_bridge_ids=_Unbridged(ms["offset"], int(auto.max()), ms["dropped_ids"]),
-        join_ids=ms["join_ids"],
-    )
+    text, _ = text_labels(auto)
+    seams = np.zeros(len(auto), "int64")
+    labels, rows, st, ms = _assemble_detect(text, clicks, seams, n_cells, CFG, False)
     return labels, [tuple(r) for r in rows.tolist()], st, ms
+
+
+def owners(labels, sources):
+    """`{output label: set of source ids under it on any frame}`."""
+    out = {}
+    for lab, src in zip(labels.ravel().tolist(), sources.ravel().tolist()):
+        if lab and src:
+            out.setdefault(lab, set()).add(src)
+    return out
 
 
 # ------------------------------------------------------------------ spec cases -----------
@@ -111,7 +125,8 @@ def test_found_cell_replaced_no_duplicate():
     # a dropped mask is the same cell, not a conflict
     assert conflicts == [0] * T
     # the cell takes the auto track on the track's first frame: no earlier frames to adopt
-    assert (stats["join_ids"], stats["adopted"], stats["dropped_ids"]) == ({}, {}, {2})
+    assert (stats["join_ids"], stats["adopted"]) == ({}, {})
+    assert stats["not_adopted"] == {1: NOT_ADOPTED_NO_FRAMES}
 
 
 def test_auto_track_switching_to_a_neighbour_is_split():
@@ -628,26 +643,30 @@ def test_clip_needs_half_of_the_auto_mask(cover, clipped):
     assert conflicts[t] == (0 if clipped else int(leak.sum()))
 
 
-# ------------------------------------------------- adoption and dropped pieces -----------
+# ------------------------------------- the detect path on the text path's final labels ----
 def test_click_after_a_text_track_starts_adopts_it():
-    # the text track follows the cell from frame 0, and the cell is clicked on frame 5: the cell
-    # keeps the text track's frames 0-4 and is one track (final review, E1)
+    # E1: the text label follows the cell from frame 0, and the cell is clicked on frame 5: the
+    # label ends (under its own id) on frame 4, before the cell's first frame, so the cell
+    # keeps its frames 0-4 and is one label over the whole movie
     T = 12
     x = disc(30, 30, 6)
     auto = paint(T, {1: on(x, range(T))})
     clicks = paint(T, {1: on(x, range(5, T))})
     labels, rows, st, ms = merged_labels(auto, clicks)
     assert ms["join_ids"] == {2: 1} and ms["adopted"] == {1: [0, 4]}
+    assert ms["not_adopted"] == {}
     assert rows == [(1, 0, T - 1, 0)] and st["labels_of_id"] == {1: [1]}
     assert all(((labels[t] == 1) == x).all() for t in range(T))
 
 
 def test_text_dropout_on_the_click_frame_is_adopted():
-    # the text track misses the cell on frame 5 only, and the cell is clicked there (its first
-    # missed frame): the cell takes the text track on frame 6 and keeps its frames 0-4 (E3)
+    # E3: the text canvases miss the cell on frame 5 only, and the cell is clicked there (its
+    # first missed frame). The text path fills the dropout, so its label is on frame 5 too,
+    # and the cell takes it on its first frame and keeps frames 0-4
     T = 12
     x = disc(30, 30, 6)
     auto = paint(T, {1: on(x, [t for t in range(T) if t != 5])})
+    assert text_labels(auto)[1] == [(1, 0, T - 1, 0)]
     clicks = paint(T, {1: on(x, range(5, T))})
     labels, rows, st, ms = merged_labels(auto, clicks)
     assert ms["adopted"] == {1: [0, 4]} and ms["cells_added"] == []
@@ -660,52 +679,59 @@ def test_missed_cell_adopts_nothing():
     auto = paint(T, {1: on(disc(16, 16, 6), range(T))})
     clicks = paint(T, {1: on(disc(48, 40, 6), range(3, T))})
     _, rows, _, ms = merged_labels(auto, clicks)
-    assert (ms["join_ids"], ms["adopted"], ms["dropped_ids"]) == ({}, {}, set())
+    assert (ms["join_ids"], ms["adopted"], ms["not_adopted"]) == ({}, {}, {})
     assert ms["cells_added"] == [1]
     assert rows == [(1, 3, T - 1, 0), (2, 0, T - 1, 0)]
 
 
 @pytest.mark.parametrize("x_frames", [range(12), [0, 1, *range(7, 12)]])
 def test_only_the_first_match_is_adopted(x_frames):
-    # the cell takes text track Z first (frame 3) and keeps Z's frames 0-2. On frame 7 it takes
-    # text track X, which was there on frames 0-6 too, or only on frames 0-1 (before the cell's
-    # first frame): X is not adopted, and the piece of X before the cell took it is not
-    # bridged to Y, which starts near the end of that piece
+    # the cell takes text label Z first (frame 3) and keeps Z's frames 0-2. On frame 7 it takes
+    # text label X, which is there on frames 0-6 too (the text path fills the gap 2-6 of the
+    # second case): X is not adopted, and the part of X before the cell took it keeps its own
+    # label. It is not bridged to Y, which starts 3 frames after that part ends in the first
+    # case
     T = 12
-    end = max(t for t in x_frames if t < 7)  # the last frame of the piece of X
-    z, x, y = disc(32, 16, 6), disc(32, 40, 6), disc(32, 54, 5)
+    end = max(t for t in x_frames if t < 7)  # the last canvas frame of X before frame 7
+    # Z is 44 px from Y: too far for the text path to bridge Z to Y over 4 frames
+    z, x, y = disc(32, 10, 6), disc(32, 40, 6), disc(32, 54, 5)
     auto = paint(
         T, {1: on(z, range(6)), 2: on(x, x_frames), 3: on(y, range(end + 3, T))}
     )
+    assert text_labels(auto)[1] == [
+        (1, 0, 5, 0),
+        (2, 0, T - 1, 0),
+        (3, end + 3, T - 1, 0),
+    ]
     clicks = paint(T, {1: {**on(z, range(3, 7)), **on(x, range(7, T))}})
     labels, rows, st, ms = merged_labels(auto, clicks)
     assert ms["join_ids"] == {2: 1} and ms["adopted"] == {1: [0, 2]}
-    assert ms["dropped_ids"] == {2, 3}
-    assert rows == [(1, 0, T - 1, 0), (2, 0, end, 0), (3, end + 3, T - 1, 0)]
+    assert ms["not_adopted"] == {}
+    assert rows == [(1, 0, T - 1, 0), (2, 0, 6, 0), (3, end + 3, T - 1, 0)]
     assert st["labels_of_id"] == {1: [1], 3: [2], 4: [3]} and st["bridged"] == 0
-    assert all(((labels[t] == 2) == x).all() for t in range(end + 1))
+    assert all(((labels[t] == 2) == x).all() for t in range(7))
     assert all(((labels[t] == 1) == z).all() for t in range(3))
 
 
 def test_a_track_is_adopted_once():
-    # cell 1 takes text track X first (frame 2) and keeps X's frames 0-1; X continues cell 1
-    # after its loss (hand-over, frames 5-7); cell 2 takes X on frame 8, its first match. X is
-    # no longer on its original id, so cell 2 adopts nothing
+    # cell 1 takes text label X first (frame 2) and keeps X's frames 0-1; X continues cell 1
+    # after its loss (hand-over, frames 5-7); cell 2 takes X on frame 8, its first match. Cell
+    # 1 took X before, so cell 2 adopts nothing
     T = 12
     x = disc(32, 32, 6)
     auto = paint(T, {1: on(x, range(T))})
     clicks = paint(T, {1: on(x, range(2, 5)), 2: on(x, range(8, T))})
     _, rows, st, ms = merged_labels(auto, clicks)
     assert ms["join_ids"] == {3: 1} and ms["adopted"] == {1: [0, 1]}
-    assert ms["dropped_ids"] == {3} and ms["handed_over"] == {1: 1}
+    assert ms["not_adopted"] == {2: NOT_ADOPTED_TAKEN} and ms["handed_over"] == {1: 1}
     assert rows == [(1, 0, 7, 0), (2, 8, T - 1, 0)]
     assert st["labels_of_id"] == {1: [1], 2: [2]}
 
 
 def test_adopted_track_is_not_bridged_to_a_neighbour():
-    # E2: text track X is clicked from frame 5 (the clicked mask 3 px off), and text track Y
-    # starts on frame 6, 17 px away. Before adoption the piece of X before the click was
-    # bridged to Y: one label held X on frames 0-4 and Y from frame 6
+    # E2: text label X is clicked from frame 5 (the clicked mask 3 px off), and text label Y
+    # starts on frame 6, 17 px away. Y stays its own label (before adoption the part of X
+    # before the click was bridged to Y: one label held X on frames 0-4 and Y from frame 6)
     T = 12
     x, y = disc(30, 30, 6), disc(30, 47, 6)
     auto = paint(T, {1: on(x, range(T)), 2: on(y, range(6, T))})
@@ -719,20 +745,110 @@ def test_adopted_track_is_not_bridged_to_a_neighbour():
 
 
 def test_dropped_piece_is_never_bridged():
-    # as E2, but the cell is clicked on frame 4 with a mask too large to match X (IoU 0.45), and
-    # it takes X on frame 5. X and the cell share frame 4, so X is not adopted (one id would
-    # hold both masks there). The piece of X on frames 0-4 ends where the cell takes X: it is
-    # never bridged, here not to Y
+    # E2, but the cell is clicked on frame 4 with a mask too large to match X (IoU 0.45), and
+    # it takes X on frame 5. X is on frame 4 too, so it does not end before the cell's first
+    # frame: it is not adopted (one id would hold both masks there). The part of X on frames
+    # 0-4 keeps its own label; no bridging runs after the merge, so it is not joined to Y
+    # (17 px in 2 frames: within the text path's bridging)
     T = 12
     x, y = disc(30, 30, 6), disc(30, 47, 6)
     auto = paint(T, {1: on(x, range(T)), 2: on(y, range(6, T))})
     clicks = paint(T, {1: {4: disc(30, 30, 9), **on(disc(30, 33, 6), range(5, T))}})
     labels, rows, st, ms = merged_labels(auto, clicks)
-    assert ms["adopted"] == {} and ms["dropped_ids"] == {2} and ms["clipped"] == 1
-    assert st["bridged"] == 0
+    assert ms["adopted"] == {} and ms["not_adopted"] == {1: NOT_ADOPTED_LATE}
+    assert ms["clipped"] == 1 and st["bridged"] == 0
     assert rows == [(1, 4, T - 1, 0), (2, 0, 4, 0), (3, 6, T - 1, 0)]
     assert ((labels[4] == 2) == x).all()  # the clip keeps X whole on frame 4
     assert not (labels[5:] == 2).any()
+
+
+def test_a_bridged_text_history_is_adopted():
+    # scenario A: the text canvases follow the cell as id 1 (frames 0-3) and id 2 (frames 6-11,
+    # same place); the text path bridges the two, and the cell is clicked on frame 8. The
+    # cell takes the bridged text label and keeps its frames 0-7 (merged onto the text
+    # canvases, it would adopt only frames 6-7 of id 2, and id 1 would stay its own label)
+    T = 12
+    x = disc(30, 30, 6)
+    auto = paint(T, {1: on(x, range(4)), 2: on(x, range(6, T))})
+    assert text_labels(auto)[1] == [(1, 0, T - 1, 0)]
+    clicks = paint(T, {1: on(x, range(8, T))})
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert ms["adopted"] == {1: [0, 7]}
+    assert rows == [(1, 0, T - 1, 0)] and st["labels_of_id"] == {1: [1]}
+    assert all(((labels[t] == 1) == x).all() for t in range(T))
+
+
+@pytest.mark.parametrize("adopts", [True, False])
+def test_a_bridged_text_history_and_a_neighbour_stay_apart(adopts):
+    # A2: as scenario A, plus text id 3, a neighbour 14 px away. The text path bridges id 1 to
+    # id 2, not to id 3. `adopts`: the cell is clicked on frame 8 and keeps frames 0-7 of the
+    # bridged label; the neighbour (from frame 6) keeps its own label. Else the first click
+    # (frame 7) is too large to match the label, and the neighbour starts on frame 9: the part
+    # of the label before frame 8 keeps its own label, and no bridge joins it to the neighbour
+    T = 12
+    x, n = disc(30, 30, 6), disc(30, 44, 6)
+    n_from = 6 if adopts else 9
+    auto = paint(
+        T, {1: on(x, range(4)), 2: on(x, range(6, T)), 3: on(n, range(n_from, T))}
+    )
+    text, text_rows = text_labels(auto)
+    assert text_rows == [(1, 0, T - 1, 0), (2, n_from, T - 1, 0)]
+    clicks = paint(T, {1: on(x, range(8, T))})
+    if not adopts:
+        clicks[7][disc(30, 30, 9)] = 1
+    labels, rows, st, ms = merged_labels(auto, clicks)
+    assert st["bridged"] == 0
+    if adopts:
+        assert ms["adopted"] == {1: [0, 7]}
+        assert rows == [(1, 0, T - 1, 0), (2, n_from, T - 1, 0)]
+        assert all(((labels[t] == 1) == x).all() for t in range(T))
+        cell_labels = {1}
+    else:
+        assert ms["adopted"] == {} and ms["not_adopted"] == {1: NOT_ADOPTED_LATE}
+        assert rows == [(1, 7, T - 1, 0), (2, 0, 7, 0), (3, n_from, T - 1, 0)]
+        assert all(((labels[t] == 2) == x).all() for t in range(8))
+        cell_labels = {1, 2}
+    # the neighbour's label holds the neighbour only, and no label of the cell holds it
+    (n_lab,) = set(np.unique(labels[n_from:, n]).tolist()) - {0}
+    assert all(
+        ((labels[t] == n_lab) == (n if t >= n_from else 0)).all() for t in range(T)
+    )
+    assert n_lab not in cell_labels
+    assert owners(labels, auto)[n_lab] == {3}
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_untouched_text_tracks_keep_their_masks(seed):
+    """Random text canvases (tracks with gaps, which the text path bridges and fills) and random
+    clicks: every text label that no clicked mask touches on any frame has the same masks in
+    the detect result as in the text-only labels (one to one, IoU 1.0; the label numbers can
+    differ)."""
+    rng = np.random.default_rng(seed)
+    T = 14
+    spots = [disc(cy, cx, 5) for cy in (10, 32, 54) for cx in (10, 32, 54)]
+    auto = np.zeros((T, SIDE, SIDE), "int32")
+    for i, s in enumerate(rng.permutation(len(spots))[:7].tolist(), start=1):
+        t0, t1 = sorted(rng.integers(0, T, 2).tolist())
+        for t in range(t0, t1 + 1):
+            if rng.random() > 0.15:  # a gap in the text canvases
+                auto[t][spots[s]] = i
+    clicks = np.zeros_like(auto)
+    for c in (1, 2):
+        s = spots[rng.integers(len(spots))]
+        t0 = int(rng.integers(0, T))
+        for t in range(t0, T):
+            clicks[t][
+                s | (spots[rng.integers(len(spots))] if rng.random() < 0.2 else s)
+            ] = c
+    text, text_rows = text_labels(auto)
+    labels, rows, _, _ = merged_labels(auto, clicks, n_cells=2)
+    masks = {(labels == lab).tobytes() for lab in [r[0] for r in rows]}
+    untouched = [
+        lab for lab, _, _, _ in text_rows if not (clicks[text == lab] > 0).any()
+    ]
+    assert untouched  # the case checks something
+    for lab in untouched:
+        assert (text == lab).tobytes() in masks
 
 
 # ------------------------------------------------------------------ ids ------------------

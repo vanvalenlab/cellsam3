@@ -339,8 +339,10 @@ every text track that no click touches is unchanged by construction.
    when that text label ends before the cell's first frame; else the cell stays split and the
    report says so. The report lists the adopted text label per cell. A gap inside a clicked cell
    is filled only when it is at most `bridge_max_gap` frames long, as in click-only mode (the
-   per-id fill limit `fill_max_gap_ids`); text labels have no gaps (they are final CTC runs, and
-   a text label that returns after a drop already has a new id), so they need no fill. Lineage
+   per-id fill limit `fill_max_gap_ids`); text labels keep the unlimited fill. They are final
+   CTC runs and a text label that returns after a drop already has a new id, so a text label
+   has a gap only where a clicked mask hid all of it on some frame without matching it; the
+   fill then holds it where no clicked pixel is. Lineage
    runs after this, as in the text path. The `no_bridge_ids` mechanism of the earlier version is
    removed (no bridging runs after the merge). (Earlier rulings 2026-10-29 kept for the record:
    adoption, from the PR 2 final review; the clicked cells' fill limit, from the Task 7 review.)

@@ -371,29 +371,6 @@ def test_trace_ids_maps_ids_to_labels():
     assert "labels_of_id" not in plain
 
 
-def test_no_bridge_ids_never_joined():
-    # id 1 ends on frame 4 and id 2 starts next to it on frame 7: one track when bridged
-    script = {t: {1: (20, 20, 6)} for t in range(5)}
-    script.update({t: {2: (20, 21, 6)} for t in range(7, 12)})
-    # ids 3 and 4 do the same far away; id 5 has a gap inside one id
-    script.update({t: {**script.get(t, {}), 3: (60, 60, 6)} for t in range(5)})
-    script.update({t: {**script.get(t, {}), 4: (60, 61, 6)} for t in range(7, 12)})
-    for t in (0, 1, 2, 5, 6):
-        script[t] = {**script.get(t, {}), 5: (20, 60, 6)}
-    kw = dict(bridge_max_gap=8, bridge_max_move=5.0, trace_ids=True)
-    rows, _, stats = assembled(script, **kw)
-    assert stats["bridged"] == 2 and stats["labels_of_id"][1] == [1]
-    # neither as the track that ends nor as the one that starts; other ids still bridge. Any
-    # container that supports `in` works: detect mode gives an id range
-    for keep in ({1}, {2}, {1, 2, 5}, range(1, 3)):
-        rows, masks, stats = assembled(script, no_bridge_ids=keep, **kw)
-        assert stats["bridged"] == 1
-        assert stats["labels_of_id"] == {1: [1], 2: [2], 3: [3], 5: [4]}
-        assert rows == [(1, 0, 4, 0), (2, 7, 11, 0), (3, 0, 11, 0), (4, 0, 6, 0)]
-        assert (masks[3] == 4).any()  # the gap inside id 5 is still filled
-        assert_ctc_valid(rows, masks)
-
-
 def test_join_ids_joins_before_the_bridging():
     # id 1 (frames 0-3) is joined to id 2 (frames 4-7); id 3 starts on frame 10 next to the
     # end of id 2. Id 8 ends on frame 1 next to the start of id 9 (frames 3-4), which is joined
