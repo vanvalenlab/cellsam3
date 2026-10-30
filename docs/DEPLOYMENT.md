@@ -570,6 +570,10 @@ otherwise.
   clicked cell. Thus in `detect=True` mode too, one label can cover two adjacent cells: when
   the text tracking did not find the adjacent cell on that frame, when its text label is too
   short or too small, or when the clicked mask covers less than half of it.
+- The mask that SAM 3.1 makes from a click can be smaller than the cell. On
+  `Fluo-N2DL-HeLa/01` with `detect=True`, 2 of 28 clicked cells that the text tracking had
+  missed were covered to less than half on their click frame (0.38 and 0.21 of the cell). Put
+  more than one positive click on the cell on the same frame.
 - With `detect=True`, if the text tracking puts two adjacent cells in one text label and you
   click only one of them, the clicked cell can match that text label. Then the other cell has
   no mask on these frames. Click both cells.
