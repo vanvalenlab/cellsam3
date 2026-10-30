@@ -82,10 +82,10 @@ def merge_click_volume(
       clips a cell that has a match of its own out of an auto mask that another cell matched
       (second PR 2 fix wave: on the c48d7ac gate's run B, merged offline with the click point
       rule, a leak of one clicked cell over the matched text mask of a clicked neighbour
-      painted one label over both): that mask is the other cell, so its pixels are the other
-      cell's clicked mask where it has them, and empty (the match is dropped) where it has
-      none. A cell with no match is not clipped there: it can be a cell that the detector
-      merged into the other cell's text mask.
+      painted one label over both): that mask is the other cell, so the clipped pixels (the
+      clipping cell's own clicked pixels) stay empty: the other cell's clicked mask does not
+      hold them, and its match is dropped. A cell with no match is not clipped there: it can
+      be a cell that the detector merged into the other cell's text mask.
     - An auto id that is kept again after a drop gets a new id from that frame, so one auto id
       never holds two cells.
     - Hand-over: when a cell is present on `t` and absent on `t + 1`, its match on `t`
