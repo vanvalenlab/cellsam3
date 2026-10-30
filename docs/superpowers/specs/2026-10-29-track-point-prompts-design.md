@@ -300,8 +300,13 @@ every text track that no click touches is unchanged by construction.
    - Each clicked cell has at most one matched auto track per frame, and each auto track
      matches at most one cell (one to one). The match of cell `c` on frame `t`: the auto
      track that was its match on frame `t - 1`, while the clicked mask covers at least half of
-     it (also when the IoU falls because the clicked mask grew over a neighbour); else the
-     auto track with the best IoU >= `stitch_iou` that no other cell has matched. A matched
+     it (also when the IoU falls because the clicked mask grew over a neighbour); else, on a
+     frame where the cell has a positive click, the text label under a positive click point
+     that no other cell has matched (the user pointed at it: a badly segmented or too small
+     text mask of the clicked cell is still that cell); else the auto track with the best
+     IoU >= `stitch_iou` that no other cell has matched. (Ruling 2026-10-29, PR 2 final review
+     #2, I3: else a small text mask inside a clicked cell cut a ring out of it and the cell was
+     reported as "not found by the detector".) A matched
      auto track is the same cell on that frame: its mask is dropped. Other auto tracks that
      the clicked mask touches are not dropped; they go to the clip rule below. A track handed
      over to a cell (below) counts as matched to that cell. (Rulings 2026-10-29, Task 6
@@ -309,7 +314,9 @@ every text track that no click touches is unchanged by construction.
      cell over a sister of the same size drops the sister.)
    - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
      mask covers at least half of an auto mask that it did not match on that frame, that
-     auto id was present on at least 3 earlier frames, and that auto mask is at least a
+     text label's whole run is at least 3 frames long (the merge reads finished text labels,
+     so the run is known; ruling 2026-10-29, PR 2 final review #2, I2: "present on 3 earlier
+     frames" left a new text label unprotected on its first 3 frames), and that auto mask is at least a
      quarter of the cell's size (the larger of the area of the cell's matched auto mask on that
      frame and half the clicked mask's area), the auto pixels stay and the clicked mask
      is clipped there: the clicked mask has grown over another cell. Each clip is counted.
