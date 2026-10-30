@@ -278,7 +278,16 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 `track_video(..., points=P, detect=True)` (CLI `--detect`). `text_prompt` is required. Default
 `detect=False`, so PR 2 does not change PR 1 results.
 
-1. Run the text path as today: shards, stitch, `assemble` -> auto canvases.
+Design change 2026-10-29 (user decision, after the PR 2 final review): the clicks merge onto
+the FINISHED text-only result. The text path runs to its final labels exactly as text-only
+mode does (its own bridging and gap fill); after the merge no bridging runs. So bridging never
+sees a merge drop or split (two earlier fix waves found bridges that put two cells in one
+label), a text history the text path joined by a bridge is one label before the click, and
+every text track that no click touches is unchanged by construction.
+
+1. Run the text path to its final labels: shards, stitch, `assemble`, `assemble_labels` with
+   the text path's bridging and fill, exactly as `points=None` (no lineage yet) -> a text label
+   volume. The "auto tracks" of step 3 are these final text labels.
 2. Run the click path (Part 1) -> click canvases, cell ids, with the forward sweep only. The
    frames before a cell's first click come from the text path. (Ruling 2026-10-29, Task 8
    review: in detect mode the clicked cells are mostly cells the detector misses, often just
@@ -324,29 +333,20 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
      (Ruling 2026-10-29, Task 6 concern:
      else the cell shows under a new auto id during the gap.)
    - Auto ids are offset above the largest cell id.
-4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
-   `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
-   hand-over in step 3 already continues a lost cell), and neither are the new ids that the
-   merge gives a split auto track (a split piece is never joined back, so one label never
-   holds two cells), and neither are the text ids that the merge drops (the piece of a text
-   track before a cell takes it ends there and must not be joined to another track).
-   Adoption: the text track that a clicked cell takes first (its first match) gives the frames
-   before that match to the cell's id, so a clicked cell that the text path already followed
-   stays one track; the report lists the adopted text track per cell. Adoption needs the text
-   track to share no frame with the clicked cell before the match (else the join would put
-   two masks under one label on those frames, and the cell stays split, as before); adopted
-   frames use the clicked cell's fill limit. (Rulings 2026-10-29,
-   PR 2 final review: without adoption a click after a text track starts cut the cell into
-   two unlinked labels and `prompt_labels` named only the second; without the no-bridge rule
-   the truncated piece was bridged into another cell.) A gap inside a clicked cell is filled
-   only when it is at most
-   `bridge_max_gap` frames long, as in click-only mode (a per-id fill limit; auto ids keep the
-   text path's fill). Lineage as in the text path. (Rulings 2026-10-29, Task 7 review: else a
-   lost and found clicked cell is held as a frozen mask for any length, and bridging joins a
-   split auto track back.)
+4. Final assembly of the merged canvases: `assemble_labels` with NO bridging
+   (`bridge_max_gap=0`). Adoption: the final text label that a clicked cell takes first (its
+   first match) gives its frames before that match to the cell's id (a join before the fill),
+   when that text label ends before the cell's first frame; else the cell stays split and the
+   report says so. The report lists the adopted text label per cell. A gap inside a clicked cell
+   is filled only when it is at most `bridge_max_gap` frames long, as in click-only mode (the
+   per-id fill limit `fill_max_gap_ids`); text labels have no gaps (they are final CTC runs, and
+   a text label that returns after a drop already has a new id), so they need no fill. Lineage
+   runs after this, as in the text path. The `no_bridge_ids` mechanism of the earlier version is
+   removed (no bridging runs after the merge). (Earlier rulings 2026-10-29 kept for the record:
+   adoption, from the PR 2 final review; the clicked cells' fill limit, from the Task 7 review.)
 
-Memory: two label volumes on the host (`T x H x W x 4` bytes each); the store guard counts
-both.
+Memory: three label volumes on the host at the peak (`T x H x W x 4` bytes each: the text
+labels, the click canvases, the merged output); the store guard counts them.
 
 ### Tests (PR 2)
 
