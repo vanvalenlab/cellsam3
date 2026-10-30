@@ -418,3 +418,44 @@ Task 6 is pure numpy on its own file; it may start in parallel with Task 4 on a 
   record in the same README; commit `docs: real-model gate for text plus clicks (HeLa/01)`.
 
 **PR 2 finish (orchestrator):** as PR 1.
+
+### Task 9: Merge the clicks onto the finished text result (design change, 2026-10-29)
+
+User decision after the PR 2 final review: the spec's "Part 2" now runs the text path to its
+final labels first and merges the clicks onto them, with no bridging after the merge.
+
+**Files:**
+- Modify: `cellsam3/video/sequence.py` (detect path), `cellsam3/video/merge.py` (adoption
+  condition wording and any state used only for the old no-bridge set),
+  `cellsam3/video/assemble.py` (remove `no_bridge_ids`: dead after this change),
+  `cellsam3/video/api.py` (docstrings), `docs/DEPLOYMENT.md`
+- Test: `tests/test_tracking_points.py`, `tests/test_tracking_merge.py`,
+  `tests/test_tracking_stitch.py`
+
+**Interfaces:**
+- Consumes: the text path's own code to final labels (the same calls `points=None` makes,
+  without lineage); `merge_click_volume(auto, clicks, *, iou_thresh, n_cells)` with `auto` = the
+  final text label volume; `assemble_labels(..., join_ids=, fill_max_gap=, fill_max_gap_ids=,
+  trace_ids=True)`.
+- Produces: detect-mode `run_sequence` result; `report["prompts"]["text_write"]` (the text
+  path's `assemble_labels` stats) next to `report["write"]` (the final assembly); per-cell
+  adopted frames.
+
+- [ ] **Step 1:** Detect path = text labels (exactly text-only mode, before lineage) -> merge ->
+  `assemble_labels(merged, shape, bridge_max_gap=0, bridge_max_move=0.0,
+  fill_max_gap=cfg.bridge_max_gap, fill_max_gap_ids=<cells>, join_ids=<adoption>,
+  trace_ids=True)` -> lineage. Store guard counts three host volumes.
+- [ ] **Step 2:** Remove `no_bridge_ids` (assemble.py), `_Unbridged` (sequence.py) and the
+  merge's dropped-id set if nothing else uses them; keep `join_ids` and `fill_max_gap_ids`.
+- [ ] **Step 3:** Tests (end to end, fake models): the final review's E1 (text-found cell
+  clicked mid-movie -> one label over the whole movie), E3 (one-frame text dropout clicked),
+  E2 (a text track Y that starts near a clicked cell stays its own label), A2 (the text path
+  bridges ids 1 and 2 of one cell; a neighbour 3 starts nearby; the cell is clicked on a frame
+  of id 2 -> the cell's label covers 1 and 2, the neighbour keeps its own label), and
+  "every text track that no click touches has the same masks as in the text-only run"
+  (one-to-one, IoU 1.0). Remove or rewrite tests of the removed mechanism.
+- [ ] **Step 4:** Docs: DEPLOYMENT.md "Text tracking plus clicks" describes the new order and
+  states only what the code does (adoption condition "ends before the cell's first frame";
+  no bridging after the merge; memory three volumes).
+- [ ] **Step 5:** Full suite; lint; commit `refactor(video): detect mode merges clicks onto the
+  finished text result`.

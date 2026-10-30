@@ -371,6 +371,61 @@ def test_trace_ids_maps_ids_to_labels():
     assert "labels_of_id" not in plain
 
 
+def test_join_ids_joins_before_the_bridging():
+    # id 1 (frames 0-3) is joined to id 2 (frames 4-7); id 3 starts on frame 10 next to the
+    # end of id 2. Id 8 ends on frame 1 next to the start of id 9 (frames 3-4), which is joined
+    # to id 4 (frames 5-7, far away): the join gives id 4 the first centroid of id 9
+    script = {t: {1: (20, 20, 6), 8: (60, 20, 6)} for t in range(2)}
+    script.update({t: {1: (20, 20, 6)} for t in (2, 3)})
+    script.update({t: {**script.get(t, {}), 9: (60, 21, 6)} for t in (3, 4)})
+    script.update({t: {2: (20, 20, 6), 4: (60, 60, 6)} for t in range(5, 8)})
+    script[4][2] = (20, 20, 6)
+    script.update({t: {3: (20, 21, 6)} for t in range(10, 13)})
+    script.update({t: {} for t in (8, 9)})
+    kw = dict(trace_ids=True, join_ids={1: 2, 9: 4, 7: 5})  # id 7 is on no frame
+    rows, masks, stats = assembled(script, bridge_max_gap=0, **kw)
+    assert rows == [(1, 0, 7, 0), (2, 10, 12, 0), (3, 3, 7, 0), (4, 0, 1, 0)]
+    assert stats["labels_of_id"] == {2: [1], 3: [2], 4: [3], 8: [4]}
+    assert stats["global_ids_before_bridge"] == 6
+    assert stats["global_ids_after_bridge"] == 4
+    assert ((masks[2] == 1) == fk.disc(80, 20, 20, 6)).all()
+    assert_ctc_valid(rows, masks)
+    rows, masks, stats = assembled(script, bridge_max_gap=8, bridge_max_move=5.0, **kw)
+    assert rows == [(1, 0, 12, 0), (2, 0, 7, 0)] and stats["bridged"] == 2
+    assert_ctc_valid(rows, masks)
+    # None (the default) and {} join nothing; a target that is also a key is refused
+    for join in (None, {}):
+        rows, _, _ = assembled(script, bridge_max_gap=0, join_ids=join)
+        assert len(rows) == 6
+    with pytest.raises(ValueError, match="target id is also joined"):
+        assembled(script, join_ids={1: 2, 2: 3})
+
+
+def test_fill_max_gap_ids_limits_only_those_ids():
+    # ids 5 and 9 are both absent on frames 4-6, a gap longer than fill_max_gap
+    script = {t: {5: (20, 20, 6), 9: (60, 60, 6)} for t in (0, 1, 2, 3, 7, 8, 9)}
+    rows, masks, _ = assembled(
+        script, bridge_max_gap=0, fill_max_gap=2, fill_max_gap_ids={5}
+    )
+    # id 5 splits and is empty on the gap; id 9 keeps the fill of every gap
+    assert rows == [(1, 0, 3, 0), (2, 7, 9, 0), (3, 0, 9, 0)]
+    assert all(
+        not (masks[t] == 1).any() and not (masks[t] == 2).any() for t in (4, 5, 6)
+    )
+    assert all(((masks[t] == 3) == (masks[3] == 3)).all() for t in (4, 5, 6))
+    assert_ctc_valid(rows, masks)
+    # None limits every id, as before the argument
+    split = [(1, 0, 3, 0), (2, 7, 9, 0), (3, 0, 3, 0), (4, 7, 9, 0)]
+    for ids in (None, {5, 9}):
+        rows, _, _ = assembled(
+            script, bridge_max_gap=0, fill_max_gap=2, fill_max_gap_ids=ids
+        )
+        assert rows == split
+    # without fill_max_gap the ids do not matter: every gap is filled
+    rows, _, _ = assembled(script, bridge_max_gap=0, fill_max_gap_ids={5})
+    assert rows == [(1, 0, 9, 0), (2, 0, 9, 0)]
+
+
 def test_assemble_labels_does_not_bridge_distant_cells_and_never_overwrites_others():
     script = {t: {1: (20, 20, 6)} for t in range(4)}
     script.update({t: {2: (60, 60, 6)} for t in range(5, 9)})

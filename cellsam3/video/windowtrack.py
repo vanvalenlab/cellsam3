@@ -690,13 +690,17 @@ def track_window_points(
     chunk_frames: int = 0,
     verbose: bool = True,
     user_ids: dict[int, int] | None = None,
+    reverse: bool = True,
 ) -> Shard:
     """Track the clicked cells of one window, under `torch.no_grad()`.
 
     `clicks` is `{cell: [(t, wy, wx, label), ...]}` in window pixels (`Routing.per_window`).
     The positional order is that of `track_window`, so one out-of-memory retry calls either.
     `user_ids` maps a cell to the id that the printed lines show: `run_sequence` tracks the
-    cells as 1..N, and the user knows them by their own ids.
+    cells as 1..N, and the user knows them by their own ids. `reverse=False` runs the forward
+    sweep only, so nothing is written before a cell's first click: `detect=True` takes those
+    frames from the text path, because a backward sweep from a cell clicked just after its
+    birth follows it into its mother.
     """
     import torch
 
@@ -712,6 +716,7 @@ def track_window_points(
             chunk_frames,
             verbose,
             user_ids or {},
+            reverse,
         )
 
 
@@ -726,13 +731,15 @@ def _track_window_points(
     chunk_frames,
     verbose,
     user_ids,
+    reverse_sweep,
 ) -> Shard:
     """Implementation of `track_window_points`.
 
     Two sweeps run the same routine. The forward sweep seeds every click and keeps each cell
     on the frames at or after its first click. The reverse sweep runs forward on the
     time-reversed frame list, seeds each cell's clicks on its first click frame (only cells
-    first clicked after frame 0), and keeps the frames before that frame.
+    first clicked after frame 0), and keeps the frames before that frame. It runs only when
+    `reverse_sweep` is true.
 
     A sweep runs in segments of `chunk_frames` frames (the whole sweep when 0); consecutive
     segments share one frame. A segment's seeds are the clicks in it, plus a carried seed on
@@ -910,7 +917,7 @@ def _track_window_points(
 
     _sweep(False, seeds)
     late = {c: {T - 1 - first[c]: seeds[c][first[c]]} for c in cells if first[c] > 0}
-    if late:
+    if late and reverse_sweep:
         _sweep(True, late)
 
     peak = _gpu_peak_gib()

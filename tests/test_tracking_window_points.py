@@ -177,6 +177,25 @@ def test_late_first_click_is_its_own_group():
         assert (_cell(sh, 2)[t] == _mask(_b(t))).all()
 
 
+def test_reverse_false_keeps_only_the_frames_from_the_first_click():
+    frames = _movie(lambda t: [_a(t), _b(t)])
+    clicks = {1: [(0, 30.0, 20.0, 1)], 2: [(10, 90.0, 95.0, 1)]}
+    both = _track(fk.PointDemo(), frames, clicks)
+    demo = fk.PointDemo()
+    sh = _track(demo, frames, clicks, reverse=False)
+    assert [(p["sweep"], p["group_frame"], p["cells"]) for p in sh.init_trail] == [
+        ("forward", 0, [1]),
+        ("forward", 10, [2]),
+    ]
+    assert demo.propagations == [(1, 0, 30), (2, 10, 20)]  # no reverse state
+    assert not _cell(sh, 2)[:10].any()
+    # the forward sweep is that of the default call
+    assert (_cell(sh, 1) == _cell(both, 1)).all()
+    assert (sh.labels[10:] == both.labels[10:]).all()
+    assert sh.n_objects_per_frame == [1] * 10 + [2] * 20
+    assert sh.init_frame == 0
+
+
 def test_lost_cell_stays_empty_and_is_reported():
     # the disc of cell 6 is away on frames 12..17 and back from 18, with no new click
     frames = _movie(lambda t: [_a(t)] + ([_c(t)] if not 12 <= t < 18 else []))

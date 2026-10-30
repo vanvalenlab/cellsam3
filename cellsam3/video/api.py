@@ -11,7 +11,8 @@
 Without `cell_diameter` (or a preset) the diameter is measured from the frames by the same
 detector that tracks (`scale.estimate_diameter`); `cell_diameter=30` skips that step.
 `track_video(demo, frames, points=P, cell_diameter=30)` tracks only the cells clicked in `P`;
-`result.prompt_labels` maps each clicked cell to its labels.
+`result.prompt_labels` maps each clicked cell to its labels. `detect=True` (with a text prompt)
+tracks every cell the text prompt finds, plus the clicked cells.
 
 The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
 attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
@@ -126,6 +127,7 @@ def track_video(
     lineage: str | None = None,
     lineage_config: LineageConfig | None = None,
     points=None,
+    detect: bool = False,
     verbose: bool = True,
     **overrides,
 ) -> TrackedVideo:
@@ -151,24 +153,52 @@ def track_video(
     `points` are clicks: an `(N, 5)` array-like of `(cell, frame, y, x, label)`, or `(N, 4)`
     with label 1 (`cellsam3.read_points` reads them from a CSV file). `cell` is the user's id
     (an integer >= 1), `frame` counts after `limit_frames`, `y` and `x` are native pixels, and
-    label 1 is on the cell, 0 off it. Then only the clicked cells are tracked, forward from
-    each cell's first click and backward to frame 0, and `result.prompt_labels` maps each cell
-    to its labels (`sequence.run_sequence`). Each click is checked before any model call, and
-    a bad one raises `ValueError` naming its row. The routing (clicks that no window holds,
+    label 1 is on the cell, 0 off it. Then (without `detect`) only the clicked cells are
+    tracked, forward from each cell's first click and backward to frame 0, and
+    `result.prompt_labels` maps each cell to its labels (`sequence.run_sequence`). Each click
+    is checked before any model call, and a bad one raises `ValueError` naming its row. The routing (clicks that no window holds,
     named by cell and frame) and the window pool are checked when the windows are planned:
     after the diameter estimate, before tracking. The text prompt is needed only when the
     diameter is estimated; with `cell_diameter` (or a preset) `text_prompt` can be omitted.
 
+    `detect=True` with `points` keeps the text-prompt result and adds the clicked cells to it.
+    The text tracking runs to its final labels first, as without points (its own bridging and
+    gap fill). Then the clicked cells are tracked forward only, from their first click, and
+    merged onto these labels (`merge.merge_click_volume`): a clicked cell replaces the text
+    label that is the same cell (the masks agree, or one of its positive click points is on
+    the text label), and a cell that the detector missed is added. No bridging runs after the
+    merge, so a text label that no clicked mask touches keeps its masks (before the lineage
+    step; lineage can cut tracks differently). The frames before a cell's first click come
+    from the text labels. A clicked cell keeps the earlier frames of the first text label
+    that it replaces, under its own id (adoption), when that text label ends before the
+    cell's first frame and no other clicked cell replaced it before
+    (`report["prompts"]["per_cell"][cell]["adopted_text_track"]` gives the frames,
+    `why_not_adopted` the reason when there are none, `clipped` the clips of the cell's mask
+    on other cells). It needs the text prompt
+    (`text_prompt`, or a preset that implies one), also with `cell_diameter`.
+    `report["prompts"]["merge"]` has the merge's counters and `report["prompts"]["text_write"]`
+    the text tracking's assembly record. Without `points` it raises `ValueError`.
+
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
-    1000 frames of 1024 x 1024).
+    1000 frames of 1024 x 1024). `detect=True` holds three such volumes at the merge: the text
+    labels, the click labels and the result.
     """
     from cellsam3.video.config import prompt_for
     from cellsam3.video.frames import preprocess_grays, to_gray01
 
+    if detect and points is None:
+        raise ValueError(
+            "detect=True needs points: it adds the clicked cells to the text-prompt result"
+        )
     cfg = _resolve_config(preset, config, cell_diameter, text_prompt, overrides)
     if cfg.prompt is None:
         if preset is not None:
             prompt = prompt_for(preset)
+        elif detect:
+            raise ValueError(
+                "text_prompt ('wholecell' or 'nuclear') is required with detect=True: it "
+                "finds the cells that the clicks add to"
+            )
         elif points is not None and cfg.diameter > 0:
             prompt = None  # click-only at a known scale: no text detector call
         elif points is not None:
@@ -196,7 +226,16 @@ def track_video(
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
     ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
     result = _track(
-        demo, prepared, frames, cfg, prompt, ckpt, lineage_config, verbose, points
+        demo,
+        prepared,
+        frames,
+        cfg,
+        prompt,
+        ckpt,
+        lineage_config,
+        verbose,
+        points,
+        detect,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -251,12 +290,14 @@ def _track(
     lineage_config,
     verbose,
     points=None,
+    detect=False,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
     `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
     the images the lineage node features read (the folder runner reads them from the files, as
-    stored). `points` makes the run click-only (`sequence.run_sequence`).
+    stored). `points` makes the run click-only, and with `detect` adds the clicked cells to the
+    text-prompt result (`sequence.run_sequence`).
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
 
@@ -264,7 +305,7 @@ def _track(
     prepare_model(demo, cfg)
     # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
     labels, rows, report = run_sequence(
-        demo, prepared, cfg, prompt, verbose=verbose, points=points
+        demo, prepared, cfg, prompt, verbose=verbose, points=points, detect=detect
     )
     clicked = "prompts" in report
     if lineage_ckpt:
@@ -296,8 +337,11 @@ def _label_probes(labels) -> list:
 
     The lineage step relabels the volume in place and moves no pixel: a mother track cut at a
     division continues under a new label. Reading the probes again after it gives each old
-    label's new label on every frame. A click-only volume is mostly background, so only its
-    nonzero pixels are sorted.
+    label's new label on every frame. Only the nonzero pixels are sorted, which is cheap for a
+    click-only volume (mostly background). With `detect=True` the volume holds every text track
+    too, so this is one sort of all the foreground pixels of each frame: about 40 ms for a
+    1024 x 1024 frame with 30% foreground (one CPU core, measured 2026-10-29), so about 40 s
+    for 1000 frames. The probes are small: two ints for each label on each frame.
     """
     out = []
     for lab in labels:

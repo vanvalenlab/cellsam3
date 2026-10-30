@@ -19,6 +19,7 @@ from cellsam3.video.fit import (
     frames_per_pass,
     gpu_budget_gib,  # also re-exported: it lived here before fit.py
 )
+from cellsam3.video.merge import NOT_ADOPTED_NO_MATCH, merge_click_volume
 from cellsam3.video.prompts import route, validate_points
 from cellsam3.video.scale import MISSING_DIAMETER_HINT
 from cellsam3.video.stitch import stitch
@@ -210,6 +211,7 @@ def run_sequence(
     prompt: str | None,
     verbose: bool = True,
     points=None,
+    detect: bool = False,
 ):
     """Track preprocessed frames with a built model -> `(labels, rows, report)`.
 
@@ -230,13 +232,42 @@ def run_sequence(
     with another.
 
     `points` (clicks `(cell, frame, y, x[, label])` in native pixels, checked by
-    `prompts.validate_points`) makes the run click-only: the clicks are routed to the windows
-    (`prompts.route`), only the windows that got a click are tracked
+    `prompts.validate_points`) without `detect` makes the run click-only: the clicks are
+    routed to the windows (`prompts.route`), only the windows that got a click are tracked
     (`windowtrack.track_window_points`), and only the clicked cells come out
     (`_assemble_points`). `prompt` is not used then and can be None. The guards, the GPU fit
     and the out-of-memory retry are those of the text path. `report["prompts"]` says where
     each cell went and which labels it got (`_prompts_report`).
+
+    `detect=True` (with `points` and the text `prompt`) keeps the text path's result and adds
+    the clicked cells to it. The text path runs to its final labels first, exactly as without
+    points (`_text_labels`: its own bridging and fill). The click path then runs its forward
+    sweep only, so the frames before a cell's first click come from the text labels
+    (`_track_point_windows` says why). `_assemble_detect` merges the clicked cells onto the
+    text labels and makes the final labels with no bridging. A text track that no clicked
+    mask touches thus keeps its masks (before the lineage step; lineage can cut tracks
+    differently). The merge gets the text labels' runs and the positive clicks (in cell
+    numbers): a clicked cell takes the text label under its click point on a click frame.
+    The label store guard counts the three `(T, H, W)` int32 volumes of the merge too (the
+    text labels, the click labels and the output). `report["write"]` is the final assembly, `report["prompts"]["text_write"]` the text
+    path's (what `report["write"]` holds without points), `report["prompts"]["sweeps"]` is
+    "forward", `report["prompts"]["merge"]` holds the merge's counters in the user's cell ids
+    (`_merge_report`), `per_cell[cell]["adopted_text_track"]` the `[first, last]` frames that
+    the cell adopted from a text label (None when it adopted none, and
+    `per_cell[cell]["why_not_adopted"]` says why), `per_cell[cell]["clipped"]` the number of
+    clips of the cell's mask (one for each frame and text label),
+    `report["seconds"]["text_assemble"]` the text path's stitch and assembly (not in
+    `track`), and each `report["fit"]["oom_retries"]` entry has `path`: "text" or "click".
     """
+    if detect and points is None:
+        raise ValueError(
+            "detect=True needs points: it adds the clicked cells to the text-prompt result"
+        )
+    if detect and prompt is None:
+        raise ValueError(
+            "detect=True needs the text prompt ('wholecell' or 'nuclear'): it finds the "
+            "cells that the clicks add to"
+        )
     cfg.validate()
     if cfg.diameter <= 0:
         # a config may carry 0 ("estimate"), but only the callers estimate; tracking at a
@@ -254,7 +285,8 @@ def run_sequence(
     else:
         points = validate_points(points, len(frames), (H, W))
         print(
-            f"  points: {len(points)} clicks on {len(np.unique(points[:, 0]))} cells  "
+            (f"  prompt={prompt!r} + " if detect else "  ")
+            + f"points: {len(points)} clicks on {len(np.unique(points[:, 0]))} cells  "
             f"{H}x{W}  {len(frames)} frames",
             flush=True,
         )
@@ -262,7 +294,7 @@ def run_sequence(
     d_native = float(cfg.diameter)
     plan = plan_windows(H, W, d_native, target=cfg.target, overlap=cfg.overlap)
     routing = None if points is None else route(points, plan, d_native)
-    # Click-only mode tracks the cells as 1..N in id order (number k + 1 is `cell_ids[k]`), and
+    # The click path tracks the cells as 1..N in id order (number k + 1 is `cell_ids[k]`), and
     # the report maps them back: a user's id can be any size, and the canvases are int32 arrays
     # indexed by id (2**32 + 5 would wrap onto cell 5). `route` sees the user's ids, so its
     # errors name them.
@@ -278,18 +310,30 @@ def run_sequence(
                 f"pool max_num_objects={cfg.max_num_objects}; raise max_num_objects or "
                 "click fewer cells"
             )
-    # click-only mode tracks, and so stores, only the windows that got a click
-    n_store = plan.n_windows if routing is None else len(routing.per_window)
+    # click-only mode tracks, and so stores, only the windows that got a click; detect mode
+    # stores all windows (its click windows come after the text windows are freed) and also
+    # holds three label volumes on the host at the merge: the text labels, the click labels
+    # and the output
+    n_store = plan.n_windows if routing is None or detect else len(routing.per_window)
     store_gib = n_store * len(frames) * plan.side**2 * 2 / 2**30
+    volumes_gib = 3 * len(frames) * H * W * 4 / 2**30 if detect else 0.0
     print(
         f"  d_native={d_native:.1f}  side={plan.side}  windows={plan.n_windows}"
-        + ("" if routing is None else f" ({n_store} with clicks)")
-        + f"  apparent={plan.apparent_diam:.1f}  label store {store_gib:.2f} GiB",
+        + ("" if routing is None else f" ({len(routing.per_window)} with clicks)")
+        + f"  apparent={plan.apparent_diam:.1f}  label store {store_gib:.2f} GiB"
+        + (f" + {volumes_gib:.2f} GiB for the three merge volumes" if detect else ""),
         flush=True,
     )
-    if store_gib > cfg.max_store_gib:
+    if store_gib + volumes_gib > cfg.max_store_gib:
+        what = (
+            f"{store_gib:.1f} GiB"
+            if not detect
+            else f"{store_gib + volumes_gib:.1f} GiB ({store_gib:.1f} GiB of windows + "
+            f"{volumes_gib:.1f} GiB for the text, click and output label volumes of "
+            "detect=True)"
+        )
         raise MemoryError(
-            f"label store {store_gib:.1f} GiB exceeds max_store_gib {cfg.max_store_gib}"
+            f"label store {what} exceeds max_store_gib {cfg.max_store_gib}"
         )
 
     budget = gpu_budget_gib(cfg)
@@ -337,24 +381,80 @@ def run_sequence(
     # pool-cap warnings logged before window 0 (e.g. by a diameter probe in this process) must
     # not be charged to window 0, where they would force a needless capped re-track
     drain_cap_counter()
+    shape = (len(frames), H, W)
+    t_text = 0.0  # detect: the text path's stitch and assembly, between the two tracking steps
     try:
-        if routing is None:
+        if routing is None or detect:
             shards, capped_windows = _track_windows(
                 demo, frames, plan, prompt, cfg, fit_info, verbose
             )
-        else:
-            shards = _track_point_windows(
-                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose
+        if detect:
+            _tag_retries(fit_info, "text")
+            # the text path runs to its final labels, and its windows' stores are freed,
+            # before the click windows are tracked
+            t_text = time.time()
+            text_labels, text_rows, text_stats, audit = _text_labels(
+                shards, plan, shape, cfg, d_native, verbose
             )
+            windows = _windows_report(shards, capped_windows)
+            del shards
+            t_text = time.time() - t_text
+        if routing is not None:
+            shards = _track_point_windows(
+                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect
+            )
+        if detect:
+            _tag_retries(fit_info, "click")
     finally:
         demo.max_num_objects = built_pool
     t_track = time.time()
 
-    if routing is not None:
+    if routing is None:
+        labels, rows, stats, audit = _text_labels(
+            shards, plan, shape, cfg, d_native, verbose
+        )
+        windows = _windows_report(shards, capped_windows)
+    elif detect:
+        clicks, click_conflicts = _volume(
+            _point_canvases(shards, plan, len(frames), cfg), shape
+        )
+        # the merge reads the clicks in cell numbers, as the click volume holds them
+        number = {c: k for k, c in enumerate(cell_ids, start=1)}
+        cell_points = points.copy()
+        cell_points[:, 0] = [number[int(c)] for c in points[:, 0]]
+        labels, rows, stats, merge_stats = _assemble_detect(
+            text_labels,
+            clicks,
+            click_conflicts,
+            len(cell_ids),
+            cfg,
+            verbose,
+            runs={lab: (b, e) for lab, b, e, _ in text_rows.tolist()},
+            points=cell_points,
+        )
+        del text_labels, clicks
+    else:
         labels, rows, stats = _assemble_points(shards, plan, len(frames), cfg, verbose)
+
+    if routing is not None:
         prompts = _prompts_report(
             points, routing, shards, rows, stats.pop("labels_of_id"), cell_ids
         )
+        if detect:
+            prompts["sweeps"] = "forward"
+            prompts["text_write"] = text_stats
+            prompts["merge"] = _merge_report(merge_stats, cell_ids)
+            for k, c in enumerate(cell_ids, start=1):
+                adopted = merge_stats["adopted"].get(k)
+                prompts["per_cell"][c]["adopted_text_track"] = adopted
+                prompts["per_cell"][c]["why_not_adopted"] = (
+                    None
+                    if adopted is not None
+                    else merge_stats["not_adopted"].get(k, NOT_ADOPTED_NO_MATCH)
+                )
+                prompts["per_cell"][c]["clipped"] = merge_stats["clipped_per_cell"].get(
+                    k, 0
+                )
         missing = [c for c, v in prompts["per_cell"].items() if not v["labels"]]
         if missing:
             print(
@@ -362,48 +462,130 @@ def run_sequence(
                 "any frame (report['prompts']['per_cell'])",
                 flush=True,
             )
-        report = {
-            "native": [H, W],
-            "frames": len(frames),
-            "prompt": None,  # click-only: no text prompt reaches the tracker
-            "plan": plan.to_dict(),
-            "write": stats,
-            "prompts": prompts,
-            "seconds": {
-                "track": round(t_track - t_start, 1),
-                "assemble": round(time.time() - t_track, 1),
-            },
-        }
-        if fit_info is not None:
-            report["fit"] = fit_info
-        return labels, rows, report
 
-    labels_map, audit = stitch(
-        shards, iou_thresh=cfg.stitch_iou, min_coobs=cfg.min_coobs, verbose=verbose
-    )
-    labels, rows, stats = assemble_labels(
-        assemble(
-            shards,
-            labels_map,
-            plan,
-            len(frames),
-            min_area=cfg.min_area,
-            owner_hysteresis=cfg.owner_hysteresis,
-            min_area_canvas=cfg.min_area_canvas,
-        ),
-        (len(frames), H, W),
+    report = {
+        "native": [H, W],
+        "frames": len(frames),
+        # click-only: no text prompt reaches the tracker
+        "prompt": None if routing is not None and not detect else prompt,
+        "plan": plan.to_dict(),
+    }
+    if routing is None or detect:
+        report["stitch"] = audit
+    report["write"] = stats
+    if routing is None or detect:
+        report.update(windows)
+    if routing is not None:
+        report["prompts"] = prompts
+    report["seconds"] = {"track": round(t_track - t_start - t_text, 1)}
+    if detect:
+        report["seconds"]["text_assemble"] = round(t_text, 1)
+    report["seconds"]["assemble"] = round(time.time() - t_track, 1)
+    if fit_info is not None:
+        report["fit"] = fit_info
+    return labels, rows, report
+
+
+def _text_labels(shards, plan, shape, cfg, d_native, verbose):
+    """The text path's windows to its final labels -> `(labels, rows, stats, stitch audit)`.
+
+    Stitch and `assemble` (`_text_canvases`), then `_assemble_text`. A run without points
+    returns this result (lineage comes after, in `api._track`); `detect=True` merges the
+    clicked cells onto these labels (`_assemble_detect`).
+    """
+    canvases, audit = _text_canvases(shards, plan, shape[0], cfg, verbose)
+    return (*_assemble_text(canvases, shape, cfg, d_native, verbose), audit)
+
+
+def _assemble_text(canvases, shape, cfg, d_native, verbose):
+    """The text path's `assemble_labels` -> `(labels, rows, stats)`: tracks that end and
+    start within `bridge_max_gap` frames and `bridge_max_move` cell diameters per frame of gap
+    are bridged, and every gap inside one id is filled."""
+    return assemble_labels(
+        canvases,
+        shape,
         bridge_max_gap=cfg.bridge_max_gap,
         bridge_max_move=cfg.bridge_max_move * d_native,
         verbose=verbose,
     )
 
-    report = {
-        "native": [H, W],
-        "frames": len(frames),
-        "prompt": prompt,
-        "plan": plan.to_dict(),
-        "stitch": audit,
-        "write": stats,
+
+def _assemble_detect(
+    text_labels,
+    clicks,
+    click_conflicts,
+    n_cells,
+    cfg,
+    verbose,
+    *,
+    runs=None,
+    points=None,
+):
+    """The clicked cells merged onto the text path's final labels -> `(labels, rows, stats,
+    merge stats)` of `detect=True`.
+
+    `text_labels` is the label volume of `_text_labels`, so the text path's bridges and fills
+    are made before any click: a cell's history that the text path joined is one text label.
+    `clicks` is the click volume (cell numbers 1..`n_cells`) and `click_conflicts` its seam
+    conflicts per frame (`_volume`). `merge.merge_click_volume` merges the clicks onto the
+    text labels; `runs` (`{text label: (first, last)}`, from the text path's rows) and
+    `points` (the clicks in cell numbers) go to it. `assemble_labels` then makes the final
+    labels with no bridging: a bridge after the merge could join a piece that the merge cut
+    off (the part of a text label before a cell took it, a text label that got a new id, a
+    lost cell) to another cell. The only joins are the merge's adoptions (`join_ids`). A gap inside a clicked cell is filled only up
+    to `bridge_max_gap` frames, as in click-only mode. The text ids keep the fill of every
+    gap; a text label is one run of frames, so it has a gap only where a clicked mask covered
+    all of it without a match. The fill holds the label's last mask only on pixels that no
+    clicked mask holds, so it usually writes nothing (that mask is under the clicked mask
+    too), and the text label splits into two labels.
+    """
+    merged, merge_stats = merge_click_volume(
+        text_labels,
+        clicks,
+        iou_thresh=cfg.stitch_iou,
+        n_cells=n_cells,
+        runs=runs,
+        points=points,
+    )
+    labels, rows, stats = assemble_labels(
+        _seam_conflicts(merged, click_conflicts, merge_stats),
+        text_labels.shape,
+        bridge_max_gap=0,
+        bridge_max_move=0.0,
+        verbose=verbose,
+        fill_max_gap=cfg.bridge_max_gap,
+        fill_max_gap_ids=set(range(1, n_cells + 1)),
+        join_ids=merge_stats["join_ids"],
+        trace_ids=True,
+    )
+    return labels, rows, stats, merge_stats
+
+
+def _text_canvases(shards, plan, n_frames, cfg, verbose):
+    """The text path's windows stitched and assembled -> `(canvases, stitch audit)`.
+
+    `canvases` is the `assemble` generator over the global ids of `stitch`, with the area
+    floors and the owner hysteresis of `cfg`.
+    """
+    labels_map, audit = stitch(
+        shards, iou_thresh=cfg.stitch_iou, min_coobs=cfg.min_coobs, verbose=verbose
+    )
+    canvases = assemble(
+        shards,
+        labels_map,
+        plan,
+        n_frames,
+        min_area=cfg.min_area,
+        owner_hysteresis=cfg.owner_hysteresis,
+        min_area_canvas=cfg.min_area_canvas,
+    )
+    return canvases, audit
+
+
+def _windows_report(shards, capped_windows) -> dict:
+    """The per-window fields of a text-path report: windows cut short, started late, empty or
+    capped, the restarts and the median objects per frame."""
+    return {
         "windows_truncated": [
             {"index": s.index, "after_frame": s.truncated_at}
             for s in shards
@@ -424,14 +606,42 @@ def run_sequence(
         "objects_per_frame_median": float(
             np.median([np.median(s.n_objects_per_frame) for s in shards])
         ),
-        "seconds": {
-            "track": round(t_track - t_start, 1),
-            "assemble": round(time.time() - t_track, 1),
-        },
     }
+
+
+def _volume(canvases, shape) -> tuple[np.ndarray, np.ndarray]:
+    """`(t, canvas, conflicts)` canvases -> `(volume, conflicts per frame)`: the `(T, H, W)`
+    int32 volume that `merge.merge_click_volume` reads, and the seam conflicts of `assemble`,
+    which the volume cannot hold."""
+    vol = np.zeros(shape, "int32")
+    conflicts = np.zeros(shape[0], "int64")
+    for t, canvas, n in canvases:
+        vol[t] = canvas
+        conflicts[t] = n
+    return vol, conflicts
+
+
+def _seam_conflicts(merged, seam, stats):
+    """The merged canvases with each frame's conflicts set to `seam[t]`, the seam conflicts of
+    the click assembly.
+
+    So `report["write"]["total_conflict_px"]` counts seam conflicts, as on the text path: those
+    of the click windows (the text windows' are in `report["prompts"]["text_write"]`). The
+    merge's own conflicts (kept text pixels that a clicked cell took) are summed into
+    `stats["conflict_px"]`, complete after the last frame.
+    """
+    stats["conflict_px"] = 0
+    for t, canvas, conflicts in merged:
+        stats["conflict_px"] += int(conflicts)
+        yield t, canvas, int(seam[t])
+
+
+def _tag_retries(fit_info, path: str) -> None:
+    """Mark the out-of-memory retries recorded so far with `"path": path` ("text" or
+    "click"): with `detect=True` a text window and a click window can have the same index."""
     if fit_info is not None:
-        report["fit"] = fit_info
-    return labels, rows, report
+        for r in fit_info["oom_retries"]:
+            r.setdefault("path", path)
 
 
 def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> bool:
@@ -526,7 +736,9 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
     return shards, capped_windows
 
 
-def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose):
+def _track_point_windows(
+    demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect=False
+):
     """Track the windows of `plan` that got a click -> shards, in window order.
 
     The windows track cell `cell_ids[k]` as cell `k + 1`, so their ids, `local_to_obj` and
@@ -534,7 +746,10 @@ def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, v
     `fit_info` None (auto_fit off) tracks each window once as configured; otherwise a window
     that runs out of GPU memory is retried with shorter passes. There is no capped re-track: a
     window's pool holds only its clicked cells, and `track_window_points` refuses a window with
-    more of them than the pool.
+    more of them than the pool. `detect=True` runs the forward sweep only: the text path has
+    the frames before a cell's first click, and in that mode a clicked cell is mostly one that
+    the detector misses, often just born, so a backward sweep would follow it into its mother
+    and the merge would give the mother's text track the cell's id.
     """
     number = {c: k for k, c in enumerate(cell_ids, start=1)}
     kw = dict(
@@ -543,6 +758,8 @@ def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, v
         verbose=verbose,
         user_ids=dict(enumerate(cell_ids, start=1)),
     )
+    if detect:
+        kw["reverse"] = False
     shards = []
     for i in sorted(routing.per_window):
         w = plan.windows[i]
@@ -567,31 +784,38 @@ def _track_point_windows(demo, frames, plan, routing, cell_ids, cfg, fit_info, v
     return shards
 
 
-def _assemble_points(shards, plan, n_frames, cfg, verbose):
-    """The label volume of a click-only run -> `(labels, rows, stats)` of `assemble_labels`.
+def _point_canvases(shards, plan, n_frames, cfg):
+    """The click windows assembled -> the `assemble` generator of canvases of cell numbers.
 
     There is no stitch: local id `k + 1` of every window is the cell number `local_to_obj[k]`
     (1..N, see `run_sequence`), so a cell that two windows track is one global id, and
     `assemble` takes it from the window where it is most interior, as on the text path. No
     clicked cell is dropped for its size (both area floors 0): the user asked for that cell.
-    `assemble_labels` never joins two ids, and it holds a gap inside one cell open only up to
-    `bridge_max_gap` frames; a longer gap splits the cell into two labels, because the last
-    mask of a lost cell is not a track. `stats["labels_of_id"]` maps each cell number to its
-    labels.
     """
     labels_map = {
         (s.index, k + 1): cell for s in shards for k, cell in enumerate(s.local_to_obj)
     }
+    return assemble(
+        shards,
+        labels_map,
+        plan,
+        n_frames,
+        min_area=0,
+        owner_hysteresis=cfg.owner_hysteresis,
+        min_area_canvas=0,
+    )
+
+
+def _assemble_points(shards, plan, n_frames, cfg, verbose):
+    """The label volume of a click-only run -> `(labels, rows, stats)` of `assemble_labels`.
+
+    The canvases are `_point_canvases`. `assemble_labels` never joins two ids, and it holds a
+    gap inside one cell open only up to `bridge_max_gap` frames; a longer gap splits the cell
+    into two labels, because the last mask of a lost cell is not a track.
+    `stats["labels_of_id"]` maps each cell number to its labels.
+    """
     return assemble_labels(
-        assemble(
-            shards,
-            labels_map,
-            plan,
-            n_frames,
-            min_area=0,
-            owner_hysteresis=cfg.owner_hysteresis,
-            min_area_canvas=0,
-        ),
+        _point_canvases(shards, plan, n_frames, cfg),
         (n_frames, plan.native_h, plan.native_w),
         bridge_max_gap=0,
         bridge_max_move=0.0,
@@ -602,7 +826,8 @@ def _assemble_points(shards, plan, n_frames, cfg, verbose):
 
 
 def _prompts_report(points, routing, shards, rows, labels_of_id, cell_ids) -> dict:
-    """`report["prompts"]` of a click-only run, in the user's cell ids.
+    """`report["prompts"]` of a run with clicks, in the user's cell ids (`run_sequence` adds
+    `merge` with `detect=True`).
 
     `cells` and `clicks` count the input; `windows` maps each tracked window to its cells and
     `routing_fallback` lists the click groups that no window held half a cell from every seam
@@ -656,3 +881,22 @@ def _prompts_report(points, routing, shards, rows, labels_of_id, cell_ids) -> di
         "per_cell": per_cell,
         "passes": passes,
     }
+
+
+def _merge_report(stats, cell_ids) -> dict:
+    """`report["prompts"]["merge"]`: the counters of `merge.merge_click_volume` in the user's
+    cell ids.
+
+    The merge holds cell numbers (number `k + 1` is `cell_ids[k]`): `handed_over` (the cells
+    that a text track continued after a loss) and `cells_added` list user ids; the other
+    entries are counts. The merge's internal ids (`offset`, the text ids of `handed_over` and
+    `join_ids`) are left out: no output shows them, as the output labels are renumbered.
+    `adopted` and `not_adopted` go to `per_cell[cell]["adopted_text_track"]` and
+    `per_cell[cell]["why_not_adopted"]` (`run_sequence`).
+    """
+    user = dict(enumerate(cell_ids, start=1))
+    out = {k: stats[k] for k in ("auto_dropped", "auto_split", "clipped", "hand_overs")}
+    out["handed_over"] = sorted(user[c] for c in stats["handed_over"])
+    out["cells_added"] = [user[c] for c in stats["cells_added"]]
+    out["conflict_px"] = stats["conflict_px"]
+    return out

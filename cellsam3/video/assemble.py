@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -192,7 +193,9 @@ def assemble_labels(
     verbose: bool = True,
     *,
     fill_max_gap: int | None = None,
+    fill_max_gap_ids: set | None = None,
     trace_ids: bool = False,
+    join_ids: Mapping | None = None,
 ):
     """Canvases -> `(labels, rows, stats)`: a CTC-valid label volume and its track table.
 
@@ -207,9 +210,20 @@ def assemble_labels(
 
     `fill_max_gap` limits that fill: a gap inside one (bridged) id is held open only when it is
     at most that many frames long, and a longer gap stays empty and splits the id into two
-    labels. `None` fills every gap. `trace_ids=True` adds `stats["labels_of_id"]`, a map from
-    each id (the root id after bridging, else the canvas id) to its labels in time order, so a
-    caller can tell which labels came from one id. Keys and labels are plain ints.
+    labels. `None` fills every gap. `fill_max_gap_ids` are the ids (root ids after bridging)
+    that `fill_max_gap` applies to; the other ids are filled across every gap. `None` applies
+    it to every id. `detect=True` limits the fill of the clicked cells only, as in click-only
+    mode (the last mask of a lost cell is not a track), and keeps the text path's fill for the
+    text labels. `trace_ids=True` adds `stats["labels_of_id"]`, a map from each id (the root id
+    after bridging, else the canvas id) to its labels in time order, so a caller can tell which
+    labels came from one id. Keys and labels are plain ints.
+    `join_ids` `{id: target}` gives all frames of an id to the target id before the bridging
+    (a join that does not depend on the centroids): `detect=True` gives the text label that a
+    clicked cell takes first to that cell (merge "adoption"). The caller makes sure that the
+    two ids are never on the same frame (the target would hold two masks there); a target
+    that is also a key raises `ValueError`. After the join the target is one id for the
+    bridging, the fill and `labels_of_id`. It is read only after the last canvas, so the merge
+    fills it while this function reads the canvases. `None` joins nothing.
 
     The canvases are read once and kept in `labels`; the later passes rewrite it in place, so
     the volume is the only per-pixel state.
@@ -229,9 +243,23 @@ def assemble_labels(
         total_conflicts += conflicts
         n_assembled += 1
 
+    remap = {g: g for g in frames_of}
+    if join_ids:
+        if not join_ids.keys().isdisjoint(join_ids.values()):
+            raise ValueError("join_ids: a target id is also joined to another id")
+        for g, new in join_ids.items():
+            if g not in frames_of or g == new:
+                continue
+            remap[g] = new
+            ts, cur = frames_of.pop(g), frames_of.get(new)
+            if cur is None or ts[0] < cur[0]:
+                first_c[new] = first_c[g]
+            if cur is None or ts[-1] > cur[-1]:
+                last_c[new] = last_c[g]
+            frames_of[new] = sorted({*(cur or ()), *ts})
+
     # bridge fragments across short gaps
     n_bridged = 0
-    remap = {g: g for g in frames_of}
     if bridge_max_gap > 0 and bridge_max_move > 0 and frames_of:
         spans = {
             g: {
@@ -242,10 +270,11 @@ def assemble_labels(
             }
             for g, ts in frames_of.items()
         }
-        remap, n_bridged = bridge_gaps(spans, bridge_max_gap, bridge_max_move)
+        joined, n_bridged = bridge_gaps(spans, bridge_max_gap, bridge_max_move)
+        remap = {g: joined.get(r, r) for g, r in remap.items()}
         merged = {}
         for g, ts in frames_of.items():
-            merged.setdefault(remap[g], []).extend(ts)
+            merged.setdefault(joined.get(g, g), []).extend(ts)
         frames_of = {g: sorted(set(ts)) for g, ts in merged.items()}
 
     remap_arr = np.zeros(max_id + 1, "int32")
@@ -255,7 +284,9 @@ def assemble_labels(
     # ids whose bridged span covers each frame: what the fill may hold open
     active_by_frame = {}
     for g, ts in frames_of.items():
-        if fill_max_gap is None:
+        if fill_max_gap is None or (
+            fill_max_gap_ids is not None and g not in fill_max_gap_ids
+        ):
             spans_to_hold = [(ts[0], ts[-1])]
         else:
             # present frames, plus each gap short enough to fill

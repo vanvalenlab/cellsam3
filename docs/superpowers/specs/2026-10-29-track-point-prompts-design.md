@@ -278,23 +278,90 @@ clicked cells. The quality against text mode is recorded, not gated. (Gate check
 `track_video(..., points=P, detect=True)` (CLI `--detect`). `text_prompt` is required. Default
 `detect=False`, so PR 2 does not change PR 1 results.
 
-1. Run the text path as today: shards, stitch, `assemble` -> auto canvases.
-2. Run the click path (Part 1) -> click canvases, cell ids.
+Design change 2026-10-29 (user decision, after the PR 2 final review): the clicks merge onto
+the FINISHED text-only result. The text path runs to its final labels exactly as text-only
+mode does (its own bridging and gap fill); after the merge no bridging runs. So bridging never
+sees a merge drop or split (two earlier fix waves found bridges that put two cells in one
+label), a text history the text path joined by a bridge is one label before the click, and
+every text track that no click touches is unchanged by construction.
+
+1. Run the text path to its final labels: shards, stitch, `assemble`, `assemble_labels` with
+   the text path's bridging and fill, exactly as `points=None` (no lineage yet) -> a text label
+   volume. The "auto tracks" of step 3 are these final text labels.
+2. Run the click path (Part 1) -> click canvases, cell ids, with the forward sweep only. The
+   frames before a cell's first click come from the text path. (Ruling 2026-10-29, Task 8
+   review: in detect mode the clicked cells are mostly cells the detector misses, often just
+   born; a backward sweep from a newborn cell follows it into its mother before the division,
+   and the merge then replaces the mother's text track with the daughter's id. For a cell
+   clicked on its first missed frame, the frames before the click are covered by the text path
+   anyway. To cover earlier frames of a cell the detector also missed there, click it on an
+   earlier frame.)
 3. Merge per frame, before `assemble_labels`:
-   - An auto track whose mask on frame `t` has IoU >= `stitch_iou` with a clicked cell's mask
-     on frame `t` is the same cell on that frame: its mask is dropped on that frame.
-   - Clicked masks are pasted on top: their pixels win.
+   - Each clicked cell has at most one matched auto track per frame, and each auto track
+     matches at most one cell (one to one). The match of cell `c` on frame `t`: the auto
+     track that was its match on frame `t - 1`, while the clicked mask covers at least half of
+     it (also when the IoU falls because the clicked mask grew over a neighbour); else, on a
+     frame where the cell has a positive click, the text label under a positive click point
+     that no other cell has matched (the user pointed at it: a badly segmented or too small
+     text mask of the clicked cell is still that cell); else the auto track with the best
+     IoU >= `stitch_iou` that no other cell has matched. (Ruling 2026-10-29, PR 2 final review
+     #2, I3: else a small text mask inside a clicked cell cut a ring out of it and the cell was
+     reported as "not found by the detector".) A matched
+     auto track is the same cell on that frame: its mask is dropped. Other auto tracks that
+     the clicked mask touches are not dropped; they go to the clip rule below. A track handed
+     over to a cell (below) counts as matched to that cell. (Rulings 2026-10-29, Task 6
+     concern and review: else the clip rule cuts a cell off its own pixels, or the leak of a
+     cell over a sister of the same size drops the sister.)
+   - Clicked masks are pasted on top: their pixels win, with one exception. Where a clicked
+     mask covers at least half of an auto mask that it did not match on that frame, that
+     text label's whole run is at least 3 frames long (the merge reads finished text labels,
+     so the run is known; ruling 2026-10-29, PR 2 final review #2, I2: "present on 3 earlier
+     frames" left a new text label unprotected on its first 3 frames), and that auto mask is at least a
+     quarter of the cell's size (the larger of the area of the cell's matched auto mask on that
+     frame and half the clicked mask's area), the auto pixels stay and the clicked mask
+     is clipped there: the clicked mask has grown over another cell. Each clip is counted.
+     "An auto mask that it did not match" includes a text mask that ANOTHER clicked cell
+     matched, but only when the clipping cell has a match of its own on that frame: the
+     clipped pixels stay empty (they are the clipping cell's own clicked pixels, so the other
+     cell's clicked mask does not hold them, and the matched text mask is dropped). (Ruling 2026-10-29, PR 2 final fix wave #2: else a leak painted over a
+     sister whose text label the click point had given to her; the guard keeps the case "one
+     text label holds two clicked cells" from losing the second cell.)
+     (A detector fragment is smaller than that; a leak several times the cell's size still
+     protects a neighbour.) (Ruling 2026-10-29: the PR 1 gate showed a clicked
+     mask growing over a sister cell; without this rule PR 2 would paste the leak over the
+     detector's correct track of the sister. This applies also to an auto track that was
+     handed over to a clicked cell, see below.)
    - An auto track that loses frames this way and appears again later gets a new id from that
      frame, so one auto id never holds two cells.
    - Hand-over: when a clicked cell is lost (its last frame `e`), the auto track that matched
-     it on frame `e` continues under the cell's id after `e`, until it ends.
+     it on frame `e` continues under the cell's id after `e`, until it ends. This applies at
+     the start of every gap in the click track, not only after its last frame: during a gap
+     the matched auto track carries the cell's id until the click track comes back (then the
+     normal match rule applies) or the auto track ends. A hand-over also ends on a frame where
+     the handed-over track matches (IoU >= `stitch_iou`) another clicked cell present on that
+     frame: the auto track has switched to that cell, and the click is the authority; normal
+     matching applies from that frame. "Matches" means the matching rule above gives the
+     track to that other cell (its `t - 1` match is tried first, so a neighbour whose mask
+     only grows over the handed-over track keeps its own match, and the hand-over continues).
+     (Ruling 2026-10-29, Task 6 concern:
+     else the cell shows under a new auto id during the gap.)
    - Auto ids are offset above the largest cell id.
-4. `assemble_labels` as in the text path (joins and fills allowed for auto ids), with a new
-   `no_bridge_ids` argument: the clicked cell ids are never joined across a gap (my call; the
-   hand-over in step 3 already continues a lost cell). Lineage as in the text path.
+4. Final assembly of the merged canvases: `assemble_labels` with NO bridging
+   (`bridge_max_gap=0`). Adoption: the final text label that a clicked cell takes first (its
+   first match) gives its frames before that match to the cell's id (a join before the fill),
+   when that text label ends before the cell's first frame; else the cell stays split and the
+   report says so. The report lists the adopted text label per cell. A gap inside a clicked cell
+   is filled only when it is at most `bridge_max_gap` frames long, as in click-only mode (the
+   per-id fill limit `fill_max_gap_ids`); text labels keep the unlimited fill. They are final
+   CTC runs and a text label that returns after a drop already has a new id, so a text label
+   has a gap only where a clicked mask hid all of it on some frame without matching it; the
+   fill then holds it where no clicked pixel is. Lineage
+   runs after this, as in the text path. The `no_bridge_ids` mechanism of the earlier version is
+   removed (no bridging runs after the merge). (Earlier rulings 2026-10-29 kept for the record:
+   adoption, from the PR 2 final review; the clicked cells' fill limit, from the Task 7 review.)
 
-Memory: two label volumes on the host (`T x H x W x 4` bytes each); the store guard counts
-both.
+Memory: three label volumes on the host at the peak (`T x H x W x 4` bytes each: the text
+labels, the click canvases, the merged output); the store guard counts them.
 
 ### Tests (PR 2)
 
@@ -304,12 +371,32 @@ tracks far from clicks are unchanged.
 
 ### Real-model gate (PR 2)
 
-HeLa/01, text plus clicks: clicks on the GT cells of frame 0 that the text run misses, and on
-10 cells that it finds. Gate: every missed clicked cell is in the output; no frame has two
-labels that overlap by more than 10% of the smaller mask at a clicked cell; every auto track
-that never touches a clicked cell has the same masks as in the text-only run (matched one to
-one, IoU 1.0 on every frame; the label numbers can differ, because `assemble_labels`
-renumbers).
+HeLa/01, one model load, the same scoring as PR 1 (TRA identity, ST masks, a label "covers" a
+cell when it covers at least half of the cell's TRA marker). Runs: (0) text only; (A) text plus
+clicks on the GT cells that the text run misses (a cell is missed on frame t when no text
+label covers it; click each such cell once, on its first missed frame; if fewer than 3 are
+missed on any frame, record that and use the 3 cells with the lowest text fraction instead)
+and on 10 cells that the text run finds on frame 0; (B) text plus the PR 1 run-3 clicks (frame
+45, the cells alive from before frame 35 to after frame 55), where click-only mode leaked.
+
+Gate (amended 2026-10-29; the first version asked for two overlapping labels, which a label
+image cannot hold):
+
+- runs complete; every clicked cell has at least one label in `prompt_labels`;
+- run A: every clicked missed cell is covered by its own label on its click frame;
+- runs A and B: pixel merges (an output label on a frame that covers two GT cells, clicked or
+  not) are no more than in run 0;
+- run A: every run-0 track that no clicked cell's mask touches on any frame has the same masks
+  in run A (matched one to one, IoU 1.0 on every frame; label numbers can differ).
+
+Recorded, not gated: per clicked cell, the fraction of GT frames covered and the IoU, against
+run 0 and against PR 1's click-only runs; the merge counters (`auto_dropped`, `auto_split`,
+`handed_over`, `clipped`, `cells_added`); neighbour losses (cell-frames of unclicked GT cells
+that run 0 covers and the run does not; frames where a clicked cell's label covers half of
+another GT cell's marker, also outside the clicked cell's GT life); the merges in A and B that
+are not in run 0 (the set, not only the count); a second text-only run as a determinism
+control for the untouched-track check. The 10 found cells of run A exclude GT ancestors of the
+missed cells. (Amended 2026-10-29 after the Task 8 review.)
 
 ## Docs
 

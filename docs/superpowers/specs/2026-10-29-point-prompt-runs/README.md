@@ -63,6 +63,48 @@ label that covers the cell's TRA marker on the click frame.
   fraction covers the backward sweep. One cell was found again after a gap inside a pass.
 - No click needed the routing fallback.
 
+## PR 2 gate, job 5691029 (code `294c591`, the PR 2 head's code)
+
+`scripts/verify_point_prompts.py --pr 2` on a frozen `git archive` of `294c591`; 23:10 min.
+Detect mode merges the clicks onto the finished text-only result (spec "Part 2", design change
+2026-10-29), clicks track forward only. Files: `gate_pr2_5691029_summary.json`,
+`gate_pr2_5691029_runA_selection.json`. Runs: 0 text only; 0b text only again (determinism
+control); A text plus clicks on the 28 cells run 0 misses (each on its first missed frame) and
+10 cells run 0 finds on frame 0 (not ancestors of the missed cells); B text plus PR 1 run 3's
+clicks (frame 45, 35 cells).
+
+| gate check (spec, "Real-model gate (PR 2)") | result |
+|---|---|
+| runs 0, A, B complete; every clicked cell has a label | PASS (38/38, 35/35) |
+| run A every missed clicked cell covered by its own label on its click frame | **FAIL**: 26 of 28 |
+| runs A and B pixel merges <= run 0 (7) | **FAIL**: run A 9, run B 7 |
+| run A every run-0 track that no click touches is unchanged | PASS: 191 of 191 identical (run B: 176 of 176) |
+
+Determinism control: run 0b equals run 0 (223 of 223 tracks, 0 px). Neighbour losses
+(cell-frames run 0 covers and the run does not): 0 in A, 0 in B.
+
+Causes of the two failures, both in the click masks, not in the merge:
+
+- Cells 366 (frame 12) and 373 (frame 91): the cell's own clicked label covers 0.377 and 0.206
+  of its TRA marker; SAM 3.1's click mask is smaller than the cell. No text label holds the rest.
+- Run A's 3 new merges (frames 53-55, GT 371 and 372, one label): the click mask of 372 grows
+  over 371, and no text label is on 371 on those frames, so nothing can clip it. The other 6
+  merges equal run 0's (run A also removes one of run 0's 7).
+
+Earlier runs of this gate (jobs 5688522 on `c48d7ac`) failed the same two checks with more
+merges (A 12, B 10); the final review traced 6 of them to the clip's old "3 earlier frames"
+condition and one to a click on a small text mask, and fixed both (spec rulings I2 and I3).
+Ruling 2026-10-29 (controller, PR 1 precedent): the checks stay as written and are recorded as
+failed; `docs/DEPLOYMENT.md` "Limits" states both behaviours.
+
+Quality (recorded): run A's 38 clicked cells, fraction of GT frames covered, mean 0.873 against
+0.339 for run 0 on the same cells (median 1.0 against 0.0); per cell, clicks better 26, text
+better 1, tie 11; median IoU 0.825 (run 0: 0.941 on the frames it covers). Run B (cells the
+text run already finds): mean fraction 0.951 (run 0: 0.909), IoU 0.911; against PR 1's
+click-only run 3: 31 ties, 1 better, 3 worse. GPU peak: text 33.8 GiB, click passes 8.0 GiB.
+Merge counters (run A): 720 text masks dropped, 16 splits, 44 clips, 7 hand-overs, 14 cells
+added.
+
 ## Earlier gate run, job 5679980 (code `e33061e`)
 
 `gate_5679980_summary.json`, with the first version of the gate checks (all passed). That
