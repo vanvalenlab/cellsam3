@@ -1,30 +1,23 @@
 {
   "source_repo": "vanvalenlab/cellsam3-training",
-  "source_commit": "ee6072d3",
-  "ported_on": "2026-10-07",
+  "source_commit": "4b413174",
+  "system": "CTC package v6 (the final system: graft detector, tracker, P5 lineage)",
+  "ported_on": "2026-11-29",
   "weights_included": false,
   "license_note": "Weights derive from Meta SAM 3; its license terms apply.",
   "checkpoints": {
-    "tracker": {
-      "file": "ckpt_final_step03500.pt",
-      "bytes": 3681350925,
-      "sha256": "6e1c9d20549ec55796bcf8b51ebee2c6ab8c78961c5b4707d660186c7d459e84",
-      "note": "Final-tier run (train+validation, 12,248 clips), step 3500, includes tracker.model.* weights. Passed as `--weights` to `track`.",
-      "used_by": [
-        "track"
-      ],
-      "load_video_model_kwarg": "detector"
-    },
-    "detector": {
-      "file": "soup_15_34.pt",
-      "bytes": 3489203611,
-      "sha256": "a3f0443cd9f0af5c1349a84b07fe84ba4fdce0d4c31ed60abf7f5d0a9725a6a8",
-      "note": "Weight average of epochs 15-34. Passed as `--backbone-ckpt` to `track` and `--checkpoint` to `segment`.",
+    "weights": {
+      "file": "ckpt_l140_graft_Ffinal.pt",
+      "format": "tracker (keys detector.* and tracker.model.*)",
+      "sha256": null,
+      "sha256_prefix": "e280d8ab",
+      "sha256_suffix": "e79592",
+      "note": "Stage-2 detector F_final grafted into the final tracker. The full sha256 is in the v6 package SW/checkpoints.txt and is not yet copied here. Passed as `--weights` to `track` and as `--checkpoint` to `segment` (load_model maps the detector.* keys to the image model). The older soup_15_34.pt (image format) still loads in `segment`.",
       "used_by": [
         "segment",
         "track"
       ],
-      "load_video_model_kwarg": "backbone",
+      "load_video_model_kwarg": "weights",
       "load_model_arg": "path"
     },
     "sam3_multiplex": {
@@ -38,16 +31,20 @@
       "load_video_model_kwarg": "tracker"
     },
     "lineage": {
-      "file": "final_transformer/ckpt.pt",
-      "bias": -1.0,
-      "version": "v3 fold F",
-      "sha256": null,
-      "note": "Optional. Without it every track has parent 0.",
+      "file": "lineage_p5_final_vis_milp.pt",
+      "kind": "p4_vis_dag_milp_bundle",
+      "params_key": "a33373fa51cb",
+      "config": "lineage_p5.json",
+      "bias_split": 0.0,
+      "bias_clump": 0.0,
+      "version": "P5: VisDAGModelV4 15-member ensemble (the locked bundle lineage_p4_final_vis_milp.pt, renamed in v6)",
+      "sha256": "904140d4ee5c946ba15b782e616a5caf0b27b565a26cfcf135fd143b1623a363",
+      "note": "Optional. Without it every track has parent 0. sha256 of the locked bundle, as pinned at the source commit.",
       "used_by": [
         "track"
       ],
       "load_video_model_kwarg": "lineage"
     }
   },
-  "naming_note": "Manifest keys name the training role; load_video_model kwargs name the slot in the deployed graph. They differ: see load_video_model_kwarg."
+  "naming_note": "Manifest keys name the training role; load_video_model kwargs name the slot in the deployed graph. See load_video_model_kwarg. load_video_model(detector=...) is the old name of weights=; backbone= is optional."
 }

@@ -1,9 +1,13 @@
 """Build the SAM 3.1 multiplex predictor and load the cell-adapted weights.
 
 Loading order: (1) build the stock SAM 3.1 predictor from the tracker checkpoint, (2) grow the
-detector query bank to the size the cell checkpoint was trained with and copy the cell
-backbone and detector head over it, (3) load the full detector state dict (strict) over the
-result.
+detector query bank to the size the cell checkpoint was trained with and, when a backbone
+checkpoint is given, copy the cell backbone and detector head over it, (3) load the full
+detector state dict (strict) over the result.
+
+Step (3) overwrites every tensor of step (2), so the only effect of the backbone checkpoint is
+the query count. Without it, the query count comes from the detector-slot checkpoint
+(`detector.transformer.decoder.query_embed.weight`).
 """
 
 from __future__ import annotations
@@ -187,9 +191,27 @@ def load_detector_weights(demo, ckpt: str) -> None:
     demo.load_state_dict(sd, strict=True)
 
 
+#: key of the detector query bank in a tracker-format (detector-slot) checkpoint
+QUERY_KEY = "detector.transformer.decoder.query_embed.weight"
+
+
+def detector_query_count(ckpt: str) -> int:
+    """Row count of the query bank in a detector-slot checkpoint (memory-mapped read)."""
+    obj = torch.load(ckpt, map_location="cpu", weights_only=False, mmap=True)
+    sd = obj.get("model_state_dict", obj) if isinstance(obj, dict) else None
+    w = sd.get(QUERY_KEY) if isinstance(sd, dict) else None
+    if w is None:
+        raise ValueError(f"{ckpt}: no {QUERY_KEY} (not a tracker-format checkpoint?)")
+    return int(w.shape[0])
+
+
 def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = False):
-    """Build the full tracking model and return the predictor's `model` (the "demo")."""
-    for name in ("detector", "backbone", "tracker"):
+    """Build the full tracking model and return the predictor's `model` (the "demo").
+
+    `weights.detector` (the detector-slot checkpoint) and `weights.tracker` are required;
+    `weights.backbone` is optional (see the module docstring).
+    """
+    for name in ("detector", "tracker"):
         path = getattr(weights, name)
         if not path:
             raise ValueError(f"weights.{name} is required")
@@ -198,12 +220,16 @@ def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = Fa
         weights.tracker, max_num_objects=max_num_objects, use_fa3=use_fa3
     )
     demo = predictor.model
-    rep = overlay_cell_weights(demo, weights.backbone)
-    print(
-        f"  cell weights: {rep['total_overlaid']} tensors overlaid "
-        f"({rep['per_group']}), queries {rep.get('queries')}",
-        flush=True,
-    )
+    if weights.backbone:
+        rep = overlay_cell_weights(demo, weights.backbone)
+        print(
+            f"  cell weights: {rep['total_overlaid']} tensors overlaid "
+            f"({rep['per_group']}), queries {rep.get('queries')}",
+            flush=True,
+        )
+    else:
+        q = grow_queries(demo, detector_query_count(weights.detector))
+        print(f"  queries {q}", flush=True)
     load_detector_weights(demo, weights.detector)
     print(f"  detector weights <- {weights.detector}", flush=True)
     return demo

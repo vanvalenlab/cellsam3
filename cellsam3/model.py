@@ -141,6 +141,34 @@ def _extract_state_dict(checkpoint: dict) -> dict:
     return sd
 
 
+def tracker_to_image_state_dict(state_dict: dict) -> dict:
+    """Map a tracker-format state dict to image-model keys; return others unchanged.
+
+    A tracker-format checkpoint (the detector slot of the video model, e.g.
+    ``ckpt_l140_graft_Ffinal.pt``) holds the detector under ``detector.*`` and the tracker
+    under ``tracker.*``. This is the inverse of ``cellsam3.video.model._ROUTES``: each
+    ``detector.<root>...`` key whose root is routed there becomes ``<root>...``. All other
+    keys (the tracker) are dropped. A state dict without ``detector.*`` keys is returned as is.
+    """
+    from cellsam3.video.model import _ROUTES
+
+    if not any(k.startswith("detector.") for k in state_dict):
+        return state_dict
+    routes = [(dst + src, src) for src, _group, dst in _ROUTES]
+    out = {}
+    for k, v in state_dict.items():
+        for tracker_prefix, image_prefix in routes:
+            if k.startswith(tracker_prefix):
+                out[image_prefix + k[len(tracker_prefix) :]] = v
+                break
+    logger.info(
+        "tracker-format checkpoint: %d detector tensors mapped, %d other tensors dropped",
+        len(out),
+        len(state_dict) - len(out),
+    )
+    return out
+
+
 def _query_count(state_dict: dict, default: int = 200) -> int:
     w = state_dict.get("transformer.decoder.query_embed.weight")
     return int(w.shape[0]) if w is not None else default
@@ -174,7 +202,9 @@ def load_model(
 
     Args:
         checkpoint: Path to a ``.pt`` file with a ``model_state_dict`` entry or a bare
-            state dict.
+            state dict, in image-model format (e.g. ``soup_15_34.pt``) or in tracker format
+            (``detector.*`` keys, e.g. ``ckpt_l140_graft_Ffinal.pt``; see
+            ``tracker_to_image_state_dict``).
         device: Torch device for the model.
         patches: Runtime patches, applied before the model is built. ``"fa3"`` enables
             FlashAttention 3 and skips itself on GPUs older than sm_90.
@@ -193,7 +223,7 @@ def load_model(
     from sam3.model_builder import build_sam3_image_model
 
     ckpt = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
-    state_dict = _extract_state_dict(ckpt)
+    state_dict = tracker_to_image_state_dict(_extract_state_dict(ckpt))
     nq = num_queries or _query_count(state_dict)
 
     model = build_sam3_image_model(

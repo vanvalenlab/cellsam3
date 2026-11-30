@@ -77,22 +77,37 @@ class TrackedVideo:
 
 
 def load_video_model(
-    detector: str,
-    backbone: str,
-    tracker: str,
+    weights: str | None = None,
+    tracker: str | None = None,
     lineage: str | None = None,
+    *,
+    backbone: str | None = None,
+    detector: str | None = None,
     max_num_objects: int = 768,
     use_fa3: bool = False,
 ):
     """Build the tracking model from its checkpoints (see `cellsam3.video.model.build_model`).
 
-    `lineage` is the optional lineage scorer checkpoint; it is stored on the returned model as
+    `weights` is the detector-slot checkpoint (tracker format, keys `detector.*` and
+    `tracker.model.*`, e.g. `ckpt_l140_graft_Ffinal.pt`); `detector=` is the old name of the
+    same argument. `tracker` is the stock SAM 3.1 multiplex checkpoint. `backbone` (optional)
+    is an image-format cell checkpoint overlaid first; the strict load of `weights` overwrites
+    all of it, so it only sets the query count, which otherwise comes from `weights`.
+    `lineage` is the optional lineage checkpoint; it is stored on the returned model as
     `lineage_ckpt`, and `track_video` then adds parent links. Requires SAM 3 and a CUDA GPU.
     """
     from cellsam3.video.model import build_model
 
+    if detector is not None:
+        if weights is not None and str(weights) != str(detector):
+            raise ValueError("pass weights= or its old name detector=, not both")
+        weights = detector
+    if not weights:
+        raise ValueError("weights (the detector-slot checkpoint) is required")
+    if not tracker:
+        raise ValueError("tracker (the SAM 3.1 multiplex checkpoint) is required")
     demo = build_model(
-        Weights(detector=detector, backbone=backbone, tracker=tracker),
+        Weights(detector=weights, backbone=backbone, tracker=tracker),
         max_num_objects=max_num_objects,
         use_fa3=use_fa3,
     )
