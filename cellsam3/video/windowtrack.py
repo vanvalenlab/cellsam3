@@ -39,6 +39,9 @@ class Shard:
     truncated_at: int | None = None  # last frame with masks if the window ended early
     init_trail: list = field(default_factory=list)
     obj_to_local: dict = field(default_factory=dict)
+    # [T, side, side] uint16 kept detections per frame (`detections.DetRecorder`); None = not
+    # recorded (not "the detector found nothing")
+    dets: np.ndarray | None = None
 
     @property
     def n_local(self) -> int:
@@ -207,8 +210,14 @@ def track_window(
     seam_iou: float = 0.1,
     reseed_every: int = 0,
     verbose: bool = True,
+    record_detections: bool = False,
 ) -> Shard:
-    """Track one window across the whole sequence as one SAM 3.1 video, under `torch.no_grad()`."""
+    """Track one window across the whole sequence as one SAM 3.1 video, under `torch.no_grad()`.
+
+    `record_detections` installs the detection recorder on `demo` (once, `detections.install`)
+    and stores the window's kept detections in `Shard.dets`. It only reads the detector's
+    outputs: the labels are the same with and without it.
+    """
     import torch
 
     with torch.no_grad():
@@ -224,6 +233,7 @@ def track_window(
             seam_iou,
             reseed_every,
             verbose,
+            record_detections,
         )
 
 
@@ -239,6 +249,7 @@ def _track_window(
     seam_iou,
     reseed_every,
     verbose,
+    record_detections=False,
 ) -> Shard:
     """Implementation of `track_window`.
 
@@ -260,6 +271,16 @@ def _track_window(
 
     pils = [Image.fromarray(read(f, win)) for f in frames]
     T = len(frames)
+
+    # Arm the detection recorder for THIS pass: a re-track of the window (capped re-track, OOM
+    # retry) calls this function again, and `set_window` resets the buffer, so the recorded
+    # detections belong to the pass that produced `labels` (reference `track.py:408-415`).
+    rec = None
+    if record_detections:
+        from cellsam3.video.detections import install as _install_recorder
+
+        rec = _install_recorder(demo)
+        rec.set_window(index, win.side, T)
 
     gen = first_out = None
     init_frame = 0
@@ -438,6 +459,8 @@ def _track_window(
             overlap_pixels=0,
             init_frame=None,
             init_trail=init_trail,
+            # the init candidates did run the detector on their own frames: keep what it saw
+            dets=rec.drain() if rec is not None else None,
         )
 
     labels = np.zeros((T, win.side, win.side), "uint16")
@@ -650,6 +673,7 @@ def _track_window(
         truncated_at=truncated[0],
         init_trail=init_trail,
         obj_to_local=dict(obj_to_local),
+        dets=rec.drain() if rec is not None else None,
     )
 
 

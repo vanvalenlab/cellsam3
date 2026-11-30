@@ -212,6 +212,7 @@ def run_sequence(
     verbose: bool = True,
     points=None,
     detect: bool = False,
+    capture: dict | None = None,
 ):
     """Track preprocessed frames with a built model -> `(labels, rows, report)`.
 
@@ -258,6 +259,17 @@ def run_sequence(
     clips of the cell's mask (one for each frame and text label),
     `report["seconds"]["text_assemble"]` the text path's stitch and assembly (not in
     `track`), and each `report["fit"]["oom_retries"]` entry has `path`: "text" or "click".
+
+    `cfg.save_detections` (the default) records the detector's kept detections of every text
+    window (`detections.DetRecorder`, in `Shard.dets`); the click windows record none. The
+    tracks are the same with and without it; the label store guard counts the detections as a
+    second store. `capture`, a dict given by the caller, receives the side outputs that the
+    return values do not carry: `capture["plan"]` (the `SeqPlan`), `capture["shards"]` (the
+    text windows' `Shard`s in window order, for `detections.write_shard_npz`) and
+    `capture["detections"]` (`[(Window, dets)]` in the same order, for
+    `detections.detection_maps`; None when detections were not recorded). Without points
+    `capture["shards"]` and `capture["detections"]` are those of the run; in click-only mode
+    both are empty lists.
     """
     if detect and points is None:
         raise ValueError(
@@ -316,11 +328,17 @@ def run_sequence(
     # and the output
     n_store = plan.n_windows if routing is None or detect else len(routing.per_window)
     store_gib = n_store * len(frames) * plan.side**2 * 2 / 2**30
+    # the detections are a second [T, side, side] uint16 volume per text window (reference
+    # `track.py:2505-2510`)
+    record = bool(cfg.save_detections) and (routing is None or detect)
+    if record:
+        store_gib *= 2
+    store_kind = "label store (with detections)" if record else "label store"
     volumes_gib = 3 * len(frames) * H * W * 4 / 2**30 if detect else 0.0
     print(
         f"  d_native={d_native:.1f}  side={plan.side}  windows={plan.n_windows}"
         + ("" if routing is None else f" ({len(routing.per_window)} with clicks)")
-        + f"  apparent={plan.apparent_diam:.1f}  label store {store_gib:.2f} GiB"
+        + f"  apparent={plan.apparent_diam:.1f}  {store_kind} {store_gib:.2f} GiB"
         + (f" + {volumes_gib:.2f} GiB for the three merge volumes" if detect else ""),
         flush=True,
     )
@@ -333,7 +351,7 @@ def run_sequence(
             "detect=True)"
         )
         raise MemoryError(
-            f"label store {what} exceeds max_store_gib {cfg.max_store_gib}"
+            f"{store_kind} {what} exceeds max_store_gib {cfg.max_store_gib}"
         )
 
     budget = gpu_budget_gib(cfg)
@@ -383,11 +401,26 @@ def run_sequence(
     drain_cap_counter()
     shape = (len(frames), H, W)
     t_text = 0.0  # detect: the text path's stitch and assembly, between the two tracking steps
+    if capture is not None:
+        capture.update(plan=plan, shards=[], detections=[])
+    if record:
+        from cellsam3.video.detections import install as install_recorder
+
+        install_recorder(demo)
+        print(
+            "  detection recorder on: the kept detections of every frame are kept per window",
+            flush=True,
+        )
     try:
         if routing is None or detect:
             shards, capped_windows = _track_windows(
-                demo, frames, plan, prompt, cfg, fit_info, verbose
+                demo, frames, plan, prompt, cfg, fit_info, verbose, record
             )
+            if capture is not None:
+                capture["shards"] = list(shards)
+                capture["detections"] = (
+                    [(s.window, s.dets) for s in shards] if record else None
+                )
         if detect:
             _tag_retries(fit_info, "text")
             # the text path runs to its final labels, and its windows' stores are freed,
@@ -657,8 +690,10 @@ def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> 
     )
 
 
-def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
+def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose, record=False):
     """Track every window of `plan` -> `(shards, capped window indices)`.
+
+    `record` records each window's kept detections (`track_window(record_detections=True)`).
 
     `fit_info` None (auto_fit off) tracks each window once as configured; otherwise every pass
     goes through `_track_window_with_retry`, which records its retries in `fit_info`. A capped
@@ -672,6 +707,8 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
         reseed_every=cfg.reseed_every,
         verbose=verbose,
     )
+    if record:
+        kw["record_detections"] = True
 
     def track(w, i, chunk_frames):
         if fit_info is None:
@@ -732,6 +769,19 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose):
                     flush=True,
                 )
                 capped_windows.append(i)
+        if record and verbose:
+            ds = demo._det_recorder.window_stats()
+            print(
+                f"    win {i:3d} detections: {ds['calls']} detector calls, "
+                f"{ds['frames']} of {len(frames)} frames recorded, "
+                f"{ds['kept_in']} kept detections painted into {ds['painted']} labels"
+                + (
+                    f", {ds['out_of_range']} calls outside the frame range"
+                    if ds["out_of_range"]
+                    else ""
+                ),
+                flush=True,
+            )
         shards.append(sh)
     return shards, capped_windows
 

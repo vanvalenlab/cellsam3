@@ -57,6 +57,9 @@ class TrackingConfig:
     min_area_canvas: int = 40  # area floor after windows are merged
     bridge_max_gap: int = 8  # join track fragments separated by <= N frames
     bridge_max_move: float = 0.5  # cell diameters per frame of gap
+    # record the detector's kept detections of every frame (text path) in `Shard.dets`, for the
+    # detection maps of the object step; doubles the host label store, never changes the tracks
+    save_detections: bool = True
 
     # --- guards ------------------------------------------------------------------------
     max_gpu_gib: float = 0.0  # 0 = 95% of the visible device
