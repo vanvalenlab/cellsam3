@@ -1,22 +1,39 @@
 r"""Command-line entry point for CellSAM3 inference.
 
-    cellsam3 segment IMAGE.tif --checkpoint soup_15_34.pt [--diameter 30] [-o OUT.npy|OUT.tif]
-    cellsam3 track SEQ_DIR RES_DIR --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-        --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage.pt] [--dataset NAME] \
+    cellsam3 segment IMAGE.tif --checkpoint ckpt_l140_graft_Ffinal.pt [--diameter 30] [-o OUT.npy|OUT.tif]
+    cellsam3 track SEQ_DIR RES_DIR --weights ckpt_l140_graft_Ffinal.pt \
+        --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage_p5_final_vis_milp.pt] \
+        [--dataset NAME] [--no-objects] [--df-no-det] [--points FILE.csv] [--detect]
+    cellsam3 track-movie MOVIE.tif OUT_DIR --weights ckpt_l140_graft_Ffinal.pt \
+        --tracker-ckpt sam3.1_multiplex.pt [--lineage-ckpt lineage_p5_final_vis_milp.pt] \
+        [--channel 0] [--diameter auto|F] [--prompt wholecell|nuclear] [--overlay] \
         [--points FILE.csv] [--detect]
-    cellsam3 track-movie MOVIE.tif OUT_DIR --weights ckpt_final_step03500.pt \
-        --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt [--channel 0] \
-        [--diameter auto|F] [--prompt wholecell|nuclear] [--overlay] [--points FILE.csv] [--detect]
     cellsam3 manifest
 
-`track` reads a CTC folder of t*.tif frames; `track-movie` reads one TIFF or .npy movie and writes
-OUT_DIR/RES (CTC), OUT_DIR/labels.tif, OUT_DIR/report.json and, with --overlay, an overlay movie.
+`segment` reads an image-format checkpoint (`soup_15_34.pt`) or a tracker-format one (the
+graft): it then uses the graft's detector. `track` reads a CTC folder of t*.tif frames;
+`track-movie` reads one TIFF or .npy movie and writes OUT_DIR/RES (CTC), OUT_DIR/labels.tif,
+OUT_DIR/report.json and, with --overlay, an overlay movie. Both tracking commands run the four
+stages of the v6 system: tracking, objects (detection fusion), the P5 lineage (with
+--lineage-ckpt) and the hybrid output (see `cellsam3.video.track_video`).
+
+Before numpy and torch load, this module sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2`
+unless they are set: the CPU settings that the reference lineage step runs with, so that the
+CPU lineage step gives the same numbers on different CPUs. The thread counts are not set (that
+would slow the tracking); the lineage model runs on one torch thread (`P4_BUNDLE_THREADS`,
+default 1), and on one BLAS thread when `threadpoolctl` is installed.
 
 Checkpoint names, sizes and checksums are listed in `deploy_manifest.json`; weights are not
 included in this repository.
 """
 
 from __future__ import annotations
+
+import os
+
+# before numpy / torch initialise MKL and oneDNN (see the module docstring)
+os.environ.setdefault("MKL_CBWR", "AVX2,STRICT")
+os.environ.setdefault("DNNL_MAX_CPU_ISA", "AVX2")
 
 import argparse
 import json

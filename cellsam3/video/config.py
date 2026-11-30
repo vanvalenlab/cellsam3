@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 #: Apparent cell diameter (pixels, in model space) that the detector was trained at.
 TARGET_DIAM = 80.0
@@ -12,14 +12,21 @@ MODEL_INPUT = 1008
 
 @dataclass(frozen=True)
 class Weights:
-    """Checkpoint files. All three are required to build the model."""
+    """Checkpoint files. `detector` and `tracker` are required to build the model.
 
-    detector: str | None = (
-        None  # full detector state dict, loaded over the overlaid model
-    )
-    backbone: str | None = None  # cell backbone (and detector head) checkpoint
+    v6 files: `detector` = `ckpt_l140_graft_Ffinal.pt` (tracker format: the detector and the
+    fine-tuned tracker in one file), `tracker` = `sam3.1_multiplex.pt`, `lineage` =
+    `lineage_p5_final_vis_milp.pt`.
+    """
+
+    # tracker-format state dict (keys `detector.*`, `tracker.model.*`), loaded strictly over
+    # the built model
+    detector: str | None = None
+    # optional image-format checkpoint overlaid first; the strict load of `detector`
+    # overwrites it, so it only sets the query count (default: from `detector`)
+    backbone: str | None = None
     tracker: str | None = None  # SAM 3.1 multiplex tracker checkpoint
-    lineage: str | None = None  # optional lineage scorer; enables parent links
+    lineage: str | None = None  # optional P5 lineage bundle; enables parent links
 
 
 @dataclass(frozen=True)
@@ -109,28 +116,6 @@ class TrackingConfig:
         return replace(self, **applied, user_set=self.user_set | frozenset(applied))
 
 
-@dataclass(frozen=True)
-class LineageConfig:
-    """Parent-link step. Candidate parameters must match the lineage checkpoint."""
-
-    bias: float = -1.0  # decode bias applied to the scorer's event logits
-    cand: dict = field(
-        default_factory=lambda: dict(
-            K=8,
-            adj_diam=5.0,
-            gap=2,
-            max_pairs=28,
-            min_area=20.0,
-            orphan=False,
-            ambig_window=2,
-            oracle_slack=2,
-        )
-    )
-    min_cycle: int = 2  # minimum frames between two divisions of one mother
-    solver: str = "milp"  # "milp" or "greedy"
-    time_limit: float = 60.0  # seconds per MILP solve
-
-
 # Per-dataset settings for the 2D Cell Tracking Challenge sets: diameter in pixels, tracker
 # pool size and chunking. "std" sets use the capped-window re-track; the two brightfield sets
 # with thousands of frames chunk every window.
@@ -171,7 +156,6 @@ def prompt_for(dataset_name: str) -> str:
 
 __all__ = [
     "TrackingConfig",
-    "LineageConfig",
     "Weights",
     "PRESETS",
     "preset",

@@ -55,7 +55,7 @@ cellsam3 = "cellsam3.cli:main"
 include = ["cellsam3*"]
 
 [tool.setuptools.package-data]
-cellsam3 = ["deploy_manifest.json"]
+cellsam3 = ["deploy_manifest.json", "video/lineage/lineage_p5.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

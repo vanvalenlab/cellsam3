@@ -11,7 +11,7 @@ import test_tracking_fakes as fk
 import tifffile
 from test_tracking_fakes import ImageDemo
 
-from cellsam3.video import LineageConfig, TrackingConfig, Weights, fit, track_video
+from cellsam3.video import TrackingConfig, Weights, fit, track_video
 from cellsam3.video.frames import preprocess_grays, to_gray01
 from cellsam3.video.run import track
 from cellsam3.video.sequence import (
@@ -311,7 +311,6 @@ def test_report_is_json_serialisable(frames):
         ImageDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False
     )
     json.dumps(rep, default=str)
-    assert LineageConfig().bias == -1.0
 
 
 # ------------------------------------------------------------------ array API -------------

@@ -218,9 +218,9 @@ def test_recording_does_not_change_the_golden_tracks(name):
 
     fr, masks, rows = golden(name)
     for on in (True, False):
-        cfg = TrackingConfig(**CFG, **CASES[name][1], save_detections=on)
+        cfg = TrackingConfig(**CFG, **CASES[name], save_detections=on)
         demo = DetDemo()
-        result = track_video(demo, fr, config=cfg, verbose=False)
+        result = track_video(demo, fr, config=cfg, objects=False, verbose=False)
         np.testing.assert_array_equal(result.labels, masks)
         np.testing.assert_array_equal(result.rows, rows)
         assert hasattr(demo, "_det_recorder") == on and demo.calls

@@ -2,6 +2,10 @@
 
 Run once at commit 19541dd (before the array API) with `python tests/make_golden_tracking.py`.
 `test_tracking_parity.py` checks that the array API reproduces these outputs exactly.
+
+This is the record of how the fixture was made; it does not run on later commits: the
+`tracking` package and `test_tracking_lineage.py` (its `tiny_ckpt`, a v3 lineage checkpoint,
+for the `blob_lineage` case) exist only at that commit. Do not regenerate the fixture.
 """
 
 import sys

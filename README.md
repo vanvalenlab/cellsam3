@@ -1,7 +1,8 @@
 # CellSAM3 (latest model, inference)
 
 CellSAM3 is SAM 3 fine-tuned for cell segmentation and tracking in microscopy images.
-This branch (`deploy-latest-model`) contains inference code for the latest model only.
+This branch (`deploy-latest-model`) contains inference code for the latest model only: the v6
+system (the graft detector, the SAM 3.1 tracker, detection fusion and the P5 lineage).
 The `public-release` branch is the full package: napari plugin, server and training.
 
 ## Quickstart
@@ -18,19 +19,24 @@ Track a movie:
 import cellsam3
 from cellsam3.video import load_video_model, track_video, write_ctc
 
-demo   = load_video_model(detector="ckpt_final_step03500.pt", backbone="soup_15_34.pt",
-                          tracker="sam3.1_multiplex.pt")
+demo   = load_video_model(weights="ckpt_l140_graft_Ffinal.pt", tracker="sam3.1_multiplex.pt",
+                          lineage="lineage_p5_final_vis_milp.pt")  # lineage is optional
 frames = cellsam3.read_movie("fov1.tiff", channel=0)               # (T, H, W)
 result = track_video(demo, frames, text_prompt="wholecell")        # result.labels: (T, H, W)
 write_ctc(result, "fov1_RES")
 ```
 
+`track_video` tracks the cells, fuses the tracks with the detections, finds the divisions with
+the lineage bundle, and checks the result with the CTC rules. Without the lineage bundle, every
+parent is 0. `objects=False` gives the tracker labels only (see
+[The four stages](docs/DEPLOYMENT.md#the-four-stages)).
+
 Or use one command. It writes `fov1_out/RES/` (CTC format), `fov1_out/labels.tif`,
 `fov1_out/report.json` and `fov1_out/overlay.mp4` (`overlay.gif` without the `overlay` extra):
 
 ```bash
-cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
-    --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
+cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_l140_graft_Ffinal.pt \
+    --tracker-ckpt sam3.1_multiplex.pt --lineage-ckpt lineage_p5_final_vis_milp.pt \
     --channel 0 --prompt wholecell --overlay
 ```
 
@@ -45,12 +51,13 @@ result.prompt_labels                                                    # {cell:
 ```
 
 Add `detect=True` and a text prompt (`--detect` on the command line) to track all the cells
-that the text prompt finds, plus the clicked cells.
+that the text prompt finds, plus the clicked cells. The click runs give the tracker labels:
+they do not run the detection fusion and the lineage.
 
 Segment one image:
 
 ```python
-model  = cellsam3.load_model("soup_15_34.pt")
+model  = cellsam3.load_model("ckpt_l140_graft_Ffinal.pt")          # the same detector; soup_15_34.pt also loads
 labels = cellsam3.segment(model, image, cell_diameter="auto")      # (H, W) int32
 ```
 

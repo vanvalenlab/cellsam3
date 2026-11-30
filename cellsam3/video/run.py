@@ -1,8 +1,15 @@
 """Track a CTC-format image sequence and write a CTC RES folder.
 
     python -m cellsam3.video.run --input DATA/Fluo-N2DL-HeLa/01 --output DATA/Fluo-N2DL-HeLa/01_RES \
-        --weights detector.pt --backbone-ckpt backbone.pt --tracker-ckpt sam3.1_multiplex.pt \
-        [--lineage-ckpt lineage.pt]
+        --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
+        [--lineage-ckpt lineage_p5_final_vis_milp.pt] [--no-objects] [--df-no-det]
+
+The run has the four stages of `cellsam3.video.track_video`: tracking (with the detections
+recorded), objects (detection maps, terminal-frame admission, plain detection fusion), the P5
+lineage (with `--lineage-ckpt`) and the hybrid output. `--no-objects` writes the tracker labels
+only; without `--lineage-ckpt` the output is the plain DF objects, every parent 0.
+`--df-no-det` fuses with all-zero detection maps (the v6 setting for BF-C2DL-HSC and
+BF-C2DL-MuSC). `--backbone-ckpt` is optional: the strict load of `--weights` overwrites it.
 
 `--dataset` selects the per-dataset preset (diameter, object pool, chunking) of the 2D Cell
 Tracking Challenge sets; for any other data pass `--prompt`, and the diameter is estimated from
@@ -14,13 +21,24 @@ file, and also write a label stack and, on request, an overlay movie. Both comma
 flags from the same `add_weight_args`, `add_config_args`, `add_points_args` and `add_run_args`;
 `--points FILE.csv` tracks only the clicked cells, and `--points FILE.csv --detect` also tracks
 the cells that the text prompt finds, with the clicked cells added to them (see `track_video`).
+The click-point runs skip the object stages and the lineage.
+
+Run as a script (`python -m cellsam3.video.run`), this module sets `MKL_CBWR=AVX2,STRICT` and
+`DNNL_MAX_CPU_ISA=AVX2` (unless set) before numpy and torch load, as `cellsam3` does
+(`cellsam3.cli`): the CPU settings of the reference lineage step.
 """
 
 from __future__ import annotations
 
+import os
+
+if __name__ == "__main__":
+    # before numpy / torch initialise MKL and oneDNN (see the module docstring)
+    os.environ.setdefault("MKL_CBWR", "AVX2,STRICT")
+    os.environ.setdefault("DNNL_MAX_CPU_ISA", "AVX2")
+
 import argparse
 import json
-import os
 import sys
 import time
 import traceback
@@ -29,7 +47,6 @@ from pathlib import Path
 
 from cellsam3.video.config import (
     PRESETS,
-    LineageConfig,
     TrackingConfig,
     Weights,
     preset,
@@ -37,7 +54,8 @@ from cellsam3.video.config import (
 
 
 class _RawFrames:
-    """The raw frame files, read on demand (the lineage step reads each frame once)."""
+    """The raw frame files, read on demand as float32 raw intensity (`frames.read_gray_raw`);
+    the object step reads each frame once."""
 
     def __init__(self, files):
         self.files = list(files)
@@ -46,9 +64,9 @@ class _RawFrames:
         return len(self.files)
 
     def __getitem__(self, t):
-        from cellsam3.video.frames import read_raw
+        from cellsam3.video.frames import read_gray_raw
 
-        return read_raw(self.files[t])
+        return read_gray_raw(self.files[t])
 
 
 def track(
@@ -56,20 +74,24 @@ def track(
     output_dir,
     weights: Weights,
     config: TrackingConfig,
-    lineage: LineageConfig | None = None,
+    lineage_config=None,
     *,
     dataset: str | None = None,
     demo=None,
     verbose: bool = True,
     points=None,
     detect: bool = False,
+    objects: bool = True,
+    df_no_det: bool = False,
 ) -> dict:
     """Track `input_dir` (a folder of `t*.tif` frames) and write the RES folder `output_dir`.
 
     The folder front end of `cellsam3.video.track_video`: frames are read from the files,
     tracked in memory and written with `write_ctc`, the mask numbers padded like the input
-    names. `weights.lineage` set -> parent links are added after tracking; unset -> every
-    track has parent 0. `demo` is an already-built model (see
+    names. `objects`, `df_no_det` and `lineage_config` are those of `track_video`; the P5
+    lineage bundle is `weights.lineage` (unset -> no lineage: plain DF objects, every parent 0).
+    The object stages read the raw `t*.tif` files in frame-number order as float32
+    (`frames.read_gray_raw`). `demo` is an already-built model (see
     `cellsam3.video.model.build_model`); it is built from `weights` when omitted. The prompt is
     `config.prompt`, else the one implied by `dataset` (default: the name of the input folder's
     parent). `config.diameter == 0` -> the diameter is estimated from the frames as in
@@ -78,7 +100,7 @@ def track(
     diameter is estimated. `detect=True` adds the clicked cells to the text-prompt result; it
     needs `points` and the prompt. Returns the run report.
     """
-    from cellsam3.video.api import _fill_diameter, _track, write_ctc
+    from cellsam3.video.api import _check_objects, _fill_diameter, _track, write_ctc
     from cellsam3.video.config import prompt_for
     from cellsam3.video.frames import (
         frame_number,
@@ -91,6 +113,7 @@ def track(
     config.validate()
     if detect and points is None:
         raise ValueError("detect=True needs points")
+    _check_objects(config, objects, points)
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     t0 = time.time()
     files = list_frames(input_dir)
@@ -113,7 +136,7 @@ def track(
 
         demo = build_model(weights, max_num_objects=config.max_num_objects)
     prepared = preprocess_grays([read_gray01(f) for f in track_files])
-    # the lineage step reads the raw files in frame-number order
+    # the object step reads the raw files in frame-number order
     raw = sorted(files, key=frame_number)
     raw = _RawFrames(raw[: config.limit_frames] if config.limit_frames else raw)
 
@@ -125,10 +148,12 @@ def track(
         config,
         prompt,
         weights.lineage,
-        lineage,
+        lineage_config,
         verbose,
         points,
         detect,
+        objects=objects,
+        df_no_det=df_no_det,
     )
     digits = max(3, len(track_files[0].stem) - 1)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -149,7 +174,7 @@ def track_movie(
     out_dir,
     weights: Weights,
     config: TrackingConfig,
-    lineage: LineageConfig | None = None,
+    lineage_config=None,
     *,
     channel: int | None = None,
     time_axis: str | None = None,
@@ -159,6 +184,8 @@ def track_movie(
     verbose: bool = True,
     points=None,
     detect: bool = False,
+    objects: bool = True,
+    df_no_det: bool = False,
 ) -> dict:
     """Track one movie file and write everything a user looks at into `out_dir`.
 
@@ -175,9 +202,12 @@ def track_movie(
     `points` are clicks as in `track_video`: only the clicked cells are tracked, the prompt is
     required only when the diameter is estimated, and the clicks are checked against the movie
     before the model is built. `detect=True` adds the clicked cells to the text-prompt result;
-    it needs `points` and the prompt. Returns the run report.
+    it needs `points` and the prompt. `objects`, `df_no_det` and `lineage_config` are those of
+    `track_video`, with the P5 bundle `weights.lineage`; the object stages read the movie's
+    frames as float32. Returns the run report.
     """
     from cellsam3.io import read_movie
+    from cellsam3.video.api import _check_objects
     from cellsam3.video.api import track_video, write_ctc
     from cellsam3.video.overlay import write_labels_tif, write_overlay
     from cellsam3.video.prompts import validate_points
@@ -192,6 +222,7 @@ def track_movie(
         )
     if not fps > 0:
         raise ValueError(f"fps must be > 0, got {fps!r}")
+    _check_objects(config, objects, points)
     out_dir = Path(out_dir)
     t0 = time.time()
     frames = read_movie(
@@ -210,7 +241,9 @@ def track_movie(
         config=config,
         text_prompt=config.prompt,
         lineage=weights.lineage,
-        lineage_config=lineage,
+        lineage_config=lineage_config,
+        objects=objects,
+        df_no_det=df_no_det,
         points=points,
         detect=detect,
         verbose=verbose,
@@ -265,22 +298,44 @@ def diameter_arg(text: str) -> float:
 
 
 def add_weight_args(g) -> None:
-    """The checkpoint flags, shared by `cellsam3 track` and `cellsam3 track-movie`."""
-    g.add_argument("--weights", required=True, help="detector checkpoint")
-    g.add_argument("--backbone-ckpt", required=True, help="cell backbone checkpoint")
+    """The checkpoint and object-stage flags, shared by `cellsam3 track` and
+    `cellsam3 track-movie`."""
+    g.add_argument(
+        "--weights",
+        required=True,
+        help="tracker-format weights with the detector (the v6 graft, "
+        "ckpt_l140_graft_Ffinal.pt)",
+    )
     g.add_argument(
         "--tracker-ckpt", required=True, help="SAM 3.1 multiplex tracker checkpoint"
     )
     g.add_argument(
-        "--lineage-ckpt",
+        "--backbone-ckpt",
         default=None,
-        help="lineage scorer checkpoint; enables parent links",
+        help="optional image-format checkpoint overlaid first; the strict load of --weights "
+        "overwrites it, so it only sets the query count (default: from --weights)",
     )
     g.add_argument(
-        "--lineage-bias",
-        type=float,
-        default=LineageConfig.bias,
-        help="decode bias for the lineage scorer (default %(default)s)",
+        "--lineage-ckpt",
+        default=None,
+        help="P5 lineage bundle (lineage_p5_final_vis_milp.pt); enables parent links",
+    )
+    g.add_argument(
+        "--lineage-config",
+        default=None,
+        help="lineage config JSON (default: the packaged lineage_p5.json)",
+    )
+    g.add_argument(
+        "--no-objects",
+        dest="objects",
+        action="store_false",
+        help="write the tracker labels only: no detection fusion, no lineage",
+    )
+    g.add_argument(
+        "--df-no-det",
+        action="store_true",
+        help="fuse with all-zero detection maps: no detection-only objects in the output "
+        "(the v6 setting for BF-C2DL-HSC and BF-C2DL-MuSC)",
     )
 
 
@@ -557,10 +612,12 @@ def main(argv=None, prog: str | None = None) -> int:
             a.output,
             weights_from_args(a),
             cfg,
-            LineageConfig(bias=a.lineage_bias),
+            a.lineage_config,
             dataset=dataset,
             points=points,
             detect=a.detect,
+            objects=a.objects,
+            df_no_det=a.df_no_det,
         )
         _write_report(a.report, cfg, report)
         return 0
@@ -585,7 +642,7 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
             a.output,
             weights_from_args(a),
             cfg,
-            LineageConfig(bias=a.lineage_bias),
+            a.lineage_config,
             channel=a.channel,
             time_axis=a.time_axis,
             overlay=a.overlay,
@@ -593,6 +650,8 @@ def main_movie(argv=None, prog: str | None = None, *, demo=None) -> int:
             demo=demo,
             points=points,
             detect=a.detect,
+            objects=a.objects,
+            df_no_det=a.df_no_det,
         )
         _write_report(a.report, cfg, report)
         return 0

@@ -1,9 +1,10 @@
 # Deploying the latest CellSAM3 model
 
 This package does inference only. It has two modes: segmentation of one image, and tracking of
-a movie with lineage. The source code comes from `vanvalenlab/cellsam3-training` at commit
-`ee6072d3` (see `cellsam3/deploy_manifest.json`). To refresh the code, port it again from a newer
-commit and update the manifest.
+a movie with lineage. It runs the v6 system (the system of CTC package v6): the graft detector,
+the fine-tuned SAM 3.1 tracker, the detection fusion and the P5 lineage. The source code comes
+from `vanvalenlab/cellsam3-training` at commit `4b413174` (see `cellsam3/deploy_manifest.json`).
+To refresh the code, port it again from a newer commit and update the manifest.
 
 ## Requirements
 
@@ -61,17 +62,31 @@ The `overlay` extra installs `imageio[ffmpeg]`. `write_overlay` and `cellsam3 tr
 
 ## Weights
 
-The manifest uses different names than the Python API. This table gives the mapping.
+Three files make the v6 system. This table gives the arguments that take them.
 
 | manifest key | file | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |
 |---|---|---|---|---|---|
-| `detector` | `soup_15_34.pt` | `path` | `backbone=` | `--checkpoint` | `--backbone-ckpt` |
-| `tracker` | `ckpt_final_step03500.pt` | - | `detector=` | - | `--weights` |
+| `weights` | `ckpt_l140_graft_Ffinal.pt` | `path` | `weights=` (old name `detector=`) | `--checkpoint` | `--weights` |
 | `sam3_multiplex` | `sam3.1_multiplex.pt` (gated, from `facebook/sam3.1`) | - | `tracker=` | - | `--tracker-ckpt` |
-| `lineage` (optional) | `final_transformer/ckpt.pt` | - | `lineage=` | - | `--lineage-ckpt` |
+| `lineage` (optional) | `lineage_p5_final_vis_milp.pt` | - | `lineage=` | - | `--lineage-ckpt` |
+| - (optional) | `soup_15_34.pt` (the older image model) | `path` | `backbone=` | `--checkpoint` | `--backbone-ckpt` |
 
-Note: the manifest key `detector` is the `backbone=` argument, and the manifest key `tracker` is
-the `detector=` argument. Use the file names to make sure that you give the correct file.
+- `ckpt_l140_graft_Ffinal.pt` is one file in tracker format (keys `detector.*` and
+  `tracker.model.*`): the stage-2 detector `F_final`, grafted into the final tracker. Tracking
+  loads it with one strict load. `load_model` (and `cellsam3 segment`) reads the same file: it
+  maps the `detector.*` keys to the image model, so segmentation uses the same detector as
+  tracking.
+- `backbone=` (`--backbone-ckpt`) is optional. If you give it, the model loads it first, then
+  the strict load of `weights=` replaces all of it. It sets only the size of the query bank.
+  Without it, the query bank gets its size from `weights=`.
+- `soup_15_34.pt` (image format) still loads in `load_model` and `cellsam3 segment`.
+- `lineage_p5_final_vis_milp.pt` is the P5 lineage bundle (15 models). Its `params_key`
+  (`a33373fa51cb`) must agree with the candidate settings of the lineage config
+  (`cellsam3/video/lineage/lineage_p5.json`, in the package). The package checks it before the
+  lineage runs.
+
+The sha256 values are in the manifest (`cellsam3 manifest`) and in the `SW/checkpoints.txt` file
+of the v6 package.
 
 ## Python API
 
@@ -80,7 +95,7 @@ the `detector=` argument. Use the file names to make sure that you give the corr
 ```python
 import cellsam3
 
-model  = cellsam3.load_model("soup_15_34.pt")
+model  = cellsam3.load_model("ckpt_l140_graft_Ffinal.pt")        # or soup_15_34.pt
 labels = cellsam3.segment(model, image, cell_diameter="auto")    # (H, W) int32
 ```
 
@@ -141,10 +156,9 @@ is a `.tif`, `.tiff` or `.npy` file.
 from cellsam3.video import load_video_model, track_video, write_ctc
 
 demo = load_video_model(
-    detector="ckpt_final_step03500.pt",
-    backbone="soup_15_34.pt",
+    weights="ckpt_l140_graft_Ffinal.pt",
     tracker="sam3.1_multiplex.pt",
-    lineage="lineage.pt",            # optional
+    lineage="lineage_p5_final_vis_milp.pt",   # optional
 )
 result = track_video(demo, frames, text_prompt="nuclear")   # or cell_diameter=30, or preset=NAME
 result.labels    # (T, H, W) int32, the ids stay the same across frames
@@ -158,8 +172,8 @@ The full signature is:
 
 ```python
 track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, config=None,
-            lineage=None, lineage_config=None, points=None, detect=False, verbose=True,
-            **overrides)
+            lineage=None, lineage_config=None, objects=True, df_no_det=False, points=None,
+            detect=False, verbose=True, **overrides)
 ```
 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
@@ -170,9 +184,14 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   `offload_state` and `auto_fit`.
 - A field that you set is final: the GPU fitter does not change it (see
   [Which GPU do I need](#which-gpu-do-i-need)).
-- Lineage runs when you give `lineage=` (a lineage checkpoint) to `track_video`, or when you
-  load `demo` with a `lineage` checkpoint. The `track_video` argument has priority. Without a
-  checkpoint, every track has parent 0. `lineage_config` is a `LineageConfig`.
+- The run has four stages (see [The four stages](#the-four-stages)). `objects=False` stops
+  after the tracking: the result is the tracker labels, and every track has parent 0.
+- The lineage stage runs when you give `lineage=` (the P5 bundle) to `track_video`, or when you
+  load `demo` with a `lineage` bundle. The `track_video` argument has priority. Without a
+  bundle, the result is the detection-fusion objects, and every track has parent 0.
+- `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
+  packaged `lineage_p5.json`.
+- `df_no_det=True` fuses with empty detection maps (see the stages below).
 - The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
   the run, the model gets its initial pool again.
 - `points` gives clicks. Then the function tracks only the clicked cells (see
@@ -184,6 +203,50 @@ Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 `Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
 `PhC-C2DH-U373`, `BF-C2DL-HSC` and `BF-C2DL-MuSC`. For other data, give `text_prompt`. The
 function then estimates the diameter, or you give `cell_diameter`.
+
+#### The four stages
+
+1. **Tracking.** The windowed SAM 3.1 tracker gives the tracker labels (TRK). During the
+   tracking, the package also records the detections that the detector keeps on each frame of
+   each window (`TrackingConfig.save_detections`, on by default). The recording does not
+   change the tracks.
+2. **Objects.** The detections of the windows become one detection map per frame (DET).
+   Terminal-frame admission adds DET objects to the last two frames of TRK (the term stack).
+   Plain detection fusion (DF) fuses TRK and DET on every frame.
+3. **Lineage.** On the term stack: the division candidates (a hypergraph with image crops),
+   the 15 models of the bundle (on the CPU, one thread), and the decode, which selects the
+   divisions and makes a legal CTC lineage.
+4. **Output.** The hybrid: the DF objects everywhere, and the term objects with the decoded
+   lineage at the division sites. The package checks the result with the CTC rules
+   (`objects.validate_ctc`). A FATAL problem raises `RuntimeError`.
+
+Stages 2 to 4 are `cellsam3.video.objects_and_lineage(trk, trk_rows, det, raw, bundle=...)`,
+for arrays that you already have. Some facts:
+
+- Without a lineage bundle, the output is the plain DF objects, and every parent is 0. On the
+  test sequences, this has the same objects and tracks as the hybrid with no division (only
+  the label numbers are different), so the package does not run the admission and the
+  hybrid then.
+- The decode is greedy. The v6 lineage config has `"solver": "highs"`, and the decode uses the
+  MILP solver only for `"milp"`. Thus v6 uses the greedy packer, not the HiGHS MILP that its
+  description names. The package keeps this, because it is the behaviour of v6. The decode
+  bias is the config's `event_bias` (0.0).
+- `df_no_det=True` (`--df-no-det`) gives empty detection maps to the plain DF and the hybrid.
+  The admission and the lineage use the real maps. Thus no object that only the detector
+  found goes into the output. v6 uses this for `BF-C2DL-HSC` and `BF-C2DL-MuSC`.
+- The object stages need the recorded detections. `objects=True` with
+  `save_detections=False` raises `ValueError` before the tracking.
+- The click runs (`points`, with or without `detect=True`) do not run stages 2 to 4: the
+  detection fusion replaces masks and changes every label, so the map from a clicked cell to
+  its labels has no value after it. Their result is the tracker labels, every parent 0.
+- `result.report["objects"]` holds the record of the stages (no arrays): the mode
+  (`hybrid`, `plain_df` or `skipped`), the admission, the DF, the lineage counts, the hybrid
+  counts, the CTC check and the times.
+- The lineage stage runs on the CPU. It sets torch to one thread (`P4_BUNDLE_THREADS`, default
+  1) and, when `threadpoolctl` is installed, BLAS to one thread, as v6 does. `cellsam3` (the
+  CLI) also sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` before numpy and torch
+  load, as v6 does, so that the CPU numbers are the same on different CPUs. In your own Python
+  process, set these two variables before you import numpy if you need that.
 
 #### Cell diameter
 
@@ -238,7 +301,9 @@ estimate_diameter(demo, frames, text_prompt, n_frames=2, verbose=True, *, prepar
   - Float frames are not changed if their maximum is 1.5 or less. Otherwise they are divided
     by 255, or by 65535 if the maximum is more than 255.
 - A frame with more than two dimensions causes a `ValueError`. Give one channel per frame.
-- The lineage step uses the raw frames, not the scaled frames, for its node features.
+- The object and lineage stages use the raw frames, not the scaled frames: each frame as
+  float32 (a 3-D frame is averaged over its last axis), with no normalisation. `cellsam3 track`
+  reads the `t*.tif` files again for this, in frame-number order.
 
 #### Output files
 
@@ -267,7 +332,10 @@ write_overlay(frames, result, "overlay.mp4")       # outlines and track ids on t
 #### Host memory
 
 `result.labels` holds the full volume in host memory. For example, 1000 frames of 1024 x 1024
-need approximately 4 GB as int32. The CLI has the same cost.
+need approximately 4 GB as int32. The CLI has the same cost. The object stages hold more
+volumes of the same size at the same time: the tracker labels, the detection maps, the raw
+frames (float32), the term stack, the plain DF and the hybrid. Plan for approximately five
+times the size of `result.labels`.
 
 For GPU memory, read [Which GPU do I need](#which-gpu-do-i-need).
 
@@ -360,8 +428,8 @@ cell,frame,y,x,label
   label after the gap.
 - The function never joins two cells into one track.
 - A cell that has no mask on any frame gets `[]`. The run prints a warning for it.
-- Lineage runs as with a text prompt, if you give a checkpoint. If lineage changes a label,
-  `result.prompt_labels` shows the new label.
+- The object and lineage stages do not run (see [The four stages](#the-four-stages)). The
+  result is the tracker labels, and every parent is 0, also when you give a lineage bundle.
 
 #### The report
 
@@ -386,9 +454,8 @@ strings, because JSON keys are strings.
 Give `--points FILE.csv` to `cellsam3 track` or `cellsam3 track-movie`:
 
 ```bash
-cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
-    --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
-    --channel 0 --diameter 23.3 --points clicks.csv
+cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_l140_graft_Ffinal.pt \
+    --tracker-ckpt sam3.1_multiplex.pt --channel 0 --diameter 23.3 --points clicks.csv
 ```
 
 `--prompt` is necessary only when the command estimates the diameter. The command writes the
@@ -418,8 +485,9 @@ labels: it joins the text tracks across short gaps and fills the gaps as in a ru
 points. Then it tracks the clicked cells as in click-only mode, but forward only: from the
 first click of each cell to the last frame. Then it merges the clicked cells onto the text
 labels, one frame at a time. After the merge, the function does not join tracks across gaps.
-Thus a text label that no clicked mask touches keeps the same masks as in a run without
-points, before lineage runs. Lineage can cut the tracks in a different way.
+Thus a text label that no clicked mask touches keeps the same masks as the tracker labels of
+a run without points. (A run without points then runs the object stages, which change the
+masks and the labels; this mode does not.)
 
 The function does not track a clicked cell backward in this mode. With `detect=True` you
 usually click the cells that the text tracking misses, and many of these cells have just
@@ -486,7 +554,8 @@ The merge has these rules:
   not match it. The fill holds the last mask of the text label only on pixels that no other
   label holds. Usually the clicked mask also covers these pixels. Then the fill writes
   nothing, and the text label splits into two labels.
-- Lineage runs on all tracks, as in a run without points.
+- The object and lineage stages do not run: the result is the merged tracker labels, and
+  every parent is 0.
 
 `result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
 the others) and the `prompts` fields of click-only mode. `report["write"]` is the record of
@@ -558,8 +627,8 @@ otherwise.
   longer than `bridge_max_gap` frames. With `detect=True`, the frames on which a text label
   continues the cell are not part of the gap.
 - In click-only mode there are no daughter cells: the tracker starts no new track. The track
-  of a clicked cell ends when the cell divides, and lineage normally finds no parents. With
-  `detect=True`, the text tracks find the daughter cells as in a run without points.
+  of a clicked cell ends when the cell divides. With `detect=True`, the text tracks find the
+  daughter cells as in a run without points. The click runs give no parent links.
 - The mask of a clicked cell can grow over an adjacent cell, most often a sister cell soon
   after a division. The ids do not merge, but on those frames one label covers two cells. On
   `Fluo-N2DL-HeLa/01` this occurred for 2 of 35 cells clicked on frame 45 (5 frames), and for
@@ -595,12 +664,12 @@ The package installs one command, `cellsam3`. It has four subcommands.
 ### `cellsam3 segment`
 
 ```bash
-cellsam3 segment image.tif --checkpoint soup_15_34.pt --diameter 30
+cellsam3 segment image.tif --checkpoint ckpt_l140_graft_Ffinal.pt --diameter 30
 ```
 
 | flag | meaning |
 |---|---|
-| `--checkpoint` | detector checkpoint (`soup_15_34.pt`), required |
+| `--checkpoint` | `ckpt_l140_graft_Ffinal.pt` (its detector) or `soup_15_34.pt`, required |
 | `--diameter` | cell diameter in pixels, if known |
 | `--prompt` | `wholecell` (default) or `nuclear` |
 | `--device` | torch device, default `cuda` |
@@ -616,20 +685,23 @@ estimate the diameter of an image, use `segment(..., cell_diameter="auto")` in P
 
 ```bash
 cellsam3 track DATA/Fluo-N2DL-HeLa/01 DATA/Fluo-N2DL-HeLa/01_RES \
-    --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-    --tracker-ckpt sam3.1_multiplex.pt --lineage-ckpt lineage.pt --dataset Fluo-N2DL-HeLa
+    --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
+    --lineage-ckpt lineage_p5_final_vis_milp.pt --dataset Fluo-N2DL-HeLa
 ```
 
 The input is a folder of `t*.tif` frames. The output is a CTC RES folder. The command reads the
-folder, runs the same code as `track_video` and writes the result with `write_ctc`.
+folder, runs the same code as `track_video` (the four stages) and writes the result with
+`write_ctc`.
 
 | flag | meaning |
 |---|---|
-| `--weights` | `ckpt_final_step03500.pt`, required |
-| `--backbone-ckpt` | `soup_15_34.pt`, required |
+| `--weights` | `ckpt_l140_graft_Ffinal.pt`, required |
 | `--tracker-ckpt` | `sam3.1_multiplex.pt`, required |
-| `--lineage-ckpt` | lineage checkpoint; enables parent links |
-| `--lineage-bias` | decode bias for the lineage scorer |
+| `--backbone-ckpt` | optional; an image-format checkpoint loaded first (it sets only the query count) |
+| `--lineage-ckpt` | `lineage_p5_final_vis_milp.pt`, the P5 lineage bundle; enables parent links |
+| `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
+| `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
+| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output (v6 uses it for `BF-C2DL-HSC` and `BF-C2DL-MuSC`) |
 | `--dataset` | CTC dataset name that selects a preset. Default: the name of the input folder's parent, if it is a preset name |
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |
@@ -654,8 +726,12 @@ The diameter:
   frames.
 - `--diameter auto` always estimates the diameter, also when a preset applies.
 
-For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, every track has
-parent 0.
+For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, the output is the
+detection-fusion objects and every track has parent 0.
+
+The command sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` (if they are not set)
+before numpy and torch load, as v6 does for its CPU lineage step. It does not set the thread
+counts, because one thread would make the tracking slow.
 
 The `config` in the `--report` file is the config before the estimate and the GPU fit. The
 estimated diameter is in `report.scale`, and the levers that the fitter applied are in
@@ -665,8 +741,8 @@ estimated diameter is in `report.scale`, and the levers that the fitter applied 
 
 ```bash
 cellsam3 track-movie fov1.tiff fov1_out \
-    --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-    --tracker-ckpt sam3.1_multiplex.pt --channel 0 --prompt wholecell --overlay
+    --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
+    --lineage-ckpt lineage_p5_final_vis_milp.pt --channel 0 --prompt wholecell --overlay
 ```
 
 The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `read_movie`, runs
@@ -680,7 +756,8 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 | `OUT_DIR/overlay.mp4` | with `--overlay` only (`write_overlay`); `overlay.gif` without `imageio[ffmpeg]` |
 
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
-`--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-bias`, `--diameter`,
+`--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
+`--df-no-det`, `--diameter`,
 `--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
@@ -881,6 +958,30 @@ identical to those of the capped 30 GiB run. Thus the cap does not change the ru
 pass decreases the peak.
 
 ## Verification status
+
+### The v6 system (2026-11-29)
+
+- The stages after the tracking (detection maps, admission, plain DF, P5 candidates, the
+  bundle, the decode and the hybrid) are ports of the v6 code (`l141_challenge.py` of the
+  training repo at `4b413174`). Each stage is compared with the reference code on synthetic
+  data (`tests/test_v6_*.py`; they skip when the training repo is not present). The comparison
+  requires equal arrays: byte-identical masks and equal track tables, and bit-equal logits in
+  one process.
+- End to end, `tests/test_v6_pipeline.py` runs the v6 driver (`python -m
+  cleanroom.l141_challenge`, a separate process) and `objects_and_lineage` on the same
+  synthetic tracker RES, detection windows, raw frames and a bundle of random weights: the
+  output masks and `res_track.txt` are byte-identical, with and without `--df-no-det`, with 7
+  divisions chosen and 14 parent links in the output.
+- The tracker with the detection recording gives the same tracks as without it (stub models,
+  `tests/test_v6_detections.py`).
+- Not done yet: a run with the real v6 weights. `scripts/verify_v6_cluster.sh` runs `cellsam3
+  track` on `Fluo-N2DL-HeLa/01` on an H200 in the v6 container and compares the RES byte for
+  byte with the v6 package (the v6 dry runs of that sequence are byte-identical on H100 and
+  H200). If they differ, it compares every stage with the v6 intermediates.
+- The items below were measured with the earlier weights (`ckpt_final_step03500.pt` +
+  `soup_15_34.pt`), before the object and lineage stages. The tracker code did not change.
+
+### Earlier checks
 
 - The detector checkpoint `soup_15_34.pt` loads into the SAM 3.1 image model with no
   missing-key warning. It segments a synthetic image. This is a smoke test only. We did not

@@ -290,20 +290,16 @@ def test_click_window_oom_is_retried_with_shorter_passes():
     assert len(cell_frames(result, 1)) == T
 
 
-def test_prompt_labels_follow_the_lineage_relabel(monkeypatch):
-    def divide(labels, raw_frames, ckpt, cfg, verbose=True):
-        # a division on frame 6: the mother (label 1) continues as the new label 3
-        tail = labels[6:]
-        tail[tail == 1] = 3
-        rows = np.array([[1, 0, 5, 0], [2, 0, T - 1, 0], [3, 6, T - 1, 1]], np.int64)
-        return labels, rows, {"events": 1}
+def test_point_runs_skip_the_object_and_lineage_stages(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("the object stages must not run on a click-point run")
 
-    monkeypatch.setattr("cellsam3.video.lineage.add_parent_links", divide)
+    monkeypatch.setattr("cellsam3.video.pipeline.objects_and_lineage", boom)
     pts = [[1, 0, *a(0)], [2, 0, *b(0)]]
     result = track_video(PointDemo(), THREE, points=pts, lineage="unused.pt", **KW)
-    assert result.prompt_labels == {1: [1, 3], 2: [2]}
-    assert result.report["prompts"]["per_cell"][1]["labels"] == [1, 3]
-    assert result.report["prompts"]["per_cell"][1]["frames"] == T
+    assert result.report["objects"] == {"mode": "skipped", "why": "click-point run"}
+    assert result.prompt_labels == {1: [1], 2: [2]}
+    assert (result.rows[:, 3] == 0).all()
 
 
 def test_folder_runner_takes_points_without_a_prompt(tmp_path):
@@ -707,13 +703,17 @@ def test_detect_report_tags_retries_and_times_the_text_assembly():
     assert {p["sweep"] for ps in passes.values() for p in ps} == {"forward"}
     seconds = result.report["seconds"]
     assert list(seconds) == ["track", "text_assemble", "assemble", "total"]
-    # the text-only and click-only reports do not change
-    for kw in (DKW, dict(points=pts, **KW)):
+    # the text-only and click-only reports do not change (the text-only run also runs the
+    # object stages, which the click runs skip)
+    for kw, secs in (
+        (DKW, ["track", "assemble", "objects", "total"]),
+        (dict(points=pts, **KW), ["track", "assemble", "total"]),
+    ):
         other = track_video(OOMOnceDemo(), THREE, **kw)
         assert other.report["fit"]["oom_retries"] == [
             {"window": 0, "frames_per_pass": 8}
         ]
-        assert list(other.report["seconds"]) == ["track", "assemble", "total"]
+        assert list(other.report["seconds"]) == secs
 
 
 def test_detect_requires_points():

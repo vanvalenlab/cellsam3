@@ -13,7 +13,7 @@ import pytest
 import test_tracking_fakes as fk
 
 import cellsam3.video as tracking
-from cellsam3.video import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video import PRESETS, TrackingConfig, Weights, preset
 from cellsam3.video.config import prompt_for
 from cellsam3.video.run import build_parser, config_from_args, main
 
@@ -49,8 +49,8 @@ def test_package_exports():
         "TrackedVideo",
         "track",
         "TrackingConfig",
-        "LineageConfig",
         "Weights",
+        "objects_and_lineage",
     }
 
 
@@ -72,23 +72,12 @@ def test_defaults_match_the_standard_ctc_command_line():
         384,
         0,
     )
-    lc = LineageConfig()
-    assert (
-        lc.bias == -1.0
-        and lc.min_cycle == 2
-        and lc.solver == "milp"
-        and lc.time_limit == 60.0
-    )
-    assert lc.cand == dict(
-        K=8,
-        adj_diam=5.0,
-        gap=2,
-        max_pairs=28,
-        min_area=20.0,
-        orphan=False,
-        ambig_window=2,
-        oracle_slack=2,
-    )
+    # the v6 lineage config ships with the package: greedy decode ("highs" is not "milp")
+    from cellsam3.video.lineage.p5_cands import load_config, params_key
+
+    lc = load_config()
+    assert params_key(lc["cand"]) == "a33373fa51cb"
+    assert lc["decode"]["solver"] == "highs" and lc["decode"]["event_bias"] == 0.0
 
 
 def test_validation():
@@ -153,7 +142,7 @@ def test_with_overrides_ignores_none():
 
 
 # ------------------------------------------------------------------ CLI -------------------
-REQ = ["--output", "o", "--weights", "w", "--backbone-ckpt", "b", "--tracker-ckpt", "t"]
+REQ = ["--output", "o", "--weights", "w", "--tracker-ckpt", "t"]
 
 
 def parse(*argv):
@@ -163,8 +152,15 @@ def parse(*argv):
 def test_cli_requires_the_paths():
     with pytest.raises(SystemExit):
         parse("--input", "x")
+    with pytest.raises(SystemExit):
+        parse("--input", "x", "--output", "o", "--weights", "w")  # no tracker
     a = parse("--input", "x", *REQ)
-    assert a.lineage_ckpt is None and a.lineage_bias == -1.0
+    assert (
+        a.lineage_ckpt is None and a.backbone_ckpt is None and a.lineage_config is None
+    )
+    assert a.objects is True and a.df_no_det is False
+    a = parse("--input", "x", *REQ, "--no-objects", "--df-no-det")
+    assert a.objects is False and a.df_no_det is True
 
 
 def test_cli_picks_a_preset_from_the_folder_layout(tmp_path):
@@ -239,8 +235,9 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
             "tr.pt",
             "--lineage-ckpt",
             "ln.pt",
-            "--lineage-bias",
-            "-2",
+            "--lineage-config",
+            "cfg.json",
+            "--df-no-det",
             "--work-dir",
             str(tmp_path / "w"),
             "--report",
@@ -251,7 +248,8 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     )
     assert rc == 0
     assert captured["weights"] == Weights("det.pt", "bb.pt", "tr.pt", "ln.pt")
-    assert captured["lineage"].bias == -2.0
+    assert captured["lineage"] == "cfg.json"
+    assert captured["kw"]["objects"] is True and captured["kw"]["df_no_det"] is True
     assert (
         captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
     )

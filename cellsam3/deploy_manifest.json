@@ -39,7 +39,7 @@
       "bias_clump": 0.0,
       "version": "P5: VisDAGModelV4 15-member ensemble (the locked bundle lineage_p4_final_vis_milp.pt, renamed in v6)",
       "sha256": "904140d4ee5c946ba15b782e616a5caf0b27b565a26cfcf135fd143b1623a363",
-      "note": "Optional. Without it every track has parent 0. sha256 of the locked bundle, as pinned at the source commit.",
+      "note": "Optional. Without it the output is the detection-fusion objects and every track has parent 0. sha256 of the locked bundle, as pinned at the source commit. The decode bias is the config's event_bias (0.0); the config's solver \"highs\" selects the greedy decode (only \"milp\" selects the MILP), as in v6.",
       "used_by": [
         "track"
       ],

@@ -246,8 +246,8 @@ def run_sequence(
     sweep only, so the frames before a cell's first click come from the text labels
     (`_track_point_windows` says why). `_assemble_detect` merges the clicked cells onto the
     text labels and makes the final labels with no bridging. A text track that no clicked
-    mask touches thus keeps its masks (before the lineage step; lineage can cut tracks
-    differently). The merge gets the text labels' runs and the positive clicks (in cell
+    mask touches thus keeps its masks (the click runs skip the object and lineage stages of
+    `api._track`). The merge gets the text labels' runs and the positive clicks (in cell
     numbers): a clicked cell takes the text label under its click point on a click frame.
     The label store guard counts the three `(T, H, W)` int32 volumes of the merge too (the
     text labels, the click labels and the output). `report["write"]` is the final assembly, `report["prompts"]["text_write"]` the text
@@ -523,7 +523,8 @@ def _text_labels(shards, plan, shape, cfg, d_native, verbose):
     """The text path's windows to its final labels -> `(labels, rows, stats, stitch audit)`.
 
     Stitch and `assemble` (`_text_canvases`), then `_assemble_text`. A run without points
-    returns this result (lineage comes after, in `api._track`); `detect=True` merges the
+    returns this result (the object and lineage stages come after, in `api._track`);
+    `detect=True` merges the
     clicked cells onto these labels (`_assemble_detect`).
     """
     canvases, audit = _text_canvases(shards, plan, shape[0], cfg, verbose)

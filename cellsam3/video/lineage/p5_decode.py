@@ -4,7 +4,7 @@ Port of the reference (training repo `4b413174`): `linchallenge.p4_decode` 69-10
 `dag_schema.build_dag_events_schema` / `solve_dag_milp` / `build_constraint_sets` /
 `_cut_rows_split_and_clump` / `_greedy` / `_sort_key` / `TrackEventDAG` / `apply_dag_events` /
 `check_dag` / `project_to_ctc_lineage`, `lindecode.apply_base_events` / `_base_index` /
-`check_lineage`, and `div_frontier.Lineage`.
+`check_lineage`. `Lineage` (`div_frontier.Lineage`) is the one class in `p5_stats`.
 
 **The v6 decode is greedy.** `lineage_p5.json` has `"solver": "highs"`, and `solve_dag_milp`
 runs `scipy.optimize.milp` only when `solver == "milp"`; every other value takes the greedy packer
@@ -26,69 +26,9 @@ from collections import defaultdict
 
 import numpy as np
 
+from cellsam3.video.lineage.p5_stats import Lineage
+
 KIND = {0: "self", 1: "new", 2: "cut"}
-
-
-# ---------------------------------------------------------------------------------------------- Lineage
-
-
-class Lineage:
-    """Segments of base tracks (`div_frontier.Lineage`). A split only cuts a segment; pixels never move.
-
-    `segs[sid] = {"base", "b", "e", "parent"}`. The first segment of a base label keeps that label
-    as its id, so an unedited lineage gives the input labels."""
-
-    def __init__(self, stats):
-        self.stats = stats
-        self.segs = {
-            int(lb): {"base": int(lb), "b": int(r["b"]), "e": int(r["e"]), "parent": 0}
-            for lb, r in stats.items()
-        }
-        self._next = max(self.segs) + 1
-
-    def copy(self):
-        n = Lineage.__new__(Lineage)
-        n.stats = self.stats
-        n.segs = {k: dict(v) for k, v in self.segs.items()}
-        n._next = self._next
-        return n
-
-    def cut(self, sid: int, t: int) -> int:
-        """Cut segment `sid` so it ends at `t-1`; the tail `[t, e]` becomes a new segment."""
-        s = self.segs[sid]
-        assert s["b"] < t <= s["e"], (sid, t, s)
-        nid = self._next
-        self._next += 1
-        self.segs[nid] = {"base": s["base"], "b": t, "e": s["e"], "parent": 0}
-        s["e"] = t - 1
-        return nid
-
-    def by_birth(self):
-        d: dict[int, list[int]] = {}
-        for sid, s in self.segs.items():
-            d.setdefault(s["b"], []).append(sid)
-        return d
-
-    def frame_map(self, n_frames: int):
-        """`mapf[t][base_label] -> segment id`."""
-        mapf = [dict() for _ in range(n_frames)]
-        for sid, s in self.segs.items():
-            for t in range(s["b"], s["e"] + 1):
-                mapf[t][s["base"]] = sid
-        return mapf
-
-    def comp_tracks(self):
-        rows = [
-            [sid, s["b"], s["e"], s["parent"]] for sid, s in sorted(self.segs.items())
-        ]
-        return np.array(rows, dtype=int)
-
-    def n_divisions(self):
-        par = [s["parent"] for s in self.segs.values() if s["parent"]]
-        c = {}
-        for p in par:
-            c[p] = c.get(p, 0) + 1
-        return sum(1 for v in c.values() if v > 1)
 
 
 # ---------------------------------------------------------------------------------------------- dag_schema

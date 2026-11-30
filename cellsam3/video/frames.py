@@ -44,13 +44,49 @@ def read_gray01(path) -> np.ndarray:
 
 
 def read_raw(path) -> np.ndarray:
-    """One frame file as stored (all channels), for the lineage node features."""
+    """One frame file as stored (all channels)."""
     import tifffile
 
     try:
         return tifffile.imread(str(path))
     except Exception:  # e.g. LZW-compressed input without the imagecodecs package
         return np.asarray(Image.open(str(path)))
+
+
+def read_gray_raw(path) -> np.ndarray:
+    """One frame file as the raw intensity that the object and lineage steps read: float32,
+    no normalisation; a 3-D image is averaged over its last axis.
+
+    The reference's `read_gray`: `tifffile.imread`, and Pillow's decoder only when tifffile
+    needs `imagecodecs` for the file (e.g. LZW without it). Raises `ValueError` for an image
+    that is not 2-D after that.
+    """
+    import tifffile
+
+    try:
+        g = np.asarray(tifffile.imread(str(path)))
+    except ValueError as e:
+        if "imagecodecs" not in str(e):
+            raise
+        with Image.open(str(path)) as im:
+            if getattr(im, "n_frames", 1) != 1:
+                raise ValueError(f"{path}: {im.n_frames} pages") from None
+            g = np.asarray(im)
+    if g.ndim == 3:
+        g = g.mean(-1)
+    if g.ndim != 2:
+        raise ValueError(f"{path}: image of shape {g.shape}")
+    return g.astype(np.float32)
+
+
+def gray_raw(frame) -> np.ndarray:
+    """`read_gray_raw` for an in-memory frame: a 3-D frame averaged over its last axis, float32."""
+    g = np.asarray(frame)
+    if g.ndim == 3:
+        g = g.mean(-1)
+    if g.ndim != 2:
+        raise ValueError(f"frame of shape {g.shape}")
+    return g.astype(np.float32)
 
 
 def frame_number(path) -> int:
