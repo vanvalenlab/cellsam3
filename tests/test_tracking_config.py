@@ -158,9 +158,36 @@ def test_cli_requires_the_paths():
     assert (
         a.lineage_ckpt is None and a.backbone_ckpt is None and a.lineage_config is None
     )
-    assert a.objects is True and a.df_no_det is False
-    a = parse("--input", "x", *REQ, "--no-objects", "--df-no-det")
-    assert a.objects is False and a.df_no_det is True
+    # None = not given: the dataset's setting (config.df_no_det_for)
+    assert a.objects is True and a.df_no_det is None and a.strict_objects is False
+    a = parse("--input", "x", *REQ, "--no-objects", "--df-no-det", "--strict-objects")
+    assert a.objects is False and a.df_no_det is True and a.strict_objects is True
+    assert parse("--input", "x", *REQ, "--no-df-no-det").df_no_det is False
+
+
+def test_df_no_det_presets_are_the_two_brightfield_sets():
+    from cellsam3.video.config import DF_NO_DET_PRESETS, df_no_det_for
+
+    assert DF_NO_DET_PRESETS == {"BF-C2DL-HSC", "BF-C2DL-MuSC"} <= set(PRESETS)
+    assert df_no_det_for("BF-C2DL-HSC") and df_no_det_for("BF-C2DL-MuSC")
+    assert not df_no_det_for("Fluo-N2DL-HeLa") and not df_no_det_for(None)
+    assert df_no_det_for("BF-C2DL-HSC", False) is False  # the user's value wins
+    assert df_no_det_for("Fluo-N2DL-HeLa", True) is True
+
+
+def test_main_warns_but_exits_0_when_the_object_step_failed(
+    tmp_path, monkeypatch, capsys
+):
+    failed = {"objects": {"mode": "failed", "stage": "lineage", "error": "E: x"}}
+    monkeypatch.setattr("cellsam3.video.run.track", lambda *a, **k: failed)
+    rep = tmp_path / "report.json"
+    d = tmp_path / "mydata" / "01"
+    d.mkdir(parents=True)
+    rc = main(["--input", str(d), *REQ, "--diameter", "12", "--report", str(rep)])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "the object step failed at stage 'lineage' (E: x)" in err
+    assert json.loads(rep.read_text())["report"]["objects"]["mode"] == "failed"
 
 
 def test_cli_picks_a_preset_from_the_folder_layout(tmp_path):
@@ -250,6 +277,7 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     assert captured["weights"] == Weights("det.pt", "bb.pt", "tr.pt", "ln.pt")
     assert captured["lineage"] == "cfg.json"
     assert captured["kw"]["objects"] is True and captured["kw"]["df_no_det"] is True
+    assert captured["kw"]["strict_objects"] is False
     assert (
         captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
     )

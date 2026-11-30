@@ -36,7 +36,7 @@ Outputs in OUT, rewritten after every run: <run>.json (metrics), <run>_report.js
 report), <run>_labels.npz (the label volume), <run>_clicks.csv, summary.json (the gate checks
 as booleans, `all_pass` last).
 
-    python scripts/verify_point_prompts.py OUT --weights D --backbone-ckpt B --tracker-ckpt T
+    python scripts/verify_point_prompts.py OUT --weights D [--backbone-ckpt B] --tracker-ckpt T
     python scripts/verify_point_prompts.py OUT --rescore   # metrics again from OUT, no GPU
 
 `--pr 2`: the gate for text tracking plus clicks (spec "Real-model gate (PR 2)"), one model
@@ -1560,7 +1560,11 @@ def main(argv=None) -> int:
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--seq", default="01")
     ap.add_argument("--weights", help="detector checkpoint")
-    ap.add_argument("--backbone-ckpt")
+    ap.add_argument(
+        "--backbone-ckpt",
+        default=None,
+        help="optional: the strict load of --weights overwrites it",
+    )
     ap.add_argument("--tracker-ckpt")
     ap.add_argument("--commit", default="?")
     ap.add_argument("--code", default=None, help="checkout cellsam3 must import from")
@@ -1622,8 +1626,8 @@ def main(argv=None) -> int:
             else rescore(gt, args.out, meta)
         )
     else:
-        if not (args.weights and args.backbone_ckpt and args.tracker_ckpt):
-            ap.error("--weights, --backbone-ckpt and --tracker-ckpt are required")
+        if not (args.weights and args.tracker_ckpt):
+            ap.error("--weights and --tracker-ckpt are required")
         runs = run_all(args, gt, args.out, meta)
     meta["finished"] = time.strftime("%Y-%m-%d %H:%M:%S %Z")
     write_summary(args.out, runs, meta)

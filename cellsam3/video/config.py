@@ -133,6 +133,19 @@ PRESETS: dict[str, dict] = {
     "BF-C2DL-MuSC": dict(diameter=32.0, **_BF),
 }
 
+#: Presets that the v6 system runs with `df_no_det` (detection fusion on all-zero detection
+#: maps). It is a run setting of the object step, not a `TrackingConfig` field; see
+#: `df_no_det_for`.
+DF_NO_DET_PRESETS = frozenset({"BF-C2DL-HSC", "BF-C2DL-MuSC"})
+
+
+def df_no_det_for(name: str | None, df_no_det: bool | None = None) -> bool:
+    """The `df_no_det` of a run: `df_no_det` when given (the user's value wins), else True
+    for the presets in `DF_NO_DET_PRESETS` and False for any other name or None."""
+    if df_no_det is not None:
+        return bool(df_no_det)
+    return name in DF_NO_DET_PRESETS
+
 
 def preset(name: str) -> TrackingConfig:
     """Config for a named CTC dataset (see `PRESETS`)."""
@@ -158,6 +171,8 @@ __all__ = [
     "TrackingConfig",
     "Weights",
     "PRESETS",
+    "DF_NO_DET_PRESETS",
+    "df_no_det_for",
     "preset",
     "prompt_for",
     "TARGET_DIAM",

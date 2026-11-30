@@ -267,7 +267,9 @@ def run_sequence(
     return values do not carry: `capture["plan"]` (the `SeqPlan`), `capture["shards"]` (the
     text windows' `Shard`s in window order, for `detections.write_shard_npz`) and
     `capture["detections"]` (`[(Window, dets)]` in the same order, for
-    `detections.detection_maps`; None when detections were not recorded). Without points
+    `detections.detection_maps`; None when detections were not recorded). The shards hold
+    every window's label store, so `capture["shards"]` is filled only when the caller sets
+    `capture["keep_shards"] = True`; otherwise it is an empty list. Without points
     `capture["shards"]` and `capture["detections"]` are those of the run; in click-only mode
     both are empty lists.
     """
@@ -417,7 +419,8 @@ def run_sequence(
                 demo, frames, plan, prompt, cfg, fit_info, verbose, record
             )
             if capture is not None:
-                capture["shards"] = list(shards)
+                # the shards hold every window's label store: kept only on request
+                capture["shards"] = list(shards) if capture.get("keep_shards") else []
                 capture["detections"] = (
                     [(s.window, s.dets) for s in shards] if record else None
                 )

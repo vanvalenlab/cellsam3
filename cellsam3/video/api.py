@@ -160,7 +160,8 @@ def track_video(
     lineage: str | None = None,
     lineage_config=None,
     objects: bool = True,
-    df_no_det: bool = False,
+    df_no_det: bool | None = None,
+    strict_objects: bool = False,
     points=None,
     detect: bool = False,
     verbose: bool = True,
@@ -192,11 +193,18 @@ def track_video(
     `lineage_p5.json`), whose candidate parameters must give the bundle's `params_key`.
     `df_no_det=True` fuses with all-zero detection maps (plain DF and hybrid; the admission
     and the lineage read the real maps), so no detection-only object enters the output (the
-    v6 setting for BF-C2DL-HSC and BF-C2DL-MuSC). `objects=False` returns the tracker labels,
+    v6 setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
+    preset's setting: True for the presets in `config.DF_NO_DET_PRESETS`, else False; an
+    explicit True or False wins. `objects=False` returns the tracker labels,
     every parent 0. The object stages need the recorded detections
     (`config.save_detections`, the default); `objects=True` with it off raises `ValueError`.
     `report["objects"]` holds the stages' record (no arrays). The raw frames that the stages
     read are `frames` as float32 (a 3-D frame averaged over its last axis), not normalised.
+
+    An error in the object stages does not lose the tracking: a warning line names the stage
+    and the error, and the result is the tracker labels (every parent 0) with
+    `report["objects"] = {"mode": "failed", "stage": ..., "error": ...}`. `strict_objects=True`
+    raises the error instead.
 
     `points` are clicks: an `(N, 5)` array-like of `(cell, frame, y, x, label)`, or `(N, 4)`
     with label 1 (`cellsam3.read_points` reads them from a CSV file). `cell` is the user's id
@@ -235,9 +243,10 @@ def track_video(
     1000 frames of 1024 x 1024). `detect=True` holds three such volumes at the merge: the text
     labels, the click labels and the result.
     """
-    from cellsam3.video.config import prompt_for
+    from cellsam3.video.config import df_no_det_for, prompt_for
     from cellsam3.video.frames import preprocess_grays, to_gray01
 
+    df_no_det = df_no_det_for(preset, df_no_det)
     if detect and points is None:
         raise ValueError(
             "detect=True needs points: it adds the clicked cells to the text-prompt result"
@@ -291,6 +300,7 @@ def track_video(
         detect,
         objects=objects,
         df_no_det=df_no_det,
+        strict_objects=strict_objects,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -358,6 +368,7 @@ def _track(
     *,
     objects=True,
     df_no_det=False,
+    strict_objects=False,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
@@ -367,6 +378,8 @@ def _track(
     run click-only, and with `detect` adds the clicked cells to the text-prompt result
     (`sequence.run_sequence`); both skip the object stages. `objects` runs them
     (`pipeline.objects_and_lineage`) with the P5 bundle `lineage_ckpt` (None = no lineage).
+    An error in them gives the tracker result with `report["objects"]["mode"] == "failed"`
+    (see `track_video`), or is raised with `strict_objects`.
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
 
@@ -388,19 +401,41 @@ def _track(
     )
     clicked = "prompts" in report
     if run_objects:
-        labels, rows, report["objects"] = _objects(
-            labels,
-            rows,
-            capture,
-            raw_frames,
-            lineage_ckpt,
-            lineage_config,
-            df_no_det,
-            verbose,
-        )
-        report["seconds"]["objects"] = round(
-            sum(report["objects"]["seconds"].values()), 1
-        )
+        t_obj = time.time()
+        stage = ["setup"]  # the stage that runs; `_objects` and the pipeline advance it
+        try:
+            labels, rows, report["objects"] = _objects(
+                labels,
+                rows,
+                capture,
+                raw_frames,
+                lineage_ckpt,
+                lineage_config,
+                df_no_det,
+                verbose,
+                stage=stage,
+            )
+        except Exception as e:
+            if strict_objects:
+                raise
+            report["objects"] = {
+                "mode": "failed",
+                "stage": stage[0],
+                "error": f"{type(e).__name__}: {e}",
+                "df_no_det": bool(df_no_det),
+            }
+            print(
+                f"WARNING: object step failed at stage {stage[0]!r} "
+                f"({type(e).__name__}: {e}); the output is the tracker labels "
+                "(every parent 0)",
+                flush=True,
+            )
+            report["seconds"]["objects"] = round(time.time() - t_obj, 1)
+        else:
+            report["seconds"]["objects"] = round(
+                sum(report["objects"]["seconds"].values()), 1
+            )
+        del capture
     else:
         why = "objects=False" if not objects else "click-point run"
         report["objects"] = {"mode": "skipped", "why": why}
@@ -418,11 +453,24 @@ def _track(
 
 
 def _objects(
-    labels, rows, capture, raw_frames, lineage_ckpt, lineage_config, df_no_det, verbose
+    labels,
+    rows,
+    capture,
+    raw_frames,
+    lineage_ckpt,
+    lineage_config,
+    df_no_det,
+    verbose,
+    *,
+    stage=None,
 ):
     """Stages 2-4 on a text run: detection maps -> `pipeline.objects_and_lineage`.
 
-    Returns `(labels int32, rows int64, info)`; `info["detections"]` is added."""
+    Returns `(labels int32, rows int64, info)`; `info["detections"]` is added. `stage`, a
+    one-item list, receives the name of the stage that runs ("detections", "raw_frames", then
+    those of `objects_and_lineage`), so a caller can name the stage of an error."""
+    if stage is None:
+        stage = [""]
     from cellsam3.video.detections import detection_maps
     from cellsam3.video.frames import gray_raw
     from cellsam3.video.pipeline import objects_and_lineage
@@ -434,8 +482,10 @@ def _objects(
     if capture.get("detections") is None:
         raise RuntimeError("no detections were recorded (save_detections is off)")
     t0 = time.time()
+    stage[0] = "detections"
     det = detection_maps(capture["detections"], H, W, T)
     t_det = round(time.time() - t0, 2)
+    stage[0] = "raw_frames"
     raw = np.stack([gray_raw(raw_frames[t]) for t in range(T)])
     out, out_rows, info = objects_and_lineage(
         labels,
@@ -448,6 +498,7 @@ def _objects(
         lineage_cfg=lineage_config,
         df_no_det=df_no_det,
         verbose=verbose,
+        stage=stage,
     )
     info["detections"] = {
         "n_windows": len(capture["detections"]),

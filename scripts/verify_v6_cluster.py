@@ -175,7 +175,7 @@ def cmd_track(argv) -> int:
     prepared = preprocess_grays([read_gray01(f) for f in files])
     cfg, _est = _fill_diameter(demo, prepared, cfg, prompt, True)
     prepare_model(demo, cfg)
-    cap: dict = {}
+    cap: dict = {"keep_shards": True}  # write_shard_npz needs the shards
     labels, rows, report = run_sequence(demo, prepared, cfg, prompt, capture=cap)
     digits = max(3, len(files[0].stem) - 1)
     write_ctc(

@@ -57,7 +57,8 @@ they do not run the detection fusion and the lineage.
 Segment one image:
 
 ```python
-model  = cellsam3.load_model("ckpt_l140_graft_Ffinal.pt")          # the same detector; soup_15_34.pt also loads
+model  = cellsam3.load_model("ckpt_l140_graft_Ffinal.pt")          # the graft's stage-2 detector (F_final);
+                                                                   # soup_15_34.pt (the stage-1 detector) also loads
 labels = cellsam3.segment(model, image, cell_diameter="auto")      # (H, W) int32
 ```
 

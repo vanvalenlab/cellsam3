@@ -229,7 +229,7 @@ def test_recording_does_not_change_the_golden_tracks(name):
 
 
 def test_run_sequence_capture(frames):
-    cap = {}
+    cap = {"keep_shards": True}
     labels, rows, rep = run_sequence(
         DetDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False, capture=cap
     )
@@ -239,7 +239,7 @@ def test_run_sequence_capture(frames):
         TrackingConfig(**CFG, save_detections=False),
         "nuclear",
         verbose=False,
-        capture=(cap_off := {}),
+        capture=(cap_off := {"keep_shards": True}),
     )
     np.testing.assert_array_equal(labels, l2)
     np.testing.assert_array_equal(rows, r2)
@@ -255,6 +255,36 @@ def test_run_sequence_capture(frames):
     )
     np.testing.assert_array_equal(labels, l3)
     assert set(rep3) == set(rep)
+
+
+def test_capture_keeps_the_shards_only_on_request(frames):
+    # the shards hold every window's label store: by default only the detections are kept
+    cap = {}
+    run_sequence(
+        DetDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False, capture=cap
+    )
+    assert cap["shards"] == [] and len(cap["detections"]) == cap["plan"].n_windows == 1
+    assert cap["detections"][0][1].shape[0] == 20
+
+
+def test_detection_maps_widen_to_uint32_only_when_a_frame_needs_it(monkeypatch):
+    frames = {
+        0: np.array([[1, 0], [0, 2]], np.uint16),
+        1: np.array([[70000, 0], [0, 1]], np.uint32),
+        2: np.array([[0, 3], [0, 0]], np.uint16),
+    }
+    monkeypatch.setattr(
+        dt, "detection_map", lambda maps, H, W: (frames[maps[0][1]], {})
+    )
+    # the fake reads the frame number from the window's map (v[t] = t)
+    wins = [(None, np.arange(3).reshape(3, 1))]
+    out = dt.detection_maps([(w, v[:, 0]) for w, v in wins], 2, 2, 3)
+    assert out.dtype == np.uint32
+    for t in range(3):
+        np.testing.assert_array_equal(out[t], frames[t])
+    out16 = dt.detection_maps([(None, np.array([0, 2]))], 2, 2, 2)
+    assert out16.dtype == np.uint16
+    np.testing.assert_array_equal(out16, np.stack([frames[0], frames[2]]))
 
 
 def test_store_guard_counts_the_detections(frames):

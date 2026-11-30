@@ -191,7 +191,13 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   bundle, the result is the detection-fusion objects, and every track has parent 0.
 - `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
   packaged `lineage_p5.json`.
-- `df_no_det=True` fuses with empty detection maps (see the stages below).
+- `df_no_det=True` fuses with empty detection maps (see the stages below). The default
+  (`None`) uses the setting of the preset: on for `BF-C2DL-HSC` and `BF-C2DL-MuSC` (as in
+  v6), off for the other presets and without a preset. `True` or `False` overrides it.
+- If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
+  `WARNING: object step failed at stage ...` line and returns the tracker labels (every parent
+  0), and `report["objects"]` is `{"mode": "failed", "stage": ..., "error": ...}`. Give
+  `strict_objects=True` to raise the error instead.
 - The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
   the run, the model gets its initial pool again.
 - `points` gives clicks. Then the function tracks only the clicked cells (see
@@ -233,14 +239,15 @@ for arrays that you already have. Some facts:
   bias is the config's `event_bias` (0.0).
 - `df_no_det=True` (`--df-no-det`) gives empty detection maps to the plain DF and the hybrid.
   The admission and the lineage use the real maps. Thus no object that only the detector
-  found goes into the output. v6 uses this for `BF-C2DL-HSC` and `BF-C2DL-MuSC`.
+  found goes into the output. v6 uses this for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, and these
+  two presets turn it on by default (`--no-df-no-det`, or `df_no_det=False`, turns it off).
 - The object stages need the recorded detections. `objects=True` with
   `save_detections=False` raises `ValueError` before the tracking.
 - The click runs (`points`, with or without `detect=True`) do not run stages 2 to 4: the
   detection fusion replaces masks and changes every label, so the map from a clicked cell to
   its labels has no value after it. Their result is the tracker labels, every parent 0.
 - `result.report["objects"]` holds the record of the stages (no arrays): the mode
-  (`hybrid`, `plain_df` or `skipped`), the admission, the DF, the lineage counts, the hybrid
+  (`hybrid`, `plain_df`, `skipped` or `failed`), the admission, the DF, the lineage counts, the hybrid
   counts, the CTC check and the times.
 - The lineage stage runs on the CPU. It sets torch to one thread (`P4_BUNDLE_THREADS`, default
   1) and, when `threadpoolctl` is installed, BLAS to one thread, as v6 does. `cellsam3` (the
@@ -303,7 +310,10 @@ estimate_diameter(demo, frames, text_prompt, n_frames=2, verbose=True, *, prepar
 - A frame with more than two dimensions causes a `ValueError`. Give one channel per frame.
 - The object and lineage stages use the raw frames, not the scaled frames: each frame as
   float32 (a 3-D frame is averaged over its last axis), with no normalisation. `cellsam3 track`
-  reads the `t*.tif` files again for this, in frame-number order.
+  reads the same `t*.tif` files again for this, in the same order as the tracker (name order).
+  A folder whose name order is not its frame-number order (for example the unpadded names
+  `t1.tif, t2.tif, t10.tif`) causes a `ValueError` before the model loads: zero-pad the
+  numbers.
 
 #### Output files
 
@@ -336,6 +346,11 @@ need approximately 4 GB as int32. The CLI has the same cost. The object stages h
 volumes of the same size at the same time: the tracker labels, the detection maps, the raw
 frames (float32), the term stack, the plain DF and the hybrid. Plan for approximately five
 times the size of `result.labels`.
+
+During the tracking, the recorded detections are a second label store of the same size as the
+windows' label stores (the label store guard `max_store_gib` counts both). The windows' label
+stores are freed after the assembly; only the detections are kept until the detection maps
+are made. The detection maps are assembled into one preallocated volume, frame by frame.
 
 For GPU memory, read [Which GPU do I need](#which-gpu-do-i-need).
 
@@ -701,7 +716,8 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--lineage-ckpt` | `lineage_p5_final_vis_milp.pt`, the P5 lineage bundle; enables parent links |
 | `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
 | `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
-| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output (v6 uses it for `BF-C2DL-HSC` and `BF-C2DL-MuSC`) |
+| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets (as in v6); `--no-df-no-det` turns it off |
+| `--strict-objects` | stop with the error when the object stages fail. Without it, the command prints a warning, writes the tracker labels, exits 0, and the report records `objects.mode = "failed"` with the stage and the error |
 | `--dataset` | CTC dataset name that selects a preset. Default: the name of the input folder's parent, if it is a preset name |
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |

@@ -37,6 +37,8 @@ local = [
     "psutil",
     "pycocotools",
     "setuptools<81",  # pkg_resources, removed in setuptools 81
+    # one BLAS thread for the CPU lineage step, as the reference runs it (pipeline.py)
+    "threadpoolctl",
 ]
 # `.mp4` overlays (`write_overlay`, `cellsam3 track-movie --overlay`); without it the overlay is
 # a GIF written with Pillow

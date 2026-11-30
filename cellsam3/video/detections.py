@@ -424,17 +424,20 @@ def detection_maps(windows_dets, H: int, W: int, T: int) -> np.ndarray:
 
     Each frame is `detection_map` of the windows' maps on that frame (`l141_challenge.det_maps`).
     The stack is uint16, or uint32 when some frame has 65536 or more detections (the reference
-    writes every frame with its own dtype; the values are the same).
+    writes every frame with its own dtype; the values are the same). The frames go straight
+    into one preallocated volume; only a uint32 frame makes one widened copy.
     """
     wins = [(w, np.asarray(v)) for w, v in windows_dets]
     if any(v.shape[0] != T for _w, v in wins):
         raise ValueError(
             f"detection volumes have {[v.shape[0] for _w, v in wins]} frames, expected {T}"
         )
-    frames = [detection_map([(w, v[t]) for w, v in wins], H, W)[0] for t in range(T)]
-    dtype = np.uint32 if any(f.dtype == np.uint32 for f in frames) else np.uint16
-    out = np.zeros((T, H, W), dtype)
-    for t, f in enumerate(frames):
+    # one volume, filled frame by frame: uint16 until a frame needs uint32, then widened once
+    out = np.zeros((T, H, W), np.uint16)
+    for t in range(T):
+        f = detection_map([(w, v[t]) for w, v in wins], H, W)[0]
+        if f.dtype == np.uint32 and out.dtype != np.uint32:
+            out = out.astype(np.uint32)
         out[t] = f
     return out
 

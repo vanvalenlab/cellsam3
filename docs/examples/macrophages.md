@@ -4,6 +4,14 @@ This example tracks macrophages in seven MSK movies. It uses only the public API
 Nothing in the package is specific to these movies. Read
 [docs/DEPLOYMENT.md](../DEPLOYMENT.md) first for the install steps and the weights.
 
+The commands below use the v6 weights (`ckpt_l140_graft_Ffinal.pt` and `sam3.1_multiplex.pt`).
+The measurements in this file (the diameters, the GPU peaks and the 2026-10-06 comparisons) were
+made on 2026-10-23 with the older weights (`ckpt_final_step03500.pt` with `soup_15_34.pt`) and
+the tracker output only, before the package had the object step. With the v6 weights the
+diameter estimates and the masks can be different. The object step (detection fusion, on by
+default) also changes the masks: it adds objects that only the detector found and replaces
+tracker masks. Give `--no-objects` (`objects=False`) to get the tracker output.
+
 ## The movies
 
 Each movie is one TIFF file. On 2026-10-23, `read_movie` read all seven files and found the
@@ -50,8 +58,10 @@ normalized first), and it is the number that they print.
 - The verification gate is that each estimate is within 10% of the reference, in both columns.
   It passes: the worst ratio is 0.950. On the track path, the estimates are the reference.
 - Thus a run without `--diameter` tracks `3t3_death_1/fov1` at approximately 118 px, not at
-  99.2 px. The masks are then not the same as the masks of the 2026-10-06 run. To get those
-  masks (identical pixel for pixel on an H200), give `--diameter 99.2`.
+  99.2 px. The masks are then not the same as the masks of the 2026-10-06 run. With the older
+  weights, the tracker output only and `--diameter 99.2`, the masks were identical pixel for
+  pixel to those of the 2026-10-06 run (H200, 2026-10-23). The v6 weights and the object step
+  give other masks.
 
 The data: [docs/superpowers/specs/2026-10-22-real-model-runs/](../superpowers/specs/2026-10-22-real-model-runs/)
 (`diameters.json`).
@@ -60,8 +70,7 @@ The data: [docs/superpowers/specs/2026-10-22-real-model-runs/](../superpowers/sp
 
 ```bash
 cellsam3 track-movie /path/to/fov1.tiff fov1_out \
-    --weights /path/to/ckpt_final_step03500.pt \
-    --backbone-ckpt /path/to/soup_15_34.pt \
+    --weights /path/to/ckpt_l140_graft_Ffinal.pt \
     --tracker-ckpt /path/to/sam3.1_multiplex.pt \
     --channel 0 --prompt wholecell --overlay
 ```
@@ -82,8 +91,9 @@ movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0
 ```
 
 Later, it prints the estimated diameter (`scale: d_native=...`). For this movie, compare it with
-the track-path estimate in the table above (117.8 px). To skip the estimate, give a diameter,
-for example `--diameter 99.2` to get the masks of the 2026-10-06 run.
+the track-path estimate in the table above (117.8 px, measured with the older weights). To skip
+the estimate, give a diameter, for example `--diameter 99.2`, the diameter of the 2026-10-06
+run. Add `--no-objects` to write the tracker output only (no detection fusion).
 
 If you omit `--channel`, the command stops before it loads the model:
 
@@ -97,8 +107,7 @@ ValueError: the movie has 3 channels; pass channel=<index>
 import cellsam3
 from cellsam3.video import load_video_model, track_video, write_ctc, write_overlay
 
-demo = load_video_model(detector="/path/to/ckpt_final_step03500.pt",
-                        backbone="/path/to/soup_15_34.pt",
+demo = load_video_model(weights="/path/to/ckpt_l140_graft_Ffinal.pt",
                         tracker="/path/to/sam3.1_multiplex.pt")
 
 frames = cellsam3.read_movie("/path/to/fov1.tiff", channel=0)    # (64, 2867, 2867) uint16
@@ -110,6 +119,8 @@ write_overlay(frames, result, "fov1_out/overlay.mp4")
 - `result.report["scale"]` holds the diameter estimate.
 - `result.report["fit"]` holds the GPU budget and the levers that the fitter applied.
 - To skip the estimate, give `cell_diameter=99.2` to `track_video`.
+- `result.report["objects"]` holds the record of the object step. `track_video(...,
+  objects=False)` gives the tracker output only.
 
 ## GPU
 
@@ -153,7 +164,8 @@ On 2026-10-23 the H200 was capped at 45 GiB (`scripts/run_capped.py`), which is 
   "estimate_gib_after": 37.216, "levers": [], "over_budget": false, "oom_retries": []}`
   (and `device`).
 - The peaks were 33.9 to 35.9 GiB per window. The run took 8.3 minutes.
-- The masks and the tracks are identical to those of the 2026-10-06 run.
+- The masks and the tracks are identical to those of the 2026-10-06 run (older weights, tracker
+  output only).
 - `cellsam3 track-movie` without `--diameter` first prints the `movie:` line and the
   `scale: d_native=...` line, and then tracks at approximately 118 px. That run was not done
   on the capped GPU.

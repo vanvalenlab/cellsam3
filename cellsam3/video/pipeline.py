@@ -108,6 +108,7 @@ def objects_and_lineage(
     df_no_det: bool = False,
     threads: int | None = None,
     verbose: bool = True,
+    stage: list | None = None,
 ):
     """Tracker labels + DET maps + raw frames -> the v6 output `(labels, rows, info)`.
 
@@ -124,6 +125,9 @@ def objects_and_lineage(
             `params_key`.
         df_no_det: plain DF and the hybrid on all-zero DET maps (`--df-no-det`).
         threads: torch CPU threads for the bundle (None = env `P4_BUNDLE_THREADS`, default 1).
+        stage: optional one-item list that receives the name of the step that runs
+            ("inputs", "admission", "plain_df", "lineage", "hybrid", "validate"), so that a
+            caller can name the step of an error.
 
     Returns:
         `(labels, rows)`: `(T, H, W)` uint16 labels and the `(N, 4)` int64 CTC track table; `info`:
@@ -131,6 +135,9 @@ def objects_and_lineage(
         step records (`admission`, `df`, `lineage`, `hybrid`), `validate` (the
         `validate_ctc` lines), `output` and `seconds`.
     """
+    if stage is None:
+        stage = [""]
+    stage[0] = "inputs"
     trk = _as_u16("trk", trk)
     T = trk.shape[0]
     det = np.asarray(det)
@@ -149,6 +156,7 @@ def objects_and_lineage(
     term = term_rows = None
     if bundle is not None:
         t0 = time.time()
+        stage[0] = "admission"
         adm: dict = {}
         term, term_rows, _changed = ob.admit_terminal(trk, trk_rows, det, raw, info=adm)
         info["admission"] = {
@@ -168,6 +176,7 @@ def objects_and_lineage(
         )
 
     t0 = time.time()
+    stage[0] = "plain_df"
     df, df_rows = ob.plain_df(trk, det, df_no_det=df_no_det)
     info["df"] = {"n_tracks": int(len(df_rows))}
     info["seconds"]["df"] = round(time.time() - t0, 2)
@@ -180,6 +189,7 @@ def objects_and_lineage(
         )
         labels, rows = df, df_rows
     else:
+        stage[0] = "lineage"
         lin, info["lineage"] = _lineage(
             term,
             term_rows,
@@ -192,6 +202,7 @@ def objects_and_lineage(
         )
         log(f"lineage: {info['lineage']['n_split_chosen']} divisions chosen")
         t0 = time.time()
+        stage[0] = "hybrid"
         hinfo: dict = {}
         labels, rows = ob.build_hybrid(
             trk, det, df, term, lin, df_no_det=df_no_det, info=hinfo
@@ -202,6 +213,7 @@ def objects_and_lineage(
         info["seconds"]["hybrid"] = round(time.time() - t0, 2)
         info["mode"] = "hybrid"
 
+    stage[0] = "validate"
     problems = ob.validate_ctc(labels, rows)
     info["validate"] = problems
     fatal = [p for p in problems if p.startswith("FATAL")]
