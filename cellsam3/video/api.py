@@ -2,10 +2,8 @@
 
     from cellsam3.video import load_video_model, track_video, write_ctc
 
-    demo = load_video_model(weights="ckpt_l140_graft_Ffinal.pt",
-                            tracker="sam3.1_multiplex.pt",
-                            lineage="lineage_p5_final_vis_milp.pt")  # lineage optional
-    result = track_video(demo, frames, text_prompt="nuclear")  # diameter estimated
+    demo = load_video_model(weights="video", lineage="lineage")  # or local .pt paths
+    result = track_video(demo, frames, text_prompt="nuclear")    # diameter estimated
     result.labels   # (T, H, W) int32, ids persistent over time
     write_ctc(result, "01_RES")
 
@@ -96,7 +94,7 @@ class TrackedVideo:
 def load_video_model(
     weights: str | None = None,
     tracker: str | None = None,
-    lineage: str | None = None,
+    lineage: str | dict | None = None,
     *,
     backbone: str | None = None,
     detector: str | None = None,
@@ -105,14 +103,17 @@ def load_video_model(
 ):
     """Build the tracking model from its checkpoints (see `cellsam3.video.model.build_model`).
 
-    `weights` is the detector-slot checkpoint (tracker format, keys `detector.*` and
-    `tracker.model.*`, e.g. `ckpt_l140_graft_Ffinal.pt`); `detector=` is the old name of the
-    same argument. `tracker` is the stock SAM 3.1 multiplex checkpoint. `backbone` (optional)
-    is an image-format cell checkpoint overlaid first; the strict load of `weights` overwrites
-    all of it, so it only sets the query count, which otherwise comes from `weights`.
-    `lineage` is the optional P5 lineage bundle (`lineage_p5_final_vis_milp.pt`); it is stored
-    on the returned model as `lineage_ckpt`, and `track_video` then runs the lineage stage.
-    Requires SAM 3 and a CUDA GPU.
+    `weights` defaults to `"video"` (`cellsam3_video.pt` on `vanvalenlab/cellsam3`) when called
+    with no weight arguments; `detector=` is the old name of the same argument. Because
+    `cellsam3_video.pt` (`ckpt_l140_graft_Ffinal.pt`) is an assembled checkpoint holding both
+    `detector.*` and `tracker.model.*`, `tracker` is optional (`None`). `tracker`
+    (`sam3.1_multiplex.pt`) is needed only when `weights` is a bare image-format detector.
+    `backbone` (optional) is an image-format cell checkpoint overlaid first; the strict load of
+    an assembled `weights` overwrites all of it. `lineage` is the optional P5 lineage bundle
+    (`"lineage"`, `cellsam3_lineage.pt`, `lineage_p5_final_vis_milp.pt`, or a loaded bundle
+    dict); it is stored on the returned model as `lineage_ckpt`, and `track_video` then runs
+    the lineage stage. If `weights` embeds a `"lineage_bundle"` entry, it is used automatically
+    unless `lineage` overrides it. Requires SAM 3 and a CUDA GPU.
     """
     from cellsam3.video.model import build_model
 
@@ -120,16 +121,21 @@ def load_video_model(
         if weights is not None and str(weights) != str(detector):
             raise ValueError("pass weights= or its old name detector=, not both")
         weights = detector
+    if weights is None:
+        if tracker is not None or backbone is not None:
+            raise ValueError("weights (the video or detector checkpoint) is required")
+        weights = "video"
     if not weights:
-        raise ValueError("weights (the detector-slot checkpoint) is required")
-    if not tracker:
-        raise ValueError("tracker (the SAM 3.1 multiplex checkpoint) is required")
+        raise ValueError("weights (the video or detector checkpoint) is required")
     demo = build_model(
         Weights(detector=weights, backbone=backbone, tracker=tracker),
         max_num_objects=max_num_objects,
         use_fa3=use_fa3,
     )
-    demo.lineage_ckpt = str(lineage) if lineage else None
+    if lineage is not None:
+        demo.lineage_ckpt = lineage if isinstance(lineage, dict) else (str(lineage) if lineage else None)
+    elif not hasattr(demo, "lineage_ckpt"):
+        demo.lineage_ckpt = None
     return demo
 
 

@@ -12,8 +12,10 @@ To refresh the code, port it again from a newer commit and update the manifest.
 - PyTorch, built for your CUDA version.
 - The SAM 3 package (`sam3`) at commit `9f22cb9` (the SAM 3.1 release). SAM 3 is not on PyPI.
   If you use a source checkout without installing it, set `CELLSAM3_SAM3_PATH` to that checkout.
-- The weights. This repository does not include them. `cellsam3 manifest` prints their names,
-  sizes and sha256 checksums. Meta's SAM 3 license terms apply to the weights.
+- The weights, hosted at [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3)
+  and downloaded automatically into `~/.cache/cellsam3` (`CELLSAM3_CACHE` overrides), or passed
+  as local `.pt` files. `cellsam3 manifest` prints their names, byte sizes and sha256 checksums.
+  Meta's SAM License (`licenses/SAM_LICENSE.txt`, see `NOTICE`) applies to the weights.
 
 ## Install
 
@@ -54,39 +56,42 @@ requires `numpy<2`. It also installs the packages that SAM 3 imports but does no
 The `overlay` extra installs `imageio[ffmpeg]`. `write_overlay` and `cellsam3 track-movie
 --overlay` need it to write an `.mp4`. Without it, they write a `.gif` with Pillow.
 
-`sam3.1_multiplex.pt` is gated. Only tracking needs it. To get it:
-
-1. Accept the license at huggingface.co/facebook/sam3.1.
-2. Run `hf auth login`.
-3. Run `hf download facebook/sam3.1 sam3.1_multiplex.pt --local-dir .`.
+If `vanvalenlab/cellsam3` is gated on Hugging Face Hub, accept the terms on the repository page
+and run `hf auth login` (or set `HF_TOKEN`) once before auto-downloading weights.
 
 ## Weights
 
-Three files make the v6 system. This table gives the arguments that take them.
+Three checkpoints ship on [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3).
+Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 
-| manifest key | file | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |
-|---|---|---|---|---|---|
-| `weights` | `ckpt_l140_graft_Ffinal.pt` | `path` | `weights=` (old name `detector=`) | `--checkpoint` | `--weights` |
-| `sam3_multiplex` | `sam3.1_multiplex.pt` (gated, from `facebook/sam3.1`) | - | `tracker=` | - | `--tracker-ckpt` |
-| `lineage` (optional) | `lineage_p5_final_vis_milp.pt` | - | `lineage=` | - | `--lineage-ckpt` |
-| - (optional) | `soup_15_34.pt` (the older image model) | `path` | `backbone=` | `--checkpoint` | `--backbone-ckpt` |
+| manifest key | public file (`training_file`) | alias | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |
+|---|---|---|---|---|---|---|
+| `image` | `cellsam3.pt` (`soup17.pt`) | `"image"` | default `checkpoint` | `backbone=` (optional) | `--checkpoint` (default) | `--backbone-ckpt` (optional) |
+| `weights` | `cellsam3_video.pt` (`ckpt_l140_graft_Ffinal.pt`) | `"video"` | `checkpoint` | `weights=` (default) | `--checkpoint video` | `--weights` (default) |
+| `lineage` (optional) | `cellsam3_lineage.pt` (`lineage_p5_final_vis_milp.pt`) | `"lineage"` | - | `lineage=` | - | `--lineage-ckpt` |
+| `sam3_multiplex` (optional) | `sam3.1_multiplex.pt` (from `facebook/sam3.1`) | - | - | `tracker=` (optional) | - | `--tracker-ckpt` (optional) |
 
-- `ckpt_l140_graft_Ffinal.pt` is one file in tracker format (keys `detector.*` and
-  `tracker.model.*`): the stage-2 detector `F_final`, grafted into the final tracker. Tracking
-  loads it with one strict load. `load_model` (and `cellsam3 segment`) reads the same file: it
-  maps the `detector.*` keys to the image model, so segmentation uses the same detector as
-  tracking.
-- `backbone=` (`--backbone-ckpt`) is optional. If you give it, the model loads it first, then
-  the strict load of `weights=` replaces all of it. It sets only the size of the query bank.
-  Without it, the query bank gets its size from `weights=`.
-- `soup_15_34.pt` (image format) still loads in `load_model` and `cellsam3 segment`.
-- `lineage_p5_final_vis_milp.pt` is the P5 lineage bundle (15 models). Its `params_key`
-  (`a33373fa51cb`) must agree with the candidate settings of the lineage config
-  (`cellsam3/video/lineage/lineage_p5.json`, in the package). The package checks it before the
-  lineage runs.
+- `cellsam3.pt` (`soup17.pt`, 3.49 GB) is the primary 55-dataset 2D segmentation model on SAM 3.1's
+  Tri neck (1024 queries). `load_model` detects SAM 3.1 Tri-neck checkpoints automatically from
+  their state dict and builds `SAM3VLBackboneTri`.
+- `cellsam3_video.pt` (`ckpt_l140_graft_Ffinal.pt`, 3.68 GB) is one assembled file in tracker
+  format (keys `detector.*` and `tracker.model.*`): the stage-2 detector `F_final` grafted into
+  the fine-tuned SAM 3.1 tracker. Because it already contains all `tracker.*` and `detector.*`
+  weights, **no separate `sam3.1_multiplex.pt` (`tracker=` / `--tracker-ckpt`) is needed**.
+  `load_model` (`cellsam3 segment`) can also load `cellsam3_video.pt` by mapping its `detector.*`
+  keys to the image model. If a combined video checkpoint embeds a `"lineage_bundle"` entry,
+  `load_video_model` attaches it automatically.
+- `cellsam3_lineage.pt` (`lineage_p5_final_vis_milp.pt`, 107 MB) is the P5 lineage bundle (15
+  models). Its `params_key` (`a33373fa51cb`) must agree with the candidate settings of the
+  packaged `cellsam3/video/lineage/lineage_p5.json`, checked before the lineage runs.
+- `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
+  `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
 
-The sha256 values are in the manifest (`cellsam3 manifest`) and in the `SW/checkpoints.txt` file
-of the v6 package.
+All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
+manifest`). `cellsam3.resolve_weights()` handles local paths, `hf://<owner>/<repo>/<file>`,
+`https://` URLs, and manifest aliases (`"image"`, `"video"`, `"lineage"`), caching downloads in
+`~/.cache/cellsam3` (override with `CELLSAM3_CACHE`, or point at local files via
+`CELLSAM3_WEIGHTS`, `CELLSAM3_VIDEO_WEIGHTS`, `CELLSAM3_LINEAGE_WEIGHTS`).
 
 ## Python API
 
@@ -95,7 +100,7 @@ of the v6 package.
 ```python
 import cellsam3
 
-model  = cellsam3.load_model("ckpt_l140_graft_Ffinal.pt")        # or soup_15_34.pt
+model  = cellsam3.load_model()                                   # cellsam3.pt (or pass a local .pt path)
 labels = cellsam3.segment(model, image, cell_diameter="auto")    # (H, W) int32
 ```
 
@@ -156,9 +161,8 @@ is a `.tif`, `.tiff` or `.npy` file.
 from cellsam3.video import load_video_model, track_video, write_ctc
 
 demo = load_video_model(
-    weights="ckpt_l140_graft_Ffinal.pt",
-    tracker="sam3.1_multiplex.pt",
-    lineage="lineage_p5_final_vis_milp.pt",   # optional
+    weights="video",       # cellsam3_video.pt (or local ckpt_l140_graft_Ffinal.pt)
+    lineage="lineage",     # optional: cellsam3_lineage.pt (or local lineage_p5_final_vis_milp.pt)
 )
 result = track_video(demo, frames, text_prompt="nuclear")   # or cell_diameter=30, or preset=NAME
 result.labels    # (T, H, W) int32, the ids stay the same across frames
@@ -679,13 +683,13 @@ The package installs one command, `cellsam3`. It has four subcommands.
 ### `cellsam3 segment`
 
 ```bash
-cellsam3 segment image.tif --checkpoint ckpt_l140_graft_Ffinal.pt --diameter 30
+cellsam3 segment image.tif --diameter auto -o image_labels.tif
 ```
 
 | flag | meaning |
 |---|---|
-| `--checkpoint` | `ckpt_l140_graft_Ffinal.pt` (its detector) or `soup_15_34.pt`, required |
-| `--diameter` | cell diameter in pixels, if known |
+| `--checkpoint` | local `.pt` path, `hf://` URI, or alias (`image` default -> `cellsam3.pt`; `video` -> `cellsam3_video.pt`) |
+| `--diameter` | cell diameter in pixels, or `auto` to estimate from the image; omitted keeps native scale |
 | `--prompt` | `wholecell` (default) or `nuclear` |
 | `--device` | torch device, default `cuda` |
 | `-o`, `--output` | output path |
@@ -693,15 +697,11 @@ cellsam3 segment image.tif --checkpoint ckpt_l140_graft_Ffinal.pt --diameter 30
 The input can be a `.npy` file or an image file. The output is an int32 label map. By default
 the command writes `IMAGE_labels.npy`. If `-o` ends in `.tif` or `.tiff`, it writes a TIFF.
 
-This `--diameter` takes a number only. Without it, the command segments at the native scale. To
-estimate the diameter of an image, use `segment(..., cell_diameter="auto")` in Python.
-
 ### `cellsam3 track`
 
 ```bash
 cellsam3 track DATA/Fluo-N2DL-HeLa/01 DATA/Fluo-N2DL-HeLa/01_RES \
-    --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
-    --lineage-ckpt lineage_p5_final_vis_milp.pt --dataset Fluo-N2DL-HeLa
+    --weights video --lineage-ckpt lineage --dataset Fluo-N2DL-HeLa
 ```
 
 The input is a folder of `t*.tif` frames. The output is a CTC RES folder. The command reads the
@@ -710,10 +710,10 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 
 | flag | meaning |
 |---|---|
-| `--weights` | `ckpt_l140_graft_Ffinal.pt`, required |
-| `--tracker-ckpt` | `sam3.1_multiplex.pt`, required |
+| `--weights` | assembled video checkpoint (`video` default -> `cellsam3_video.pt`, or local `ckpt_l140_graft_Ffinal.pt`) |
+| `--tracker-ckpt` | optional stock `sam3.1_multiplex.pt` (needed only when `--weights` is a bare image-format detector) |
 | `--backbone-ckpt` | optional; an image-format checkpoint loaded first (it sets only the query count) |
-| `--lineage-ckpt` | `lineage_p5_final_vis_milp.pt`, the P5 lineage bundle; enables parent links |
+| `--lineage-ckpt` | `lineage` (`cellsam3_lineage.pt`) or local `lineage_p5_final_vis_milp.pt`; enables parent links |
 | `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
 | `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
 | `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets (as in v6); `--no-df-no-det` turns it off |
@@ -757,8 +757,7 @@ estimated diameter is in `report.scale`, and the levers that the fitter applied 
 
 ```bash
 cellsam3 track-movie fov1.tiff fov1_out \
-    --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
-    --lineage-ckpt lineage_p5_final_vis_milp.pt --channel 0 --prompt wholecell --overlay
+    --weights video --lineage-ckpt lineage --channel 0 --prompt wholecell --overlay
 ```
 
 The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `read_movie`, runs
@@ -853,8 +852,7 @@ prints it:
 - Two windows that lost all their objects and detected them again peaked at 39.7 and 43.9 GiB.
   The prediction does not include such peaks. The out-of-memory retry below is for them.
 - The frame term comes from a long run of the training repository: 1764 frames per pass peaked
-  at 68.4 GiB. The record is
-  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
+  at 68.4 GiB.
 
 ### What fits which GPU
 
@@ -990,10 +988,17 @@ pass decreases the peak.
   divisions chosen and 14 parent links in the output.
 - The tracker with the detection recording gives the same tracks as without it (stub models,
   `tests/test_v6_detections.py`).
-- Not done yet: a run with the real v6 weights. `scripts/verify_v6_cluster.sh` runs `cellsam3
-  track` on `Fluo-N2DL-HeLa/01` on an H200 in the v6 container and compares the RES byte for
-  byte with the v6 package (the v6 dry runs of that sequence are byte-identical on H100 and
-  H200). If they differ, it compares every stage with the v6 intermediates.
+- Verified with the real v6 weights on one H200 (2026-11-29, `scripts/verify_v6_cluster.sh`):
+  - `cellsam3 track` on `Fluo-N2DL-HeLa/01` (`ckpt_l140_graft_Ffinal.pt` +
+    `lineage_p5_final_vis_milp.pt`, **without** `--tracker-ckpt`) matched the CTC v6 submission
+    package across **all 93 / 93 files** (`res_track.txt` byte-identical: 771 tracks, 260 parent
+    links, 130 divisions; all 92 `uint16` `700 x 1100` masks pixel-for-pixel identical, 0 pixels
+    differing).
+  - Intermediate stage audit (`DET maps`, `term stack`, `plain DF`, lineage candidate counts,
+    chosen splits/clumps, and hybrid output) matched the v6 intermediates 14 / 14.
+  - `cellsam3.load_model` + `cellsam3.segment(..., cell_diameter="auto")` built `SAM3VLBackboneTri`
+    with zero missing keys and segmented `Fluo-N2DL-HeLa/01/t000.tif` cleanly on both `cellsam3.pt`
+    (`soup17.pt`) and `cellsam3_video.pt` (`ckpt_l140_graft_Ffinal.pt`).
 - The items below were measured with the earlier weights (`ckpt_final_step03500.pt` +
   `soup_15_34.pt`), before the object and lineage stages. The tracker code did not change.
 
@@ -1031,11 +1036,8 @@ pass decreases the peak.
   `--no-auto-fit` also passes. Under a 30 GiB cap the run was expected to stop, but it
   completed in chunks of 16 frames (see [Measured sizes](#measured-sizes)); under a 23 GiB cap
   it stopped with one clear last line and exit code 1.
-- The GPU calibration (the tables in [Which GPU do I need](#which-gpu-do-i-need)): 8 runs, jobs
-  5314795 (runs 0-5, code `aab8571`) and 5323475 (runs 6-7, code `4356439`). The record is
-  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
-  The reports of the real-model runs are in
-  [docs/superpowers/specs/2026-10-22-real-model-runs/](superpowers/specs/2026-10-22-real-model-runs/).
+- The GPU calibration (the tables in [Which GPU do I need](#which-gpu-do-i-need)): 8 runs on one
+  H200 (jobs 5314795 and 5323475).
 - The unit tests use stub models and synthetic data (`tests/`). A parity test compares
   `track_video` and `write_ctc` with saved outputs of the folder tracker before the package
   change (`tests/fixtures/golden_tracking.npz`). These outputs also come from stub models.
@@ -1050,10 +1052,9 @@ pass decreases the peak.
   - Single window (1008 px, one channel and two channels): the preprocessed window, all 1024
     query scores, the mask logits and the label maps are identical. So the two-channel layout,
     the CLAHE settings and the paint order agree.
-  - `soup_15_34.pt` is a SAM 3.1 (Tri neck) checkpoint. `load_model` builds SAM 3's Dual neck,
-    which leaves `backbone.vision_backbone.convs.3` (4 tensors) at random values. The outputs
-    above are identical to those of the public release's Tri-neck build, so detection does not
-    use that level.
+  - `load_model` detects SAM 3.1 Tri-neck checkpoints (`cellsam3.pt` / `soup17.pt`,
+    `cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`, `soup_15_34.pt`) and builds
+    `SAM3VLBackboneTri`, matching every vision neck tensor with zero missing keys.
   - Tiled (2000 px): 668 against 669 cells. The only cause is paint order. The public release
     paints a tile's masks in query order. `segment` paints the higher score first in both paths,
     as the public release does for one window.

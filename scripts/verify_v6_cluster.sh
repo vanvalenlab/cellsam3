@@ -9,54 +9,32 @@
 #SBATCH --output=/resnick/scratch/xwang3/claude-tmp/v6_verify/logs/v6_%j.out
 #SBATCH --error=/resnick/scratch/xwang3/claude-tmp/v6_verify/logs/v6_%j.err
 #
-# Real-weights check of the deploy package against the CTC package v6 on Fluo-N2DL-HeLa/01
-# (the sequence of the v6 SW/ dry runs: 93 / 93 files byte-identical on H200, 260 parent links).
-# Run it on an H200 node, inside cellsam3_b300.sif:
+# Real-weights check of the deploy package against CTC package v6 on Fluo-N2DL-HeLa/01
+# (the sequence of the v6 SW/ dry runs: 93 / 93 files byte-identical on H200, 260 parent links),
+# WITHOUT passing --tracker-ckpt (verifying standalone assembled-checkpoint loading), plus a
+# SAM 3.1 Tri-neck `load_model` + `segment` smoke test on both `soup17.pt` and the v6 graft.
 #
 #   mkdir -p /resnick/scratch/xwang3/claude-tmp/v6_verify/logs
 #   sbatch scripts/verify_v6_cluster.sh                 # from the deploy repo root
 #   CODE=<checkout> sbatch scripts/verify_v6_cluster.sh # test another checkout
 #   STAGES=1 sbatch scripts/verify_v6_cluster.sh        # per-stage diffs also when step 1 passes
 #
-# Steps:
-#   1. `cellsam3 track` (this package, all four stages) on the sequence with the v6 weights and
-#      the v6 per-dataset settings -> $OUT/cli_RES, then a byte comparison with the v6 package
-#      RES ($V6_RES; its `_provenance.json` sidecar is ignored). PASS = every file identical.
-#   2. (only when step 1 differs, or STAGES=1) CPU: stages 2-4 of this package on the v6
-#      tracker RES + the v6 shard, each stage compared with the v6 intermediates ($V6_WORK:
-#      det, term, df; $V6_REPORT: lineage counts) and the output with $V6_RES. This tells if
-#      the post-tracking port reproduces v6 on the real data, independent of the tracker.
-#   3. (as step 2) GPU: the tracker of this package alone (stage 1, with the detections), its
-#      labels compared with the v6 tracker RES ($V6_TRACKER), then step 2 on our tracker RES +
-#      our shard against the v6 intermediates. This tells which stage first differs.
-#
-# The v6 per-dataset settings (training repo `slurm/gpu_submission.slurm` + the v6
-# `config.json`, Fluo-N2DL-HeLa: `--diameter 23.3 --max-num-objects 768 --chunk-when-capped 441
-# --capped-pool 384 --overlap 0.4 --min-area 40 --min-area-canvas 40 --reseed-every 10
-# --stitch-iou 0.5 --min-coobs 8 --bridge-max-gap 8 --assoc sam3 --clahe on --norm sequence`)
-# are the `--dataset Fluo-N2DL-HeLa` preset of this package. `--no-auto-fit` keeps the GPU fit
-# from changing the chunking (the v6 tracker has no fit). The v6 run also had
-# `CLEANROOM_SEED_BUDGET_S=3600`, a time guard that the v6 log records as never reached; this
-# package has no such guard. The v6 tracker was built with the soup17 backbone overlaid first;
-# set BACKBONE to pass it (`--backbone-ckpt`), else the query count comes from the graft.
-#
-# Exit code: 0 = step 1 byte-identical, 1 = it differs (see steps 2-3), 2 = setup error.
-set -uo pipefail  # not -e: every step runs and reports its own exit code
+# Exit code: 0 = step 0 + step 1 pass (byte-identical to v6), 1 = differs/fails, 2 = setup error.
+set -uo pipefail
 
-# ---- paths (edit here) ---------------------------------------------------------------------
 G=/resnick/groups/vanvalenlab/etsou
 MYOUT=/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill
 SIF="${SIF:-$G/cellsam3_b300.sif}"
-CODE="${CODE:-/resnick/home/xwang3/Projects/cellsam3-deploy}"   # the deploy repo checkout
+SCRIPT_REPO="$(cd "$(dirname "$0")/.." && pwd)"
+CODE="${CODE:-${SLURM_SUBMIT_DIR:-$SCRIPT_REPO}}"
 DS="${DS:-Fluo-N2DL-HeLa}"; SEQ="${SEQ:-01}"
-IMG="${IMG:-$MYOUT/datasets/ctc_test/$DS/$SEQ}"                  # raw t*.tif (no GT)
-# v6 weights (SW/checkpoints.txt: graft e280d8ab..., bundle 904140d4... = lineage_p5_final_vis_milp.pt)
+IMG="${IMG:-$MYOUT/datasets/ctc_test/$DS/$SEQ}"
 V6_CKTXT="${V6_CKTXT:-$MYOUT/_submission_v6/SW/checkpoints.txt}"
 GRAFT="${GRAFT:-$MYOUT/ckpt_l140_graft_Ffinal.pt}"
 BUNDLE="${BUNDLE:-$MYOUT/_lineage/l140/lineage_p4_final_vis_milp.pt}"
-TRACKER="${TRACKER:-$G/hf_cache/sam3.1_multiplex.pt}"
-BACKBONE="${BACKBONE:-}"   # e.g. $G/experiments/flagship_v8_seed123/checkpoints/soup17.pt
-# v6 outputs (in-place package: the tracker RES was moved to _tracker/, the l141 work kept)
+SOUP17="${SOUP17:-$G/experiments/flagship_v8_seed123/checkpoints/soup17.pt}"
+TRACKER="${TRACKER:-}"     # optional: empty verifies standalone assembled graft loading!
+BACKBONE="${BACKBONE:-}"
 V6_RES="${V6_RES:-$MYOUT/_submission_v6/$DS/${SEQ}_RES}"
 V6_TRACKER="${V6_TRACKER:-$MYOUT/_submission_v6/_tracker/$DS/${SEQ}_RES}"
 V6_SHARD="${V6_SHARD:-$MYOUT/_submission_v6/_shards/${DS}__${SEQ}.npz}"
@@ -66,11 +44,8 @@ SP=/resnick/scratch/xwang3/claude-tmp/v6_verify
 JOB="${SLURM_JOB_ID:-manual}"
 OUT="${OUT:-$SP/out_$JOB}"
 STAGES="${STAGES:-0}"
-# --df-no-det for the two bright-field sets, as the v6 package (training repo slurm/_l141_run.sh)
 case "$DS" in BF-C2DL-HSC|BF-C2DL-MuSC) DFFLAG=(--df-no-det) ;; *) DFFLAG=() ;; esac
-# --------------------------------------------------------------------------------------------
 
-# the spack apptainer-1.3.3 module's starter-suid lost its setuid bit (2026-09-21); 1.0.1 works
 module load apptainer/1.3.3-gcc-13.2.0-i5n6b74 2>/dev/null || true
 SUID="$(dirname "$(command -v apptainer)")/../libexec/apptainer/bin/starter-suid"
 if [ ! -u "$SUID" ]; then
@@ -78,12 +53,12 @@ if [ ! -u "$SUID" ]; then
   echo "apptainer: module starter-suid not setuid -> $(apptainer --version)"
 fi
 
-for f in "$CODE/cellsam3/video/pipeline.py" "$GRAFT" "$BUNDLE" "$TRACKER" "$SIF"; do
+for f in "$CODE/cellsam3/video/pipeline.py" "$GRAFT" "$BUNDLE" "$SIF"; do
   [ -e "$f" ] || { echo "missing: $f"; exit 2; }
 done
 [ -d "$IMG" ] || { echo "missing image folder: $IMG"; exit 2; }
 [ -d "$V6_RES" ] || { echo "missing v6 package RES: $V6_RES"; exit 2; }
-for f in "$GRAFT" "$BUNDLE"; do   # the v6 sha256 values (SW/checkpoints.txt)
+for f in "$GRAFT" "$BUNDLE"; do
   if [ -s "$V6_CKTXT" ] && grep -q "$(sha256sum "$f" | cut -c1-64)" "$V6_CKTXT"; then
     echo "sha256 ok: $f"
   else
@@ -93,7 +68,6 @@ done
 mkdir -p "$OUT"
 COMMIT="$(git -C "$CODE" rev-parse --short HEAD 2>/dev/null || echo '?')"
 DIRTY="$(git -C "$CODE" status --porcelain --untracked-files=no 2>/dev/null | wc -l)"
-# every step runs this copy of the helper: an edit while the job runs cannot split the job
 PY="$OUT/verify_v6_cluster.py"
 cp "$CODE/scripts/verify_v6_cluster.py" "$PY"
 echo "v6 verify job $JOB  code=$CODE ($COMMIT, $DIRTY modified tracked files)  $DS/$SEQ" \
@@ -101,14 +75,35 @@ echo "v6 verify job $JOB  code=$CODE ($COMMIT, $DIRTY modified tracked files)  $
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 
 RUN=(apptainer exec --nv -B /resnick:/resnick -B /home/xwang3:/home/xwang3 --pwd "$CODE"
-     --env PYTHONPATH="$CODE" --env PYTHONUNBUFFERED=1
+     --env PYTHONPATH="$CODE:/opt/sam3" --env PYTHONUNBUFFERED=1
      --env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True --env P4_BUNDLE_THREADS=1
      --env MPLCONFIGDIR=/tmp/mpl "$SIF")
-WEIGHTS=(--weights "$GRAFT" --tracker-ckpt "$TRACKER")
+
+echo "=== 0. Tri-neck load_model + segment smoke on soup17.pt and graft  $(date)"
+"${RUN[@]}" python - "$SOUP17" "$GRAFT" "$IMG/t000.tif" <<'PYEOF'
+import sys, torch
+import cellsam3
+from cellsam3 import cli
+
+soup_p, graft_p, frame_p = sys.argv[1:4]
+img = cli._read_image(frame_p)
+for label, ckpt in [("soup17", soup_p), ("graft_Ffinal", graft_p)]:
+    m = cellsam3.load_model(ckpt, device="cuda")
+    assert type(m.backbone).__name__ == "SAM3VLBackboneTri", type(m.backbone)
+    lab = cellsam3.segment(m, img, cell_diameter="auto", text_prompt="nuclear")
+    print(f"  [{label}] Tri-neck ok: segmented {int(lab.max())} nuclei on {img.shape}")
+    del m
+    torch.cuda.empty_cache()
+PYEOF
+RC_0=$?
+echo "step 0 exit $RC_0"
+
+WEIGHTS=(--weights "$GRAFT")
+[ -n "$TRACKER" ] && WEIGHTS+=(--tracker-ckpt "$TRACKER")
 [ -n "$BACKBONE" ] && WEIGHTS+=(--backbone-ckpt "$BACKBONE")
 TRACKFLAGS=(--dataset "$DS" --no-auto-fit --max-gpu-gib 500)
 
-echo "=== 1. cellsam3 track (four stages)  $(date)"
+echo "=== 1. cellsam3 track (four stages, tracker-ckpt='${TRACKER:-<none>}')  $(date)"
 T0=$(date +%s)
 "${RUN[@]}" python -m cellsam3.cli track "$IMG" "$OUT/cli_RES" "${WEIGHTS[@]}" \
   --lineage-ckpt "$BUNDLE" "${TRACKFLAGS[@]}" ${DFFLAG[@]+"${DFFLAG[@]}"} --report "$OUT/cli_report.json"
@@ -146,7 +141,7 @@ if [ "$RC_1" -ne 0 ] || [ "$STAGES" = 1 ]; then
   fi
 fi
 
-echo "SUMMARY job $JOB $DS/$SEQ code $COMMIT: step1 track rc=$RC_T compare rc=$RC_1" \
+echo "SUMMARY job $JOB $DS/$SEQ code $COMMIT: step0=$RC_0; step1 track rc=$RC_T compare rc=$RC_1" \
      "(0 = byte-identical); step2 (v6 inputs) rc=$RC_2; step3 track rc=$RC_3T stages rc=$RC_3" \
      "(0 = every stage equal); out $OUT  $(date)"
-[ "$RC_1" -eq 0 ] && exit 0 || exit 1
+[ "$RC_0" -eq 0 ] && [ "$RC_1" -eq 0 ] && exit 0 || exit 1

@@ -148,12 +148,30 @@ def test_build_model_without_backbone_grows_queries(tmp_path, monkeypatch):
         assert torch.equal(demo.state_dict()[k], v), k
 
 
-def test_build_model_requires_detector_and_tracker(monkeypatch):
+def test_build_model_without_tracker_loads_assembled_graft(tmp_path, monkeypatch):
+    _fake_predictor(monkeypatch, n_stock=3)
+    trained = _Demo(7)
+    for p in trained.parameters():
+        torch.nn.init.normal_(p)
+    path = tmp_path / "graft.pt"
+    bundle = {"kind": "p4_vis_dag_milp_bundle", "params_key": "a33373fa51cb"}
+    torch.save({"model_state_dict": trained.state_dict(), "lineage_bundle": bundle}, path)
+
+    demo = vmodel.build_model(Weights(detector=str(path)))
+    assert demo.detector.transformer.decoder.num_queries == 7
+    assert demo.lineage_ckpt == bundle
+    for k, v in trained.state_dict().items():
+        assert torch.equal(demo.state_dict()[k], v), k
+
+
+def test_build_model_requires_detector_and_tracker_for_bare_image(tmp_path, monkeypatch):
     _fake_predictor(monkeypatch, n_stock=3)
     with pytest.raises(ValueError, match="weights.detector"):
         vmodel.build_model(Weights(tracker="t.pt"))
+    img_only = tmp_path / "img.pt"
+    torch.save({"model_state_dict": _ImageModel(4).state_dict()}, img_only)
     with pytest.raises(ValueError, match="weights.tracker"):
-        vmodel.build_model(Weights(detector="d.pt"))
+        vmodel.build_model(Weights(detector=str(img_only)))
 
 
 def test_detector_query_count_rejects_image_format(tmp_path):
@@ -183,6 +201,13 @@ def test_load_video_model_weights(captured):
     assert captured["weights"] == Weights("g.pt", None, "tr.pt", None)
     assert demo.lineage_ckpt == "ln.pt"
 
+    demo2 = api.load_video_model("g.pt")
+    assert captured["weights"] == Weights("g.pt", None, None, None)
+    assert demo2.lineage_ckpt is None
+
+    demo3 = api.load_video_model()
+    assert captured["weights"] == Weights("video", None, None, None)
+
 
 def test_load_video_model_old_names(captured):
     demo = api.load_video_model(detector="d.pt", backbone="b.pt", tracker="tr.pt")
@@ -195,8 +220,8 @@ def test_load_video_model_argument_errors(captured):
         api.load_video_model("a.pt", "tr.pt", detector="b.pt")
     with pytest.raises(ValueError, match="weights"):
         api.load_video_model(tracker="tr.pt")
-    with pytest.raises(ValueError, match="tracker"):
-        api.load_video_model("a.pt")
+    with pytest.raises(ValueError, match="weights"):
+        api.load_video_model("")
     assert "weights" not in captured
 
 
@@ -208,13 +233,19 @@ def test_manifest(capsys):
     m = json.loads(capsys.readouterr().out)
     assert m["source_commit"] == "4b413174"
     ck = m["checkpoints"]
-    assert set(ck) == {"weights", "sam3_multiplex", "lineage"}
-    assert ck["weights"]["file"] == "ckpt_l140_graft_Ffinal.pt"
-    assert ck["weights"]["sha256_prefix"] == "e280d8ab"
-    assert ck["lineage"]["file"] == "lineage_p5_final_vis_milp.pt"
+    assert set(ck) == {"image", "weights", "lineage", "sam3_multiplex"}
+    assert ck["image"]["file"] == "cellsam3.pt"
+    assert ck["image"]["training_file"] == "soup17.pt"
+    assert len(ck["image"]["sha256"]) == 64 and ck["image"]["sha256"].startswith("5f35f2db")
+    assert ck["weights"]["file"] == "cellsam3_video.pt"
+    assert ck["weights"]["training_file"] == "ckpt_l140_graft_Ffinal.pt"
+    assert len(ck["weights"]["sha256"]) == 64 and ck["weights"]["sha256"].startswith("e280d8ab")
+    assert ck["lineage"]["file"] == "cellsam3_lineage.pt"
+    assert ck["lineage"]["training_file"] == "lineage_p5_final_vis_milp.pt"
     assert ck["lineage"]["sha256"].startswith("904140d4")
     assert ck["lineage"]["params_key"] == "a33373fa51cb"
     assert ck["sam3_multiplex"]["file"] == "sam3.1_multiplex.pt"
+    assert len(ck["sam3_multiplex"]["sha256"]) == 64
 
 
 # ---------------------------------------------------------------------------
@@ -235,10 +266,9 @@ SOUP_CKPT = CKPT_DIR / "soup_15_34.pt"
 def test_tracker_checkpoint_equals_soup_on_image_model():
     """`ckpt_final_step03500.pt` holds the frozen stage-1 detector (`soup_15_34.pt`).
 
-    Every image-model tensor that a checkpoint sets must be equal across the two loads. The
-    tracker run trained `propagation_convs` (18 tensors differ in the files), but the Dual-neck
-    image model has no such module, so they do not reach the image model. 4 tensors
-    (`convs.3`, the Dual neck's extra level) are in neither checkpoint and are skipped.
+    Loaded into the SAM 3.1 Tri-neck image model, every model tensor is present in both
+    checkpoints (`neither` is empty), and every detector tensor except the 18 tracker-trained
+    `propagation_convs` tensors is bit-equal.
     """
 
     def load(path):
@@ -259,9 +289,11 @@ def test_tracker_checkpoint_equals_soup_on_image_model():
     ka, kb = ckpt_keys(TRACKER_CKPT, True), ckpt_keys(SOUP_CKPT, False)
     model = set(a)
     assert (model & ka) == (model & kb), "the two checkpoints set different tensors"
-    set_by_ckpt = sorted(model & ka)
     neither = sorted(model - ka - kb)
-    assert all(k.startswith("backbone.vision_backbone.convs.3.") for k in neither)
+    assert not neither, f"unexpected uninitialized Tri-neck tensors: {neither[:10]}"
+    set_by_ckpt = sorted(model & ka)
     differ = [k for k in set_by_ckpt if not torch.equal(a[k], b[k])]
-    assert not differ, f"{len(differ)} tensors differ: {differ[:10]}"
-    assert len(set_by_ckpt) > 1000
+    assert all("propagation_convs." in k for k in differ), (
+        f"non-propagation tensors differ: {[k for k in differ if 'propagation_convs.' not in k][:10]}"
+    )
+    assert len(set_by_ckpt) - len(differ) > 1000

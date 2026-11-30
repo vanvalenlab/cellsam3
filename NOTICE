@@ -1,0 +1,22 @@
+CellSAM3
+Copyright 2026 The Van Valen Lab at the California Institute of Technology (Caltech)
+
+This product fine-tunes and builds upon the following third-party work:
+
+--------------------------------------------------------------------------------
+Segment Anything Model 3 (SAM 3)
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+The CellSAM3 model is a fine-tune of Meta's SAM 3 / SAM 3.1. SAM 3 model code and
+checkpoints are distributed by Meta under their own license terms. Use of the
+CellSAM3 weights is subject to those upstream terms in addition to the license
+in this repository. See https://github.com/facebookresearch/sam3 for the canonical
+SAM 3 release.
+
+A verbatim copy of the SAM License is included at licenses/SAM_LICENSE.txt.
+SAM License section 1.b.i requires that anyone distributing SAM Materials "or
+any derivative works thereof" provide a copy of the Agreement with them. The
+CellSAM3 weights are such a derivative work, so a copy of licenses/SAM_LICENSE.txt
+must accompany any distribution of the weight files, including weights hosted on
+Hugging Face Hub (https://huggingface.co/vanvalenlab/cellsam3).
+--------------------------------------------------------------------------------

@@ -1,8 +1,7 @@
 """Track a CTC-format image sequence and write a CTC RES folder.
 
     python -m cellsam3.video.run --input DATA/Fluo-N2DL-HeLa/01 --output DATA/Fluo-N2DL-HeLa/01_RES \
-        --weights ckpt_l140_graft_Ffinal.pt --tracker-ckpt sam3.1_multiplex.pt \
-        [--lineage-ckpt lineage_p5_final_vis_milp.pt] [--no-objects] [--df-no-det]
+        [--weights video] [--lineage-ckpt lineage] [--no-objects] [--df-no-det]
 
 The run has the four stages of `cellsam3.video.track_video`: tracking (with the detections
 recorded), objects (detection maps, terminal-frame admission, plain detection fusion), the P5
@@ -169,13 +168,18 @@ def track(
     raw = _RawFrames(track_files)
 
     config, est = _fill_diameter(demo, prepared, config, prompt, verbose)
+    lineage_ckpt = (
+        weights.lineage
+        if weights.lineage is not None
+        else getattr(demo, "lineage_ckpt", None)
+    )
     result = _track(
         demo,
         prepared,
         raw,
         config,
         prompt,
-        weights.lineage,
+        lineage_ckpt,
         lineage_config,
         verbose,
         points,
@@ -334,12 +338,15 @@ def add_weight_args(g) -> None:
     `cellsam3 track-movie`."""
     g.add_argument(
         "--weights",
-        required=True,
-        help="tracker-format weights with the detector (the v6 graft, "
-        "ckpt_l140_graft_Ffinal.pt)",
+        default="video",
+        help="assembled video checkpoint (default: 'video' -> cellsam3_video.pt on "
+        "vanvalenlab/cellsam3, or local path such as ckpt_l140_graft_Ffinal.pt)",
     )
     g.add_argument(
-        "--tracker-ckpt", required=True, help="SAM 3.1 multiplex tracker checkpoint"
+        "--tracker-ckpt",
+        default=None,
+        help="optional stock SAM 3.1 multiplex tracker checkpoint (needed only when --weights "
+        "is a bare image-format detector)",
     )
     g.add_argument(
         "--backbone-ckpt",
@@ -350,7 +357,8 @@ def add_weight_args(g) -> None:
     g.add_argument(
         "--lineage-ckpt",
         default=None,
-        help="P5 lineage bundle (lineage_p5_final_vis_milp.pt); enables parent links",
+        help="P5 lineage bundle ('lineage' -> cellsam3_lineage.pt, or local .pt path); "
+        "enables parent links",
     )
     g.add_argument(
         "--lineage-config",

@@ -61,7 +61,10 @@ def load_bundle(bundle, params_key: str | None = None) -> dict:
     `bundle["params_key"] == params_key` when `params_key` is given, and the members are exactly
     the 15 `(fold, seed)` pairs `0..4 x 0..2`, each with `base` and `dag` entries."""
     if isinstance(bundle, (str, Path)):
-        bundle = torch.load(str(bundle), map_location="cpu", weights_only=False)
+        from cellsam3._weights import resolve_weights
+
+        resolved = resolve_weights(bundle, kind="lineage")
+        bundle = torch.load(str(resolved), map_location="cpu", weights_only=False)
     if not (isinstance(bundle, dict) and bundle.get("kind") == BUNDLE_KIND):
         raise ValueError(f"not a {BUNDLE_KIND} checkpoint")
     if params_key is not None and str(params_key) != bundle.get("params_key"):

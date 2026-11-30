@@ -4,7 +4,7 @@ This example tracks macrophages in seven MSK movies. It uses only the public API
 Nothing in the package is specific to these movies. Read
 [docs/DEPLOYMENT.md](../DEPLOYMENT.md) first for the install steps and the weights.
 
-The commands below use the v6 weights (`ckpt_l140_graft_Ffinal.pt` and `sam3.1_multiplex.pt`).
+The commands below use the v6 weights (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`).
 The measurements in this file (the diameters, the GPU peaks and the 2026-10-06 comparisons) were
 made on 2026-10-23 with the older weights (`ckpt_final_step03500.pt` with `soup_15_34.pt`) and
 the tracker output only, before the package had the object step. With the v6 weights the
@@ -63,16 +63,11 @@ normalized first), and it is the number that they print.
   pixel to those of the 2026-10-06 run (H200, 2026-10-23). The v6 weights and the object step
   give other masks.
 
-The data: [docs/superpowers/specs/2026-10-22-real-model-runs/](../superpowers/specs/2026-10-22-real-model-runs/)
-(`diameters.json`).
-
 ## One command
 
 ```bash
 cellsam3 track-movie /path/to/fov1.tiff fov1_out \
-    --weights /path/to/ckpt_l140_graft_Ffinal.pt \
-    --tracker-ckpt /path/to/sam3.1_multiplex.pt \
-    --channel 0 --prompt wholecell --overlay
+    --weights video --channel 0 --prompt wholecell --overlay
 ```
 
 The command writes:
@@ -107,8 +102,7 @@ ValueError: the movie has 3 channels; pass channel=<index>
 import cellsam3
 from cellsam3.video import load_video_model, track_video, write_ctc, write_overlay
 
-demo = load_video_model(weights="/path/to/ckpt_l140_graft_Ffinal.pt",
-                        tracker="/path/to/sam3.1_multiplex.pt")
+demo = load_video_model(weights="video")  # or local /path/to/ckpt_l140_graft_Ffinal.pt
 
 frames = cellsam3.read_movie("/path/to/fov1.tiff", channel=0)    # (64, 2867, 2867) uint16
 result = track_video(demo, frames, text_prompt="wholecell")      # diameter estimated

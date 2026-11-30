@@ -12,20 +12,22 @@ MODEL_INPUT = 1008
 
 @dataclass(frozen=True)
 class Weights:
-    """Checkpoint files. `detector` and `tracker` are required to build the model.
+    """Checkpoint files for the video tracking pipeline.
 
-    v6 files: `detector` = `ckpt_l140_graft_Ffinal.pt` (tracker format: the detector and the
-    fine-tuned tracker in one file), `tracker` = `sam3.1_multiplex.pt`, `lineage` =
-    `lineage_p5_final_vis_milp.pt`.
+    `detector` (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`) is required. When `detector`
+    is an assembled checkpoint holding both `detector.*` and `tracker.model.*`, `tracker` is
+    optional (`None` builds the architecture directly and loads `detector` strictly). `tracker`
+    (`sam3.1_multiplex.pt`) is required only when `detector` is a bare image-format checkpoint.
+    `lineage` (`cellsam3_lineage.pt` / `lineage_p5_final_vis_milp.pt`) enables parent links.
     """
 
-    # tracker-format state dict (keys `detector.*`, `tracker.model.*`), loaded strictly over
-    # the built model
+    # assembled tracker-format state dict (keys `detector.*`, `tracker.model.*`), or bare
+    # image-format detector when `tracker` is also provided
     detector: str | None = None
     # optional image-format checkpoint overlaid first; the strict load of `detector`
     # overwrites it, so it only sets the query count (default: from `detector`)
     backbone: str | None = None
-    tracker: str | None = None  # SAM 3.1 multiplex tracker checkpoint
+    tracker: str | None = None  # optional stock SAM 3.1 multiplex tracker checkpoint
     lineage: str | None = None  # optional P5 lineage bundle; enables parent links
 
 
@@ -118,9 +120,14 @@ class TrackingConfig:
 
 # Per-dataset settings for the 2D Cell Tracking Challenge sets: diameter in pixels, tracker
 # pool size and chunking. "std" sets use the capped-window re-track; the two brightfield sets
-# with thousands of frames chunk every window.
+# with thousands of frames chunk every window and offload video/state to host RAM (matching v6).
 _STD = dict(max_num_objects=768, chunk_frames=0, chunk_when_capped=441, capped_pool=384)
-_BF = dict(max_num_objects=384, chunk_frames=441, chunk_when_capped=0)
+_BF_BASE = dict(
+    max_num_objects=768,
+    chunk_when_capped=0,
+    offload_video=True,
+    offload_state=True,
+)
 PRESETS: dict[str, dict] = {
     "Fluo-N2DL-HeLa": dict(diameter=23.3, **_STD),
     "Fluo-N2DH-SIM+": dict(diameter=47.0, **_STD),
@@ -129,8 +136,8 @@ PRESETS: dict[str, dict] = {
     "DIC-C2DH-HeLa": dict(diameter=123.6, **_STD),
     "Fluo-C2DL-MSC": dict(diameter=98.9, **_STD),
     "PhC-C2DH-U373": dict(diameter=48.3, **_STD),
-    "BF-C2DL-HSC": dict(diameter=18.3, **_BF),
-    "BF-C2DL-MuSC": dict(diameter=32.0, **_BF),
+    "BF-C2DL-HSC": dict(diameter=18.3, chunk_frames=294, **_BF_BASE),
+    "BF-C2DL-MuSC": dict(diameter=32.0, chunk_frames=100, **_BF_BASE),
 }
 
 #: Presets that the v6 system runs with `df_no_det` (detection fusion on all-zero detection

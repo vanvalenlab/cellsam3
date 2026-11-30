@@ -1,8 +1,7 @@
 """
 Halo-based tiled predictor for large image inference.
 
-An alternative to the overlap + IoU-stitching approach in `tiled_predictor.py` /
-`stitcher.py`. Instead of fusing cells that are split across tile boundaries,
+Instead of fusing cells that are split across tile boundaries by IoU matching,
 this scheme guarantees every cell is detected by exactly one tile and never
 needs merging.
 
@@ -171,8 +170,7 @@ class HaloTiledPredictor:
     Args:
         predict_fn: Callable (batch_tensor[B,C,H,W], text_prompt) -> list of
             (masks, scores) per image. `masks` is (N, h, w) binary (or logits >
-            0); `scores` is (N,). Same contract as `create_sam3_predict_fn` in
-            tiled_predictor.py, so existing adapters drop in unchanged.
+            0); `scores` is (N,).
         model_input: Square model input size (read window). Default 1008.
         halo: Halo border per side. Size >= max cell radius. Default 128.
         batch_size: Tiles per forward pass.

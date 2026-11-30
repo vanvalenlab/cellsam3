@@ -1,13 +1,13 @@
 """Build the SAM 3.1 multiplex predictor and load the cell-adapted weights.
 
-Loading order: (1) build the stock SAM 3.1 predictor from the tracker checkpoint, (2) grow the
-detector query bank to the size the cell checkpoint was trained with and, when a backbone
-checkpoint is given, copy the cell backbone and detector head over it, (3) load the full
-detector state dict (strict) over the result.
-
-Step (3) overwrites every tensor of step (2), so the only effect of the backbone checkpoint is
-the query count. Without it, the query count comes from the detector-slot checkpoint
-(`detector.transformer.decoder.query_embed.weight`).
+Loading order:
+1. Build the SAM 3.1 multiplex predictor architecture (loading `weights.tracker` only when
+   explicitly given; an assembled `weights.detector` already carries all `tracker.*` and
+   `detector.*` weights, so no separate stock SAM 3.1 checkpoint is needed).
+2. Grow the detector query bank to the size the cell checkpoint was trained with and, when
+   `weights.backbone` is given, copy the cell backbone and detector head over it.
+3. Load the assembled state dict strictly over the built model (or overlay a bare image-format
+   detector when `weights.tracker` was provided alongside one).
 """
 
 from __future__ import annotations
@@ -31,9 +31,19 @@ _DROP = ("promptable_", "diam_head")
 GROUPS = ("backbone", "detector_head")
 
 
+def is_assembled_state_dict(state_dict: dict) -> bool:
+    """True when `state_dict` contains both `detector.*` and `tracker.*` weights."""
+    return any(k.startswith("detector.") for k in state_dict) and any(
+        k.startswith("tracker.") for k in state_dict
+    )
+
+
 def read_state_dict(path: str) -> "OrderedDict[str, torch.Tensor]":
     """Load a checkpoint and unwrap it to a flat tensor dict."""
-    obj = torch.load(path, map_location="cpu", weights_only=False)
+    from cellsam3._weights import resolve_weights
+
+    resolved = resolve_weights(path, kind="image")
+    obj = torch.load(str(resolved), map_location="cpu", weights_only=False)
     if isinstance(obj, dict):
         for wrapper in ("model_state_dict", "model", "state_dict", "module"):
             inner = obj.get(wrapper)
@@ -79,21 +89,40 @@ def apply_runtime_patches() -> list[str]:
 
 
 def build_predictor(
-    tracker_ckpt: str,
+    tracker_ckpt: str | None = None,
     max_num_objects: int = 768,
     multiplex_count: int = 16,
     use_fa3: bool = False,
 ):
-    """The deployed SAM 3.1 multiplex video predictor with the stock tracker weights."""
-    from sam3.model_builder import build_sam3_multiplex_video_predictor
+    """Build the deployed SAM 3.1 multiplex video predictor.
 
-    return build_sam3_multiplex_video_predictor(
-        checkpoint_path=str(tracker_ckpt),
-        max_num_objects=max_num_objects,
-        multiplex_count=multiplex_count,
-        use_fa3=use_fa3,
-        use_rope_real=False,
+    When `tracker_ckpt` is None, builds the architecture without downloading or reading the
+    gated upstream `sam3.1_multiplex.pt` file; the caller then loads an assembled checkpoint
+    strictly over every parameter and buffer.
+    """
+    import sam3.model_builder as mb
+
+    from cellsam3._weights import resolve_weights
+
+    ckpt_path = (
+        str(resolve_weights(tracker_ckpt, kind="video"))
+        if tracker_ckpt is not None
+        else None
     )
+    orig_dl = getattr(mb, "download_ckpt_from_hf", None)
+    if ckpt_path is None and orig_dl is not None:
+        mb.download_ckpt_from_hf = lambda *a, **k: None
+    try:
+        return mb.build_sam3_multiplex_video_predictor(
+            checkpoint_path=ckpt_path,
+            max_num_objects=max_num_objects,
+            multiplex_count=multiplex_count,
+            use_fa3=use_fa3,
+            use_rope_real=False,
+        )
+    finally:
+        if ckpt_path is None and orig_dl is not None:
+            mb.download_ckpt_from_hf = orig_dl
 
 
 def grow_queries(demo, n_queries: int) -> dict:
@@ -183,9 +212,18 @@ def overlay_cell_weights(demo, ckpt: str, groups=GROUPS) -> dict:
     return rep
 
 
-def load_detector_weights(demo, ckpt: str) -> None:
-    """Load the full detector state dict over the overlaid model (strict)."""
-    sd = torch.load(ckpt, map_location="cpu", weights_only=False)
+def load_detector_weights(demo, ckpt: str | dict) -> None:
+    """Load the full assembled state dict over the built model (strict)."""
+    if isinstance(ckpt, dict):
+        sd = ckpt
+    else:
+        from cellsam3._weights import resolve_weights
+
+        sd = torch.load(
+            str(resolve_weights(ckpt, kind="video")),
+            map_location="cpu",
+            weights_only=False,
+        )
     if isinstance(sd, dict) and "model_state_dict" in sd:
         sd = sd["model_state_dict"]
     demo.load_state_dict(sd, strict=True)
@@ -197,7 +235,10 @@ QUERY_KEY = "detector.transformer.decoder.query_embed.weight"
 
 def detector_query_count(ckpt: str) -> int:
     """Row count of the query bank in a detector-slot checkpoint (memory-mapped read)."""
-    obj = torch.load(ckpt, map_location="cpu", weights_only=False, mmap=True)
+    from cellsam3._weights import resolve_weights
+
+    resolved = resolve_weights(ckpt, kind="video")
+    obj = torch.load(str(resolved), map_location="cpu", weights_only=False, mmap=True)
     sd = obj.get("model_state_dict", obj) if isinstance(obj, dict) else None
     w = sd.get(QUERY_KEY) if isinstance(sd, dict) else None
     if w is None:
@@ -208,13 +249,34 @@ def detector_query_count(ckpt: str) -> int:
 def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = False):
     """Build the full tracking model and return the predictor's `model` (the "demo").
 
-    `weights.detector` (the detector-slot checkpoint) and `weights.tracker` are required;
-    `weights.backbone` is optional (see the module docstring).
+    `weights.detector` is required. When it is an assembled checkpoint containing both
+    `detector.*` and `tracker.*` (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`),
+    `weights.tracker` is optional. When `weights.detector` is a bare image-format checkpoint,
+    `weights.tracker` (`sam3.1_multiplex.pt`) is required. If `weights.detector` also carries an
+    embedded `"lineage_bundle"` dict, it is attached as `demo.lineage_ckpt`.
     """
-    for name in ("detector", "tracker"):
-        path = getattr(weights, name)
-        if not path:
-            raise ValueError(f"weights.{name} is required")
+    from cellsam3._weights import resolve_weights
+
+    if not weights.detector:
+        raise ValueError("weights.detector is required")
+
+    det_path = str(resolve_weights(weights.detector, kind="video"))
+    raw = torch.load(det_path, map_location="cpu", weights_only=False)
+    sd = (
+        raw["model_state_dict"]
+        if isinstance(raw, dict) and isinstance(raw.get("model_state_dict"), dict)
+        else raw
+    )
+    if not isinstance(sd, dict):
+        raise ValueError(f"{det_path}: checkpoint does not contain a state dict")
+
+    assembled = is_assembled_state_dict(sd)
+    if not assembled and not weights.tracker:
+        raise ValueError(
+            "weights.tracker is required when weights.detector is not an assembled "
+            "detector+tracker checkpoint"
+        )
+
     apply_runtime_patches()
     predictor = build_predictor(
         weights.tracker, max_num_objects=max_num_objects, use_fa3=use_fa3
@@ -227,9 +289,22 @@ def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = Fa
             f"({rep['per_group']}), queries {rep.get('queries')}",
             flush=True,
         )
+    if assembled:
+        if not weights.backbone:
+            w = sd.get(QUERY_KEY)
+            if w is None:
+                raise ValueError(f"{det_path}: no {QUERY_KEY}")
+            q = grow_queries(demo, int(w.shape[0]))
+            print(f"  queries {q}", flush=True)
+        demo.load_state_dict(sd, strict=True)
+        print(f"  detector+tracker weights <- {det_path}", flush=True)
     else:
-        q = grow_queries(demo, detector_query_count(weights.detector))
-        print(f"  queries {q}", flush=True)
-    load_detector_weights(demo, weights.detector)
-    print(f"  detector weights <- {weights.detector}", flush=True)
+        rep = overlay_cell_weights(demo, det_path)
+        print(
+            f"  detector weights <- {det_path} ({rep['total_overlaid']} tensors overlaid)",
+            flush=True,
+        )
+
+    if isinstance(raw, dict) and isinstance(raw.get("lineage_bundle"), dict):
+        demo.lineage_ckpt = raw["lineage_bundle"]
     return demo

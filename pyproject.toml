@@ -39,6 +39,11 @@ local = [
     "setuptools<81",  # pkg_resources, removed in setuptools 81
     # one BLAS thread for the CPU lineage step, as the reference runs it (pipeline.py)
     "threadpoolctl",
+    "huggingface_hub>=0.20",
+]
+# Download checkpoints from Hugging Face Hub without installing the full CUDA stack
+hf = [
+    "huggingface_hub>=0.20",
 ]
 # `.mp4` overlays (`write_overlay`, `cellsam3 track-movie --overlay`); without it the overlay is
 # a GIF written with Pillow

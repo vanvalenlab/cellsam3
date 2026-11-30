@@ -34,9 +34,13 @@ def test_the_package_imports_without_torch():
 def test_every_module_imports_without_the_model_stack():
     names = all_modules()
     assert len(names) >= 15
-    for name in names:
-        importlib.import_module(name)
-    assert "sam3" not in sys.modules  # sam3 is only imported when a model is built
+    code = (
+        "import importlib, sys\n"
+        f"for name in {names!r}:\n"
+        "    importlib.import_module(name)\n"
+        "assert 'sam3' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=fk.ROOT)
 
 
 def test_package_exports():
@@ -101,7 +105,18 @@ def test_presets_cover_the_nine_ctc_sets():
         hsc.max_num_objects,
         hsc.chunk_frames,
         hsc.chunk_when_capped,
-    ) == (18.3, 384, 441, 0)
+        hsc.offload_video,
+        hsc.offload_state,
+    ) == (18.3, 768, 294, 0, True, True)
+    musc = preset("BF-C2DL-MuSC")
+    assert (
+        musc.diameter,
+        musc.max_num_objects,
+        musc.chunk_frames,
+        musc.chunk_when_capped,
+        musc.offload_video,
+        musc.offload_state,
+    ) == (32.0, 768, 100, 0, True, True)
     hela = preset("Fluo-N2DL-HeLa")
     assert (
         hela.diameter,
@@ -153,7 +168,10 @@ def test_cli_requires_the_paths():
     with pytest.raises(SystemExit):
         parse("--input", "x")
     with pytest.raises(SystemExit):
-        parse("--input", "x", "--output", "o", "--weights", "w")  # no tracker
+        parse("--output", "o")
+    # --tracker-ckpt is optional when --weights is an assembled checkpoint; --weights defaults to 'video'
+    minimal = parse("--input", "x", "--output", "o")
+    assert minimal.weights == "video" and minimal.tracker_ckpt is None
     a = parse("--input", "x", *REQ)
     assert (
         a.lineage_ckpt is None and a.backbone_ckpt is None and a.lineage_config is None
@@ -194,7 +212,13 @@ def test_cli_picks_a_preset_from_the_folder_layout(tmp_path):
     d = tmp_path / "BF-C2DL-HSC" / "02"
     d.mkdir(parents=True)
     cfg, ds = config_from_args(parse("--input", str(d), *REQ))
-    assert ds == "BF-C2DL-HSC" and cfg.diameter == 18.3 and cfg.chunk_frames == 441
+    assert (
+        ds == "BF-C2DL-HSC"
+        and cfg.diameter == 18.3
+        and cfg.chunk_frames == 294
+        and cfg.offload_video is True
+        and cfg.offload_state is True
+    )
     cfg, ds = config_from_args(
         parse("--input", str(d), "--dataset", "Fluo-N2DL-HeLa", *REQ)
     )
@@ -318,8 +342,9 @@ BANNED = [
 
 def test_sources_are_free_of_internal_references():
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
-    for p in PKG_DIR.rglob("*.py"):
+    root_pkg = PKG_DIR.parent
+    for p in root_pkg.rglob("*.py"):
         text = p.read_text()
         for pat in BANNED:
-            assert not re.search(pat, text), f"{p.name}: matches {pat!r}"
-        assert not emoji.search(text), f"{p.name}: contains an emoji or warning symbol"
+            assert not re.search(pat, text), f"{p}: matches {pat!r}"
+        assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"

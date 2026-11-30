@@ -190,20 +190,90 @@ def _resize_queries(model, num_queries: int) -> None:
         decoder.num_o2m_queries = num_queries
 
 
+def _is_sam31_state_dict(state_dict: dict) -> bool:
+    """True when ``state_dict`` carries SAM 3.1's Tri-neck weights rather than SAM 3's Dual neck."""
+    return any(
+        "propagation_convs" in k or "interactive_convs" in k for k in state_dict
+    )
+
+
+def _remap_interactive(backbone) -> None:
+    """Route ``sam2_backbone_out`` to the ``interactive`` feature stream on a Tri-neck backbone."""
+    orig = backbone.forward_image
+
+    def forward_image(*args, **kwargs):
+        out = orig(*args, **kwargs)
+        if isinstance(out, dict):
+            inter = out.get("interactive")
+            if inter is not None:
+                out["sam2_backbone_out"] = {
+                    "vision_features": inter["vision_features"],
+                    "vision_mask": inter["vision_mask"],
+                    "vision_pos_enc": inter["vision_pos_enc"],
+                    "backbone_fpn": inter["backbone_fpn"],
+                }
+        return out
+
+    backbone.forward_image = forward_image
+
+
+def _build_tri_image_model(
+    bpe_path: Optional[str] = None,
+    interactive: bool = False,
+):
+    """Build a single-image detector on SAM 3.1's Tri neck (``SAM3VLBackboneTri``)."""
+    import sam3.model_builder as mb
+    from sam3.model.vl_combiner import SAM3VLBackboneTri
+
+    from cellsam3 import _fa3
+
+    if bpe_path is None:
+        import pkg_resources
+
+        bpe_path = pkg_resources.resource_filename(
+            "sam3", "assets/bpe_simple_vocab_16e6.txt.gz"
+        )
+
+    with _fa3.helper_patch_context():
+        tri_neck = mb._create_multiplex_tri_backbone(compile_mode=None)
+        text_encoder = mb._create_text_encoder(bpe_path)
+        backbone = SAM3VLBackboneTri(scalp=0, visual=tri_neck, text=text_encoder)
+        if interactive:
+            from sam3.model.sam1_task_predictor import SAM3InteractiveImagePredictor
+
+            inst_predictor = SAM3InteractiveImagePredictor(
+                mb.build_tracker(apply_temporal_disambiguation=False)
+            )
+            _remap_interactive(backbone)
+        else:
+            inst_predictor = None
+        model = mb._create_sam3_model(
+            backbone,
+            mb._create_sam3_transformer(),
+            mb._create_geometry_encoder(),
+            mb._create_segmentation_head(compile_mode=None),
+            mb._create_dot_product_scoring(),
+            inst_predictor,
+            True,
+        )
+    return model
+
+
 def load_model(
-    checkpoint: Union[str, os.PathLike],
+    checkpoint: Optional[Union[str, os.PathLike]] = "image",
     device: str = "cuda",
     patches: Iterable = DEFAULT_PATCHES,
     num_queries: Optional[int] = None,
     sam3_path: Optional[Union[str, os.PathLike]] = None,
     bpe_path: Optional[Union[str, os.PathLike]] = None,
+    interactive: bool = False,
 ):
-    """Build the SAM 3 image model and load CellSAM3 weights into it.
+    """Build the SAM 3 / SAM 3.1 image model and load CellSAM3 weights into it.
 
     Args:
-        checkpoint: Path to a ``.pt`` file with a ``model_state_dict`` entry or a bare
-            state dict, in image-model format (e.g. ``soup_15_34.pt``) or in tracker format
-            (``detector.*`` keys, e.g. ``ckpt_l140_graft_Ffinal.pt``; see
+        checkpoint: Local ``.pt`` path, ``hf://`` URI, URL, or manifest alias
+            (``"image"`` = ``cellsam3.pt``, ``"video"`` = ``cellsam3_video.pt``), in
+            image-model format or assembled tracker format (``detector.*`` keys; see
             ``tracker_to_image_state_dict``).
         device: Torch device for the model.
         patches: Runtime patches, applied before the model is built. ``"fa3"`` enables
@@ -212,33 +282,43 @@ def load_model(
         num_queries: Decoder query count. Read from the checkpoint when None.
         sam3_path: Directory of a SAM 3 source checkout to add to ``sys.path``.
         bpe_path: Tokenizer vocabulary file.
+        interactive: Attach the click/box interactive predictor head.
 
     Returns:
         The model in eval mode on ``device``.
     """
     import torch
 
+    from cellsam3._weights import resolve_weights
+
     _add_sam3_path(sam3_path)
     apply_patches(patches)
-    from sam3.model_builder import build_sam3_image_model
 
-    ckpt = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
+    ckpt_path = resolve_weights(checkpoint, kind="image")
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
     state_dict = tracker_to_image_state_dict(_extract_state_dict(ckpt))
     nq = num_queries or _query_count(state_dict)
 
-    model = build_sam3_image_model(
-        bpe_path=_default_bpe_path(bpe_path),
-        device="cpu",
-        eval_mode=True,
-        load_from_HF=False,
-        enable_segmentation=True,
-    )
+    resolved_bpe = _default_bpe_path(bpe_path)
+    if _is_sam31_state_dict(state_dict):
+        model = _build_tri_image_model(bpe_path=resolved_bpe, interactive=interactive)
+    else:
+        from sam3.model_builder import build_sam3_image_model
+
+        model = build_sam3_image_model(
+            bpe_path=resolved_bpe,
+            device="cpu",
+            eval_mode=True,
+            load_from_HF=False,
+            enable_segmentation=True,
+            enable_inst_interactivity=interactive,
+        )
     _resize_queries(model, nq)
 
     result = model.load_state_dict(state_dict, strict=False)
     n_loaded = len(state_dict) - len(result.unexpected_keys)
     if n_loaded == 0:
-        raise RuntimeError(f"no checkpoint tensor matched the model: {checkpoint}")
+        raise RuntimeError(f"no checkpoint tensor matched the model: {ckpt_path}")
     if result.missing_keys:
         logger.warning(
             "%d model tensors are absent from the checkpoint", len(result.missing_keys)

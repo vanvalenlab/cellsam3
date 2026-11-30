@@ -70,22 +70,32 @@ def _partition_equal(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def compare_res(a: Path, b: Path, label: str) -> bool:
-    """Byte comparison of two RES folders; prints a summary. True = identical."""
+    """Compare two CTC RES folders (`res_track.txt` bytes + `mask*.tif` dtype/shape/pixels)."""
     import tifffile
 
     a, b = Path(a), Path(b)
     fa = {p.name for p in a.iterdir() if p.name not in SIDECARS}
     fb = {p.name for p in b.iterdir() if p.name not in SIDECARS}
     only_a, only_b = sorted(fa - fb), sorted(fb - fa)
-    same, diff = 0, []
+    byte_same, array_same, diff = 0, 0, []
     for n in sorted(fa & fb):
         if (a / n).read_bytes() == (b / n).read_bytes():
-            same += 1
+            byte_same += 1
+            array_same += 1
+            continue
+        if n == "res_track.txt":
+            diff.append(n)
+            continue
+        x, y = tifffile.imread(str(a / n)), tifffile.imread(str(b / n))
+        if x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y):
+            array_same += 1
         else:
             diff.append(n)
     ok = not (only_a or only_b or diff)
+    total = len(fa | fb)
     print(
-        f"[{label}] {a} vs {b}: {same}/{len(fa | fb)} files byte-identical"
+        f"[{label}] {a} vs {b}: {array_same}/{total} files identical "
+        f"({byte_same}/{total} raw-byte-identical)"
         + ("" if ok else f"; only in first {only_a[:5]}, only in second {only_b[:5]}")
     )
     for n in diff[:20]:
