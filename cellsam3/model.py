@@ -45,6 +45,7 @@ MASK_THRESHOLD = 0.5
 LOGIT_CLAMP = 10.0
 DEFAULT_HALO = 128
 DEFAULT_TILE_BATCH = 4
+_MASK_BATCH_SIZE = 16  # 62 MiB per full-resolution float32 buffer at 1008 x 1008
 CLAHE_CLIP_LIMIT = 2.0
 CLAHE_TILE_GRID = (64, 64)
 ZOOM_RANGE = (0.1, 8.0)
@@ -550,51 +551,45 @@ def make_predict_fn(
     import torch
     import torch.nn.functional as F
 
+    def predict_tile(image, text_prompt):
+        size = tuple(image.shape[-2:])
+        x = (image.to(device).float() - 0.5) / 0.5
+        ctx = (
+            torch.autocast(device_type=torch.device(device).type, dtype=torch.bfloat16)
+            if amp
+            else contextlib.nullcontext()
+        )
+        with ctx:
+            class_logits, mask_logits = _run_model(model, x, text_prompt, device)
+        if mask_logits is None:
+            return np.empty((0,) + size, bool), np.empty(0, np.float32)
+        cl = torch.nan_to_num(
+            class_logits[0].float(),
+            nan=-LOGIT_CLAMP,
+            posinf=LOGIT_CLAMP,
+            neginf=-LOGIT_CLAMP,
+        )
+        scores = cl.clamp(-LOGIT_CLAMP, LOGIT_CLAMP).sigmoid().max(dim=-1)[0]
+        keep = torch.nonzero(scores >= score_threshold).flatten()
+        keep = keep[torch.argsort(scores[keep], descending=True)]
+
+        # Preserve global score order for painting. Only a bounded group of masks
+        # is upsampled on the GPU, including on dense tiles with all queries kept.
+        masks = np.empty((keep.numel(),) + size, dtype=bool)
+        for start in range(0, keep.numel(), _MASK_BATCH_SIZE):
+            rows = slice(start, start + _MASK_BATCH_SIZE)
+            ml = torch.nan_to_num(mask_logits[0][keep[rows]].float(), nan=0.0)
+            ml = ml.clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
+            if ml.shape[-2:] != size:
+                ml = F.interpolate(
+                    ml[None], size=size, mode="bilinear", align_corners=False
+                )[0]
+            masks[rows] = (ml.sigmoid() > mask_threshold).cpu().numpy()
+        return masks, scores[keep].cpu().numpy()
+
+    @torch.no_grad()
     def predict_fn(images, text_prompt):
-        size = tuple(images.shape[-2:])
-        x = (images.to(device).float() - 0.5) / 0.5
-        with torch.no_grad():
-            ctx = (
-                torch.autocast(
-                    device_type=torch.device(device).type, dtype=torch.bfloat16
-                )
-                if amp
-                else contextlib.nullcontext()
-            )
-            results = []
-            for i in range(x.shape[0]):
-                with ctx:
-                    class_logits, mask_logits = _run_model(
-                        model, x[i : i + 1], text_prompt, device
-                    )
-                if mask_logits is None:
-                    results.append(
-                        (np.zeros((0,) + size, bool), np.zeros(0, np.float32))
-                    )
-                    continue
-                cl = torch.nan_to_num(
-                    class_logits[0].float(),
-                    nan=-LOGIT_CLAMP,
-                    posinf=LOGIT_CLAMP,
-                    neginf=-LOGIT_CLAMP,
-                )
-                scores = cl.clamp(-LOGIT_CLAMP, LOGIT_CLAMP).sigmoid().max(dim=-1)[0]
-                keep = torch.nonzero(scores >= score_threshold).flatten()
-                if keep.numel() == 0:
-                    results.append(
-                        (np.zeros((0,) + size, bool), np.zeros(0, np.float32))
-                    )
-                    continue
-                keep = keep[torch.argsort(scores[keep], descending=True)]
-                ml = torch.nan_to_num(mask_logits[0][keep].float(), nan=0.0)
-                ml = ml.clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
-                if ml.shape[-2:] != size:
-                    ml = F.interpolate(
-                        ml[None], size=size, mode="bilinear", align_corners=False
-                    )[0]
-                masks = (ml.sigmoid() > mask_threshold).cpu().numpy()
-                results.append((masks, scores[keep].cpu().numpy()))
-        return results
+        return [predict_tile(image.unsqueeze(0), text_prompt) for image in images]
 
     return predict_fn
 
