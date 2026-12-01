@@ -93,6 +93,7 @@ class DetRecorder:
         self._window = {k: 0 for k in _KEYS}
 
     def set_window(self, index: int, side: int, T: int) -> None:
+        self.frame_offset = 0
         self._buf.clear()
         self._win["index"], self._win["side"], self._win["T"] = (
             int(index),
@@ -130,9 +131,14 @@ class DetRecorder:
         out = np.zeros((T, side, side), dtype="uint16")
         for f, m in self._buf.items():
             out[f] = m
+        self.disarm()
+        return out
+
+    def disarm(self) -> None:
+        """Release the active recording, including a partially failed window."""
         self._buf.clear()
         self._win.update(index=None, side=None, T=None)
-        return out
+        self.frame_offset = 0
 
     def observe(self, a, k, det_out, pos) -> None:
         """Record one `run_backbone_and_detection` result (the body of the reference wrapper)."""
@@ -153,6 +159,7 @@ class DetRecorder:
                 f"detection recorder: expected a batch of 1, got keep "
                 f"{tuple(pos.shape)} / mask {tuple(det_out['mask'].shape)}"
             )
+        f += self.frame_offset
         self._bump("calls")
         if not (0 <= f < self._win["T"]):
             self._bump("out_of_range")

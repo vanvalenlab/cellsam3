@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 #: Apparent cell diameter (pixels, in model space) that the detector was trained at.
 TARGET_DIAM = 80.0
@@ -71,7 +71,7 @@ class TrackingConfig:
     save_detections: bool = True
 
     # --- guards ------------------------------------------------------------------------
-    max_gpu_gib: float = 0.0  # 0 = 95% of the visible device
+    max_gpu_gib: float = 0.0  # 0 = 95% of available GPU capacity
     max_store_gib: float = 48.0  # host label-store budget
     limit_frames: int | None = None  # debug: track only the first N frames
     offload_video: bool = False
@@ -79,6 +79,9 @@ class TrackingConfig:
     # True: `run_sequence` fits the run to the GPU (chunks; see fit.py) and
     # retries a window that runs out of memory. False: a run over budget is refused instead.
     auto_fit: bool = True
+
+    # Optional frame microbatch for grounding and mask postprocessing within a pass.
+    frame_batch_size: int | None = field(default=None, kw_only=True)
 
     # --- provenance --------------------------------------------------------------------
     # fields set through `with_overrides`; the GPU fitter never changes them (fit.user_fields)
@@ -96,6 +99,10 @@ class TrackingConfig:
             raise ValueError(
                 "chunk_frames and chunk_when_capped are exclusive; set one to 0"
             )
+        if self.frame_batch_size is not None and (
+            type(self.frame_batch_size) is not int or self.frame_batch_size < 1
+        ):
+            raise ValueError("frame_batch_size must be a positive integer")
         if self.reseed_every < 0:
             raise ValueError("reseed_every must be >= 0 (0 disables the re-seed scan)")
         if self.prompt not in (None, "wholecell", "nuclear"):

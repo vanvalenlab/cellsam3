@@ -86,7 +86,7 @@ def gray_raw(frame) -> np.ndarray:
         g = g.mean(-1)
     if g.ndim != 2:
         raise ValueError(f"frame of shape {g.shape}")
-    return g.astype(np.float32)
+    return g.astype(np.float32, copy=False)
 
 
 def frame_number(path) -> int:

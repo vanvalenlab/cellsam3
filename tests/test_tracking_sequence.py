@@ -264,7 +264,7 @@ def test_chunk_frames_mode(frames):
     demo = ImageDemo()
     cfg = TrackingConfig(**CFG, chunk_frames=12)
     _, rows, _ = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
-    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 12), (12, 12), (24, 6)]
+    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 12), (0, 12), (0, 6)]
     rows = [tuple(r) for r in rows.tolist()]
     # identities survive the seams, so still three tracks
     assert sorted((b, e) for _, b, e, _ in rows) == [(0, 29), (0, 29), (15, 29)]

@@ -248,11 +248,40 @@ def estimate(
                 diams.append(d)
         return (np.concatenate(diams) if diams else np.zeros(0)), n_seen
 
+    # Exclude larger crops after a CUDA OOM. Leave the handler before retrying so
+    # its traceback cannot keep the failed detector state alive.
+    from cellsam3.video.sequence import _is_oom
+    from cellsam3.video.windowtrack import _empty_cache
+
+    oom_side = None
+
+    def bounded_probe(side):
+        nonlocal oom_side
+        try:
+            return probe(side)
+        except RuntimeError as exc:
+            if not _is_oom(exc):
+                raise
+            if side == MIN_SIDE:
+                raise
+        oom_side = side
+        trail.append({"phase": "oom", "side": int(side)})
+        _empty_cache()
+        return None
+
     # --- phase 1: find ANY window that sees enough cells to measure --------------------
     side = None
     most = 0  # the most measurable instances any side saw, for the failure message
-    for cand in search_ladder(frame_max, frame_max):
-        diams, n_seen = probe(cand)
+    ladder = search_ladder(frame_max, frame_max)
+    for cand in ladder:
+        if oom_side is not None and cand >= oom_side:
+            continue
+        measured = bounded_probe(cand)
+        if measured is None:
+            if MIN_SIDE not in ladder:
+                ladder.append(MIN_SIDE)
+            continue
+        diams, n_seen = measured
         most = max(most, len(diams))
         trail.append({"phase": "search", "side": int(cand), "n_instances": int(n_seen)})
         if verbose:
@@ -299,7 +328,12 @@ def estimate(
     prev_resid = None
     damping = False
     for it in range(max_iters):
-        diams, n_seen = probe(side)
+        if oom_side is not None and side >= oom_side:
+            break
+        measured = bounded_probe(side)
+        if measured is None:
+            break
+        diams, n_seen = measured
         if len(diams) < min_instances:
             trail.append(
                 {

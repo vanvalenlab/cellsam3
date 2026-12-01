@@ -70,25 +70,29 @@ def estimate_window_gib(cfg: TrackingConfig, n_frames: int, side: int) -> float:
 
 
 def gpu_budget_gib(cfg: TrackingConfig) -> float:
-    """The GPU budget: `max_gpu_gib` if set, otherwise 95% of device 0, otherwise 0 (no check)."""
+    """The GPU budget: `max_gpu_gib` if set, otherwise 95% of the available capacity, otherwise 0 (no check)."""
     if cfg.max_gpu_gib > 0:
         return cfg.max_gpu_gib
     try:
         import torch
 
         if torch.cuda.is_available():
-            return torch.cuda.get_device_properties(0).total_memory / 2**30 * 0.95
+            device = torch.cuda.current_device()
+            free, total = torch.cuda.mem_get_info(device)
+            # The peak estimate includes this process's model and reusable allocator cache.
+            available = min(total, free + torch.cuda.memory_reserved(device))
+            return available / 2**30 * 0.95
     except Exception:
         pass
     return 0.0
 
 
 def _device_name() -> str | None:
-    """Name of CUDA device 0 for the fit record, or None without one."""
+    """Name of the current CUDA device for the fit record, or None without one."""
     try:
         import torch
 
-        return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+        return torch.cuda.get_device_name() if torch.cuda.is_available() else None
     except (ImportError, RuntimeError):
         return None
 

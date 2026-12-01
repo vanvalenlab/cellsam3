@@ -397,7 +397,6 @@ def run_sequence(
         )
 
     built_pool = getattr(demo, "max_num_objects", None)
-    demo.max_num_objects = int(cfg.max_num_objects)
     # pool-cap warnings logged before window 0 (e.g. by a diameter probe in this process) must
     # not be charged to window 0, where they would force a needless capped re-track
     drain_cap_counter()
@@ -413,7 +412,13 @@ def run_sequence(
             "  detection recorder on: the kept detections of every frame are kept per window",
             flush=True,
         )
+    batch_sizes = {}
     try:
+        demo.max_num_objects = int(cfg.max_num_objects)
+        if cfg.frame_batch_size is not None:
+            for attr in ("batched_grounding_batch_size", "postprocess_batch_size"):
+                batch_sizes[attr] = getattr(demo, attr)
+                setattr(demo, attr, cfg.frame_batch_size)
         if routing is None or detect:
             shards, capped_windows = _track_windows(
                 demo, frames, plan, prompt, cfg, fit_info, verbose, record
@@ -442,6 +447,8 @@ def run_sequence(
         if detect:
             _tag_retries(fit_info, "click")
     finally:
+        for attr, size in batch_sizes.items():
+            setattr(demo, attr, size)
         demo.max_num_objects = built_pool
     t_track = time.time()
 

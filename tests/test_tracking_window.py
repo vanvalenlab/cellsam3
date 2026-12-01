@@ -192,11 +192,31 @@ def test_loss_with_nothing_left_truncates():
     assert sh.restarts == 0
 
 
+class ChunkDemo(fk.FakeDemo):
+    """Read movie time encoded in each image, like a predictor on an actual slice."""
+
+    def __init__(self, scene):
+        self.movie_scene = scene
+        self.state_lengths = []
+        super().__init__(lambda local: self.movie_scene(self.frame_numbers[local]))
+
+    def init_state(self, resource_path, offload_video_to_cpu=False):
+        self.frame_numbers = [
+            int(np.asarray(image)[0, 0, 0]) for image in resource_path
+        ]
+        self.state_lengths.append(len(resource_path))
+        return super().init_state(resource_path, offload_video_to_cpu)
+
+
+def _numbered_frames(n):
+    return [np.full((SIDE, SIDE, 3), f, "uint8") for f in range(n)]
+
+
 def test_chunked_pass_inherits_local_ids_across_seams():
-    demo = fk.FakeDemo(_scene())
+    demo = ChunkDemo(_scene())
     sh = track_window(
         demo,
-        _frames(60),
+        _numbered_frames(60),
         Window(0, 0, SIDE),
         "nuclear",
         0,
@@ -204,7 +224,8 @@ def test_chunked_pass_inherits_local_ids_across_seams():
         seam_iou=0.1,
         verbose=False,
     )
-    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 25), (25, 25), (50, 10)]
+    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 25), (0, 25), (0, 10)]
+    assert demo.state_lengths == [25, 25, 10]
     # identities carry over, so two cells stay two local ids for the whole window
     assert sh.n_local == 2
     assert sh.labels[24, 45, 45] == sh.labels[25, 45, 45] == sh.labels[59, 45, 45] != 0
@@ -213,10 +234,10 @@ def test_chunked_pass_inherits_local_ids_across_seams():
 
 
 def test_chunked_pass_truncates_when_no_frame_reinitialises():
-    demo = fk.FakeDemo(_scene(disappear_after=29))
+    demo = ChunkDemo(_scene(disappear_after=29))
     sh = track_window(
         demo,
-        _frames(60),
+        _numbered_frames(60),
         Window(0, 0, SIDE),
         "nuclear",
         0,
@@ -225,3 +246,49 @@ def test_chunked_pass_truncates_when_no_frame_reinitialises():
     )
     assert sh.truncated_at == 29
     assert not sh.labels[30:].any()
+
+
+def test_chunked_reseed_probes_use_one_frame():
+    demo = ChunkDemo(_scene(appear=35))
+    sh = track_window(
+        demo,
+        _numbered_frames(60),
+        Window(0, 0, SIDE),
+        "cell",
+        0,
+        chunk_frames=8,
+        reseed_every=10,
+        verbose=False,
+    )
+    assert max(demo.state_lengths) == 8
+    assert 1 in demo.state_lengths and sh.init_frame == 40
+    assert not sh.labels[:40].any() and all(sh.n_objects_per_frame[40:])
+
+
+def test_restarts_release_previous_state_before_init():
+    import weakref
+
+    class State(dict):
+        pass
+
+    class Demo(ChunkDemo):
+        previous = None
+
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            assert self.previous is None or self.previous() is None
+            state = State(super().init_state(resource_path, offload_video_to_cpu))
+            self.previous = weakref.ref(state)
+            return state
+
+    demo = Demo(_scene(appear=1))
+    demo.lose_at.add(3)
+    sh = track_window(
+        demo,
+        _numbered_frames(24),
+        Window(0, 0, SIDE),
+        "cell",
+        0,
+        chunk_frames=8,
+        verbose=False,
+    )
+    assert sh.restarts == 1 and sh.init_frame == 1 and sh.truncated_at is None

@@ -320,8 +320,7 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
     the tracker will see. A set diameter is returned untouched with estimate None. Raises
     `ValueError` ending in `scale.MISSING_DIAMETER_HINT` when the estimate fails, and
     `sequence.OutOfGPUMemory` naming the diameter flags when it runs out of GPU memory: the
-    first probe is the whole frame, the estimate runs before the GPU fit, and no retry covers
-    it, so a given diameter is the way out.
+    search probes progressively smaller crops after a CUDA OOM.
     """
     from cellsam3.video.scale import MISSING_DIAMETER_HINT, estimate_diameter
     from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
@@ -492,7 +491,12 @@ def _objects(
     det = detection_maps(capture["detections"], H, W, T)
     t_det = round(time.time() - t0, 2)
     stage[0] = "raw_frames"
-    raw = np.stack([gray_raw(raw_frames[t]) for t in range(T)])
+    raw = np.empty((T, H, W), dtype=np.float32)
+    for t in range(T):
+        gray = gray_raw(raw_frames[t])
+        if gray.shape != (H, W):
+            raise ValueError(f"raw frame {t} has shape {gray.shape}, expected {(H, W)}")
+        raw[t] = gray
     out, out_rows, info = objects_and_lineage(
         labels,
         rows,

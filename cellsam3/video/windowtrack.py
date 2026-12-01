@@ -220,21 +220,27 @@ def track_window(
     """
     import torch
 
-    with torch.no_grad():
-        return _track_window(
-            demo,
-            frames,
-            win,
-            prompt,
-            index,
-            offload_video,
-            offload_state,
-            chunk_frames,
-            seam_iou,
-            reseed_every,
-            verbose,
-            record_detections,
-        )
+    try:
+        with torch.no_grad():
+            return _track_window(
+                demo,
+                frames,
+                win,
+                prompt,
+                index,
+                offload_video,
+                offload_state,
+                chunk_frames,
+                seam_iou,
+                reseed_every,
+                verbose,
+                record_detections,
+            )
+    finally:
+        if record_detections:
+            recorder = getattr(demo, "_det_recorder", None)
+            if recorder is not None and recorder.armed:
+                recorder.disarm()
 
 
 def _track_window(
@@ -269,7 +275,7 @@ def _track_window(
     import torch
     from PIL import Image
 
-    pils = [Image.fromarray(read(f, win)) for f in frames]
+    _reset_gpu_peak()
     T = len(frames)
 
     # Arm the detection recorder for THIS pass: a re-track of the window (capped re-track, OOM
@@ -292,21 +298,34 @@ def _track_window(
     init_trail = []
     state = None
 
-    def _attempt(cand, tag=""):
-        """One seeding attempt at frame `cand` on a fresh state.
+    whole_window = None
 
-        Returns `(generator, first output, state)` on success, `(None, None, state)` on failure,
-        and records the outcome in `init_trail`. The failed state is returned so the caller can
-        keep it alive until the next `init_state`.
-        """
-        st = demo.init_state(resource_path=pils, offload_video_to_cpu=offload_video)
+    def new_state(start, probe=False):
+        nonlocal whole_window
+        offset = start if chunk_frames else 0
+        stop = min(T, offset + (1 if probe else chunk_frames)) if chunk_frames else T
+        images = whole_window
+        if images is None:
+            images = [
+                Image.fromarray(read(frames[t], win)) for t in range(offset, stop)
+            ]
+            if not chunk_frames:
+                whole_window = images
+        if rec is not None:
+            rec.frame_offset = offset
+        st = demo.init_state(resource_path=images, offload_video_to_cpu=offload_video)
         if offload_state:
-            for s in st.get("sam2_inference_states", []):
-                s["storage_device"] = torch.device("cpu")
+            for tracker in st.get("sam2_inference_states", []):
+                tracker["storage_device"] = torch.device("cpu")
+        return st, start - offset
+
+    def _attempt(cand, tag=""):
+        """Seed a fresh state and record the result in movie coordinates."""
+        st, local = new_state(cand)
         # The first `next(g)` runs inference on a span of frames after `cand` (the hotstart
         # buffer), so a failure there can be a total object loss rather than a failed seed.
         # `add_prompt` returns the seeded frame's own output, which answers the real question.
-        prompt_out = demo.add_prompt(st, frame_idx=cand, text_str=prompt)
+        prompt_out = demo.add_prompt(st, frame_idx=local, text_str=prompt)
         n_init = _n_prompt_objects(prompt_out)
         extra = {"phase": tag} if tag else {}
         if n_init == 0:
@@ -319,10 +338,10 @@ def _track_window(
                     f"candidate",
                     flush=True,
                 )
-            return None, None, st
+            return None, None, None
         try:
             g = demo.propagate_in_video(
-                st, start_frame_idx=cand, max_frame_num_to_track=_span(cand)
+                st, start_frame_idx=local, max_frame_num_to_track=_span(cand)
             )
             first = next(g)
         except RuntimeError as e:
@@ -342,7 +361,7 @@ def _track_window(
                     f"tracker lost all of them within ~30 frames; trying the next candidate",
                     flush=True,
                 )
-            return None, None, st
+            return None, None, None
         except StopIteration:
             init_trail.append(
                 {
@@ -352,7 +371,7 @@ def _track_window(
                     **extra,
                 }
             )
-            return None, None, st
+            return None, None, None
         init_trail.append(
             {"frame": cand, "objects": int(n_init), "outcome": "ok", **extra}
         )
@@ -361,10 +380,9 @@ def _track_window(
     for cand in INIT_CANDIDATES:
         if cand >= T:
             break
-        g_, f_, state = _attempt(cand)
-        if g_ is None:
+        gen, first_out, state = _attempt(cand)
+        if gen is None:
             continue
-        gen, first_out = g_, f_
         init_frame = cand
         break
 
@@ -391,17 +409,18 @@ def _track_window(
         _probe = None
         _n_probe, _hit_frames, _why_stop = 0, [], "scan exhausted"
         for f in _scan:
-            if _probe is None:
-                _probe = demo.init_state(
-                    resource_path=pils, offload_video_to_cpu=offload_video
-                )
+            if _probe is None or chunk_frames:
+                _probe = None
+                _probe, _ = new_state(f, probe=True)
             # restore the fields a previous probe wrote to their `init_state` values
             _probe["sam2_inference_states"] = []
             _probe["tracker_metadata"] = {}
             _probe["feature_cache"] = {}
             _probe["cached_frame_outputs"] = {}
             _n = _n_prompt_objects(
-                demo.add_prompt(_probe, frame_idx=f, text_str=prompt)
+                demo.add_prompt(
+                    _probe, frame_idx=0 if chunk_frames else f, text_str=prompt
+                )
             )
             _n_probe += 1
             if _n == 0:
@@ -409,11 +428,10 @@ def _track_window(
             _hit_frames.append(int(f))
             _probe = None  # free its video copy before the confirm loads one
             _empty_cache()
-            g_, f_, state = _attempt(f, tag="reseed")
-            if g_ is None:
+            gen, first_out, state = _attempt(f, tag="reseed")
+            if gen is None:
                 state = None
                 continue
-            gen, first_out = g_, f_
             init_frame = f
             _why_stop = "seeded"
             break
@@ -466,7 +484,6 @@ def _track_window(
     labels = np.zeros((T, win.side, win.side), "uint16")
     obj_to_local, local_to_obj = {}, []
     per_frame, overlap_px = [0] * T, 0
-    _reset_gpu_peak()
 
     restarts = 0
     chunks = 0
@@ -474,7 +491,6 @@ def _track_window(
     _seam_log = []  # (frame, objects at the seam, inherited ids)
     truncated = [None]
     _last_seen = [None]
-    _live_state = [state]
 
     def _reinit_from(nxt):
         """Walk forward from frame `nxt` to the first frame that re-initialises the tracker.
@@ -482,19 +498,17 @@ def _track_window(
         Returns `(generator, first output, state, frame)` or `(None, None, None, None)`.
         """
         while nxt < T:
-            st = demo.init_state(resource_path=pils, offload_video_to_cpu=offload_video)
-            if offload_state:
-                for s_ in st.get("sam2_inference_states", []):
-                    s_["storage_device"] = torch.device("cpu")
-            _live_state[0] = st
-            demo.add_prompt(st, frame_idx=nxt, text_str=prompt)
+            st, local = new_state(nxt)
+            demo.add_prompt(st, frame_idx=local, text_str=prompt)
+            cand_g = None
             try:
                 cand_g = demo.propagate_in_video(
-                    st, start_frame_idx=nxt, max_frame_num_to_track=_span(nxt)
+                    st, start_frame_idx=local, max_frame_num_to_track=_span(nxt)
                 )
                 first = next(cand_g)
             except StopIteration:
                 _last_seen[0] = nxt  # nothing to re-detect here; step past it
+                del st, cand_g
                 nxt += 1
                 continue
             except RuntimeError as e:
@@ -502,92 +516,59 @@ def _track_window(
                 if "No points are provided" not in str(e):
                     raise
                 _last_seen[0] = nxt
+                del st, cand_g
                 nxt += 1
                 continue
             return cand_g, first, st, nxt
         return None, None, None, None
 
-    def _frames(g0, first0, start0):
-        """Yield `(frame_idx, output, segment)`.
-
-        Starts a planned new segment when a chunk is exhausted with frames left, and restarts
-        the tracker if it loses every object.
-        """
-        nonlocal restarts, state, chunks
-        g, first, start, seg = g0, first0, start0, 0
+    def _frames():
+        """Run one state at a time and yield masks in movie coordinates."""
+        nonlocal restarts, chunks, gen, first_out, state
+        start, seg = init_frame, 0
         while True:
+            offset = start if chunk_frames else 0
+            lost = False
             try:
-                for item in itertools.chain([first] if first is not None else [], g):
-                    yield item[0], item[1], seg
-                # The generator ended. Without chunking, or at the last frame, we are done.
-                last = _last_seen[0]
-                if not chunk_frames or last is None or last >= T - 1:
-                    return
-                nxt = last + 1
-                # Release the finished chunk's state before building the next one.
-                g = None
-                first = None
-                _live_state[0] = None
-                state = None
-                _empty_cache()
-                g, first, st, nxt = _reinit_from(nxt)
-                if g is None:
-                    truncated[0] = last
-                    if verbose:
-                        print(
-                            f"    window {index}: chunk ended after frame {last} and NO later "
-                            f"frame re-initialized -- window TRUNCATED at {last}",
-                            flush=True,
-                        )
-                    return
-                state = st
-                chunks += 1
-                seg += 1
-                _seams[nxt] = last  # link frame `nxt` (new segment) to `last`
-                if verbose:
-                    print(
-                        f"    window {index}: chunk seam {last} -> {nxt} (segment {seg})",
-                        flush=True,
-                    )
-                start = nxt
-                continue
+                for local, output in itertools.chain([first_out], gen):
+                    for old in list(state.get("cached_frame_outputs", {})):
+                        if old < local - CACHE_LOOKBACK:
+                            del state["cached_frame_outputs"][old]
+                    yield offset + local, output, seg
             except RuntimeError as e:
                 if "No points are provided" not in str(e):
                     raise
-                last = _last_seen[0]
-                nxt = (last + 1) if last is not None else start + 1
-                g, first, st, nxt = _reinit_from(nxt)
-                if g is None:
-                    truncated[0] = last
-                    if verbose:
-                        print(
-                            f"    window {index}: lost every object after frame {last} and NO "
-                            f"later frame re-initialized -- window TRUNCATED at {last} "
-                            f"({T - 1 - (last or 0)} frames have no masks)",
-                            flush=True,
-                        )
-                    return
-                restarts += 1
-                seg += 1
+                lost = True
+            # Drop generator, state and exception traceback before allocating the next state.
+            gen = first_out = state = None
+            last = _last_seen[0]
+            if last is None or last >= T - 1 or (not lost and not chunk_frames):
+                return
+            _empty_cache()
+            gen, first_out, state, start = _reinit_from(last + 1)
+            if gen is None:
+                truncated[0] = last
                 if verbose:
                     print(
-                        f"    window {index}: lost every object after frame {last}; "
-                        f"re-detected at frame {nxt} (restart {restarts})",
+                        f"    window {index}: no later frame re-initialized; truncated at {last}",
                         flush=True,
                     )
-                start = nxt
+                return
+            seg += 1
+            if lost:
+                restarts += 1
+            else:
+                chunks += 1
+                _seams[start] = last
+            if verbose:
+                event = "re-detection" if lost else "chunk seam"
+                print(
+                    f"    window {index}: {event} {last} -> {start} (segment {seg})",
+                    flush=True,
+                )
 
-    for frame_idx, out, _seg in _frames(gen, first_out, init_frame):
+    for frame_idx, out, _seg in _frames():
         _last_seen[0] = frame_idx
-        # `cached_frame_outputs` holds a bool mask per object per frame and is never pruned; in
-        # this code path nothing reads it, so consumed frames are released.
-        _st = _live_state[0]
-        for old in [
-            k
-            for k in _st.get("cached_frame_outputs", {})
-            if k < frame_idx - CACHE_LOOKBACK
-        ]:
-            _st["cached_frame_outputs"].pop(old, None)
         ids = np.asarray(out["out_obj_ids"]).astype("int64").ravel()
         masks = np.asarray(out["out_binary_masks"])
         if masks.ndim == 4:
@@ -823,7 +804,6 @@ def _track_window_points(
             overlap_pixels=0,
             init_frame=None,
         )
-    pils = [Image.fromarray(read(f, win)) for f in frames]
     _reset_gpu_peak()
 
     def _pass(reverse, seq, a, b, g, group, seg, carried):
@@ -834,7 +814,7 @@ def _track_window_points(
         """
         nonlocal overlap_px
         orig = (lambda f: T - 1 - f) if reverse else (lambda f: f)
-        st = demo.init_state(resource_path=seq[a:b], offload_video_to_cpu=offload_video)
+        st = demo.init_state(resource_path=seq, offload_video_to_cpu=offload_video)
         if offload_state:
             for s in st.get("sam2_inference_states", []):
                 s["storage_device"] = torch.device("cpu")
@@ -919,7 +899,6 @@ def _track_window_points(
 
     def _sweep(reverse, sweep_seeds):
         """Run one sweep segment by segment; `sweep_seeds` are in sweep frames."""
-        seq = pils[::-1] if reverse else pils
         carry, a = {}, 0
         while True:
             b = min(a + seg_len, T)
@@ -933,6 +912,14 @@ def _track_window_points(
             carried, carry, groups = set(carry), {}, {}
             for c in sorted(seg):
                 groups.setdefault(min(seg[c]), []).append(c)
+            seq = (
+                [
+                    Image.fromarray(read(frames[T - 1 - f if reverse else f], win))
+                    for f in range(a, b)
+                ]
+                if groups
+                else []
+            )
             for g in sorted(groups):
                 carry.update(_pass(reverse, seq, a, b, g, groups[g], seg, carried))
             if b >= T:

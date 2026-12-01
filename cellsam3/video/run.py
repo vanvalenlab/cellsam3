@@ -404,6 +404,11 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
         "--max-num-objects", type=int, default=None, help="tracker object pool"
     )
     g.add_argument(
+        "--frame-batch-size",
+        type=int,
+        help="frames per detector and mask postprocessing batch within each tracking pass",
+    )
+    g.add_argument(
         "--chunk-frames",
         type=int,
         default=None,
@@ -461,7 +466,7 @@ def add_run_args(g) -> None:
         type=float,
         default=None,
         help="GPU memory budget in GiB that the run is fitted to by chunking (0 = 95%% of "
-        "device 0); with --no-auto-fit, a run predicted above it is refused",
+        "available GPU capacity); with --no-auto-fit, a run predicted above it is refused",
     )
     g.add_argument(
         "--no-auto-fit",
@@ -564,6 +569,7 @@ def config_overrides(a: argparse.Namespace) -> dict:
         diameter=a.diameter,
         max_num_objects=a.max_num_objects,
         chunk_frames=a.chunk_frames,
+        frame_batch_size=a.frame_batch_size,
         chunk_when_capped=a.chunk_when_capped,
         capped_pool=a.capped_pool,
         prompt=a.prompt,

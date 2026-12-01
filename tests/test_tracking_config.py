@@ -348,3 +348,50 @@ def test_sources_are_free_of_internal_references():
         for pat in BANNED:
             assert not re.search(pat, text), f"{p}: matches {pat!r}"
         assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "4"])
+def test_frame_batch_size_requires_positive_integer(value):
+    with pytest.raises(ValueError, match="frame_batch_size"):
+        TrackingConfig(frame_batch_size=value).validate()
+
+
+def test_both_tracking_commands_accept_frame_batch_size():
+    from cellsam3.video.run import build_movie_parser, movie_config_from_args
+
+    argv = ["--input", "x", "--output", "o", "--frame-batch-size", "4"]
+    folder, _ = config_from_args(parse(*argv))
+    movie = movie_config_from_args(build_movie_parser().parse_args(argv))
+    for cfg in (folder, movie):
+        assert cfg.frame_batch_size == 4
+        assert "frame_batch_size" in cfg.user_set
+
+
+@pytest.mark.parametrize("batch_size, fail", [(None, False), (4, False), (4, True)])
+def test_frame_batch_size_inside_window_and_after_run(monkeypatch, batch_size, fail):
+    import numpy as np
+
+    from cellsam3.video import sequence
+
+    demo = fk.FakeDemo(lambda f: [])
+    demo.batched_grounding_batch_size, demo.postprocess_batch_size = 16, 8
+    seen = []
+    track_window = sequence.track_window
+
+    def check_window(demo, *args, **kwargs):
+        seen.append((demo.batched_grounding_batch_size, demo.postprocess_batch_size))
+        if fail:
+            raise RuntimeError("window failed")
+        return track_window(demo, *args, **kwargs)
+
+    monkeypatch.setattr(sequence, "track_window", check_window)
+    monkeypatch.setattr(sequence, "gpu_budget_gib", lambda cfg: 0)
+    cfg = TrackingConfig(diameter=2, auto_fit=False, frame_batch_size=batch_size)
+    frames = [np.zeros((16, 16, 3), dtype="uint8")]
+    if fail:
+        with pytest.raises(RuntimeError, match="window failed"):
+            sequence.run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    else:
+        sequence.run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert seen == ([(batch_size, batch_size)] if batch_size else [(16, 8)])
+    assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 8)

@@ -508,3 +508,28 @@ def test_write_shard_npz_matches_the_reference_schema(tmp_path):
     ma, mb = (json.loads(bytes(z["_meta"]).decode()) for z in (za, zb))
     assert ma == mb
     assert list(ma["plan"]) == list(mb["plan"])
+
+
+def test_chunked_recorder_paints_movie_frames(frames):
+    demo = DetDemo()
+    sh = track_window(
+        demo,
+        frames,
+        Window(0, 0, 128),
+        "nuclear",
+        0,
+        chunk_frames=7,
+        verbose=False,
+        record_detections=True,
+    )
+    assert len(frames) == 20
+    assert [p[2] for p in demo.propagations] == [7, 7, 6]
+    # Last call wins, including the second call on each chunk's first frame.
+    expected = np.zeros_like(sh.dets)
+    offset = 0
+    for _, kwargs, det_out, pos in demo.calls:
+        local = kwargs["frame_idx"]
+        expected[offset + local] = dt.paint(det_out["mask"][0], pos[0], 128)
+        if local == kwargs["num_frames"] - 1:
+            offset += kwargs["num_frames"]
+    np.testing.assert_array_equal(sh.dets, expected)
