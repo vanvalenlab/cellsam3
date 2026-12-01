@@ -44,6 +44,20 @@ labels = cellsam3.segment(model, image, cell_diameter="auto")       # (H, W) int
 cellsam3 segment image.tif --diameter auto -o image_labels.tif
 ```
 
+To segment a 2D image in napari, install the local and napari extras in the same environment:
+
+```bash
+uv pip install "cellsam3[local,napari] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-v6-system"
+napari image.tif
+```
+
+Open **Plugins → Segment an image (CellSAM3)**, select a 2D image layer, and click
+**Segment selected image**. The widget uses the image checkpoint configured above and adds
+a labels layer aligned to the source. It supports single-resolution grayscale and RGB images
+(alpha is ignored). Pick the nuclear or whole-cell prompt for your stain. Set the diameter in
+pixels if automatic estimation fails on a sparse field. Images larger than one model window
+after diameter scaling use halo tiling automatically.
+
 Track a movie (with cell division lineage):
 
 ```python
