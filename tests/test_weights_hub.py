@@ -182,3 +182,17 @@ def test_license_and_notice_files_present():
     assert not (ROOT / "cellsam3" / "tiling" / "stitcher.py").exists()
     assert not (ROOT / "cellsam3" / "tiling" / "tiled_predictor.py").exists()
     assert not (ROOT / "cellsam3" / "tiling" / "tile_generator.py").exists()
+
+
+def test_missing_release_artifact_names_local_override(tmp_path, monkeypatch):
+    class Missing(Exception):
+        response = types.SimpleNamespace(status_code=404)
+
+    def missing(*args):
+        raise Missing()
+
+    monkeypatch.delenv("CELLSAM3_VIDEO_WEIGHTS", raising=False)
+    monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
+    monkeypatch.setattr(_weights, "_fetch_hf", missing)
+    with pytest.raises(FileNotFoundError, match="cellsam3_video.pt.*CELLSAM3_VIDEO_WEIGHTS"):
+        _weights.resolve_weights("video")

@@ -3,22 +3,31 @@
 CellSAM3 is SAM 3.1 fine-tuned for 2D cell segmentation, video cell tracking, and division
 lineage reconstruction in microscopy images.
 
-This branch (`deploy-v6-system` / `deploy-latest-model`) ships the production inference package:
+This branch (`deploy-v6-system`) ships the production inference package:
 - **2D segmentation (`cellsam3.pt`)**: 55-dataset CellSAM 3.1 image model with automatic scale
   estimation and halo tiling for arbitrarily large images.
 - **Video tracking & lineage (`cellsam3_video.pt` + `cellsam3_lineage.pt`)**: the 4-stage CTC v6
   system (grafted stage-2 detector + fine-tuned SAM 3.1 multiplex tracker, detection fusion, and
   15-member P5 division lineage ensemble). No separate `facebook/sam3.1` download is required.
 
-Model weights are hosted on Hugging Face Hub at
-[`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3) and downloaded + cached
-automatically on first use (`~/.cache/cellsam3`, overridable via `CELLSAM3_CACHE`).
+For a fresh machine, copy the release checkpoints listed in the [deployment manifest](cellsam3/deploy_manifest.json)
+and verify their SHA-256 hashes. Set the paths for the tasks you use before running the examples.
+
+```bash
+export CELLSAM3_WEIGHTS=/path/to/soup17.pt
+export CELLSAM3_VIDEO_WEIGHTS=/path/to/ckpt_l140_graft_Ffinal.pt
+export CELLSAM3_LINEAGE_WEIGHTS=/path/to/lineage_p5_final_vis_milp.pt
+```
+
+With no local override, the loader requests the manifest filename from
+[`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3) and caches it in
+`~/.cache/cellsam3`. This requires that exact artifact to be published and accessible.
 
 ## Quickstart
 
 ```bash
 # Install torch for your CUDA first, then SAM 3 at commit 9f22cb9 (see docs/DEPLOYMENT.md).
-pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-latest-model"
+uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-v6-system"
 # Optional: use "cellsam3[local,overlay]" to write .mp4 overlays (otherwise .gif).
 ```
 
@@ -27,7 +36,7 @@ Segment one image:
 ```python
 import cellsam3
 
-model  = cellsam3.load_model()                                      # downloads cellsam3.pt (or pass a local .pt path)
+model  = cellsam3.load_model()                                      # resolves the image checkpoint
 labels = cellsam3.segment(model, image, cell_diameter="auto")       # (H, W) int32
 ```
 

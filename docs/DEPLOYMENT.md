@@ -31,13 +31,13 @@ uv venv --python 3.10 .venv && source .venv/bin/activate
 uv pip install "torch==2.10.0" "torchvision==0.25.0" --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
 git clone https://github.com/facebookresearch/sam3.git ../sam3 && git -C ../sam3 checkout 9f22cb9
 uv pip install -e ../sam3
-uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-latest-model"
+uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-v6-system"
 ```
 
 To install from a clone, use an editable install:
 
 ```bash
-git clone -b deploy-latest-model https://github.com/vanvalenlab/cellsam3.git && cd cellsam3
+git clone -b deploy-v6-system https://github.com/vanvalenlab/cellsam3.git && cd cellsam3
 uv pip install -e ".[local]"        # add ",dev" for pytest and ruff
 ```
 
@@ -61,7 +61,7 @@ and run `hf auth login` (or set `HF_TOKEN`) once before auto-downloading weights
 
 ## Weights
 
-Three checkpoints ship on [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3).
+The manifest names three release checkpoints for [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3).
 Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 
 | manifest key | public file (`training_file`) | alias | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |

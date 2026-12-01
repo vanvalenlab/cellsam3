@@ -195,7 +195,15 @@ def resolve_weights(
         dest = cdir / filename
         if _cached(dest, expected_sha):
             return dest
-        downloaded = _fetch_hf(repo_id, filename, cdir)
+        try:
+            downloaded = _fetch_hf(repo_id, filename, cdir)
+        except Exception as exc:
+            if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+                raise
+            raise FileNotFoundError(
+                f"Checkpoint {repo_id}/{filename} was unavailable. Pass its local .pt path "
+                f"or set {_KIND_ENV[key]} to that path."
+            ) from exc
         if expected_sha:
             actual = sha256_file(downloaded)
             if actual != expected_sha:
