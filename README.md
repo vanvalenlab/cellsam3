@@ -82,6 +82,9 @@ clicked cells.
   (`cellsam3 segment --diameter auto`) measure the median cell diameter directly from the image or
   movie using the deployed detector. At least 6 cells must be detected in one probed window; on a
   sparse field, pass `cell_diameter=` (`--diameter` on the CLI) explicitly.
+- **Smaller GPUs**: For full movie tracking, try `--frame-batch-size 4 --chunk-frames 0`.
+  See the [release-checkpoint measurements and example](docs/DEPLOYMENT.md#full-v6-tracking-on-a-smaller-gpu)
+  for the 23 GiB test, including track and parent-link agreement.
 - **GPU memory fitting**: tracking automatically chunks long sequences to fit the visible GPU's
   memory budget. See [Which GPU do I need](docs/DEPLOYMENT.md#which-gpu-do-i-need).
 - **Manifest & licenses**: run `cellsam3 manifest` to inspect pinned filenames, byte sizes, and

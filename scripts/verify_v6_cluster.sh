@@ -10,7 +10,7 @@
 #SBATCH --error=/resnick/scratch/xwang3/claude-tmp/v6_verify/logs/v6_%j.err
 #
 # Real-weights check of the deploy package against CTC package v6 on Fluo-N2DL-HeLa/01
-# (the sequence of the v6 SW/ dry runs: 93 / 93 files byte-identical on H200, 260 parent links),
+# (the H200 run matched all 92 decoded masks and the track file, including 260 parent links),
 # WITHOUT passing --tracker-ckpt (verifying standalone assembled-checkpoint loading), plus a
 # SAM 3.1 Tri-neck `load_model` + `segment` smoke test on both `soup17.pt` and the v6 graft.
 #
@@ -19,7 +19,7 @@
 #   CODE=<checkout> sbatch scripts/verify_v6_cluster.sh # test another checkout
 #   STAGES=1 sbatch scripts/verify_v6_cluster.sh        # per-stage diffs also when step 1 passes
 #
-# Exit code: 0 = step 0 + step 1 pass (byte-identical to v6), 1 = differs/fails, 2 = setup error.
+# Exit code: 0 = smoke test passes and decoded masks and track file match v6, 1 = mismatch/failure, 2 = setup error.
 set -uo pipefail
 
 G=/resnick/groups/vanvalenlab/etsou
@@ -58,11 +58,12 @@ for f in "$CODE/cellsam3/video/pipeline.py" "$GRAFT" "$BUNDLE" "$SIF"; do
 done
 [ -d "$IMG" ] || { echo "missing image folder: $IMG"; exit 2; }
 [ -d "$V6_RES" ] || { echo "missing v6 package RES: $V6_RES"; exit 2; }
-for f in "$GRAFT" "$BUNDLE"; do
+for f in "$GRAFT" "$BUNDLE" "$SOUP17"; do
   if [ -s "$V6_CKTXT" ] && grep -q "$(sha256sum "$f" | cut -c1-64)" "$V6_CKTXT"; then
     echo "sha256 ok: $f"
   else
-    echo "sha256 of $f NOT found in $V6_CKTXT"
+    echo "sha256 of $f NOT found in $V6_CKTXT" >&2
+    exit 2
   fi
 done
 mkdir -p "$OUT"
@@ -114,7 +115,7 @@ if [ "$RC_T" -eq 0 ]; then
   "${RUN[@]}" python "$PY" compare "$OUT/cli_RES" "$V6_RES"
   RC_1=$?
 fi
-[ "$RC_1" -eq 0 ] && echo "STEP 1 PASS: byte-identical to the v6 package RES" \
+[ "$RC_1" -eq 0 ] && echo "STEP 1 PASS: decoded masks and track file match the v6 package RES" \
                   || echo "STEP 1 DIFFER (or failed): per-stage diffs follow"
 
 RC_2=skip; RC_3=skip; RC_3T=skip
@@ -142,6 +143,6 @@ if [ "$RC_1" -ne 0 ] || [ "$STAGES" = 1 ]; then
 fi
 
 echo "SUMMARY job $JOB $DS/$SEQ code $COMMIT: step0=$RC_0; step1 track rc=$RC_T compare rc=$RC_1" \
-     "(0 = byte-identical); step2 (v6 inputs) rc=$RC_2; step3 track rc=$RC_3T stages rc=$RC_3" \
+     "(0 = decoded masks and track file match); step2 (v6 inputs) rc=$RC_2; step3 track rc=$RC_3T stages rc=$RC_3" \
      "(0 = every stage equal); out $OUT  $(date)"
 [ "$RC_0" -eq 0 ] && [ "$RC_1" -eq 0 ] && exit 0 || exit 1

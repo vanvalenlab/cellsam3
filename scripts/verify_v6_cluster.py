@@ -3,10 +3,9 @@
 Three subcommands (all paths are arguments; the shell script holds the cluster paths):
 
   compare A B
-      Byte comparison of two CTC RES folders (`mask*.tif` and `res_track.txt`; the v6
-      `_provenance.json` sidecar is ignored). For each mask file that differs: the pixel count
-      that differs and whether the two frames have the same partition (the same objects under
-      other numbers). Exit 0 when every file is byte-identical, else 1.
+      Compare a pair of CTC RES folders. Require identical file sets (ignoring
+      `_provenance.json`), identical decoded mask dtypes, shapes and pixels, and identical
+      `res_track.txt` bytes. Report raw byte matches separately. Exit 0 on a match, else 1.
 
   track --input SEQ --output DIR <the flags of `cellsam3 track`>
       GPU. Runs only the tracker of the deploy package (stage 1, with the detections recorded),
@@ -18,8 +17,8 @@ Three subcommands (all paths are arguments; the shell script holds the cluster p
       CPU. Runs stages 2-4 of the deploy package on a tracker RES + shard (ours or the v6
       run's) and compares every stage with the v6 intermediates where they are given:
       TRK vs V6TRK, the DET maps vs W/det, the term stack vs W/term, the plain DF vs W/df, the
-      lineage counts vs the l141 report J, the output vs PKG (byte for byte, after the output
-      is written as CTC files to DIR/RES). Exit 0 when every given comparison is equal.
+      lineage counts vs the l141 report J, the decoded output masks and track file vs PKG
+      after writing them to DIR/RES. Exit 0 when every given comparison is equal.
 
 The raw frames are the `t*.tif` files of SEQ read as float32 (`frames.read_gray_raw`), in
 frame-number order, as the reference reads them.
@@ -94,7 +93,7 @@ def compare_res(a: Path, b: Path, label: str) -> bool:
     ok = not (only_a or only_b or diff)
     total = len(fa | fb)
     print(
-        f"[{label}] {a} vs {b}: {array_same}/{total} files identical "
+        f"[{label}] {a} vs {b}: {array_same}/{total} files match by mask arrays or track-file bytes "
         f"({byte_same}/{total} raw-byte-identical)"
         + ("" if ok else f"; only in first {only_a[:5]}, only in second {only_b[:5]}")
     )

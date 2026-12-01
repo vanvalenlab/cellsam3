@@ -526,6 +526,18 @@ def cmd_parity(a) -> int:
     n_pairs = sum(pair_count.values())
     identity = sum(max(v) for v in dom.values()) / n_pairs if n_pairs else None
     n_tn, n_tp = len(new["tracks"]), len(prod["tracks"])
+    new_parents = {(int(c), int(p)) for c, _, _, p in new["tracks"] if p != "0"}
+    prod_parents = {(int(c), int(p)) for c, _, _, p in prod["tracks"] if p != "0"}
+    # Pair each track to at most one reference ID using matched-frame support.
+    # Keep unmapped parent links in the precision/recall denominators.
+    id_map, used_ref = {}, set()
+    for (c, r), _ in sorted(pair_count.items(), key=lambda item: (-item[1], item[0])):
+        if c not in id_map and r not in used_ref:
+            id_map[c] = r
+            used_ref.add(r)
+    matched_parents = sum(
+        (id_map.get(c), id_map.get(p)) in prod_parents for c, p in new_parents
+    )
     mean_matched = float(np.mean(all_ious)) if all_ious else 0.0
     denom = len(all_ious) + un_new + un_prod
     track_rel = (n_tn - n_tp) / n_tp if n_tp else None
@@ -546,6 +558,16 @@ def cmd_parity(a) -> int:
         unmatched_prod=int(un_prod),
         n_tracks_new=n_tn,
         n_tracks_prod=n_tp,
+        n_parent_links_new=len(new_parents),
+        n_parent_links_prod=len(prod_parents),
+        parent_links_identical_by_id=new_parents == prod_parents,
+        matched_parent_links=matched_parents,
+        parent_link_precision=matched_parents / len(new_parents)
+        if new_parents
+        else None,
+        parent_link_recall=matched_parents / len(prod_parents)
+        if prod_parents
+        else None,
         track_count_rel_diff=None if track_rel is None else round(track_rel, 4),
         n_labels_new=len(labels_new),
         n_labels_prod=len(labels_prod),

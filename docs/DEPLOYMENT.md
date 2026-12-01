@@ -722,11 +722,12 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |
 | `--max-num-objects` | tracker object pool |
+| `--frame-batch-size` | frames per detector and postprocessing batch (default uses the model setting). Smaller batches reduce GPU memory while allowing continuous tracking. |
 | `--chunk-frames` | start the tracker again every N frames in every window |
 | `--chunk-when-capped` | track a window again in chunks of N frames when its object pool fills |
 | `--capped-pool` | object pool for that second pass |
 | `--limit-frames` | debug: track only the first N frames |
-| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of device 0) |
+| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of available GPU capacity) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
 | `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)). With `--detect`, it also tracks the cells that the text prompt finds |
@@ -773,7 +774,7 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
 `--df-no-det`, `--diameter`,
-`--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
+`--max-num-objects`, `--frame-batch-size`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
 
@@ -803,8 +804,71 @@ sizes and their sha256 checksums.
 
 ## Which GPU do I need
 
+### Release image checkpoint
+
+On an NVIDIA L40S with PyTorch 2.8.0+cu129, `soup17.pt` segmented the 700 × 1100
+HeLa/01 frame `t000.tif` under 8, 12 and 16 GiB CUDA allocator caps and uncapped
+(job 9049802). Peak memory including loading was 4.55 GiB allocated and 4.72 GiB
+reserved. The full label images matched the uncapped pre-change implementation for
+normal inference, a dense stress test accepting all 1,024 queries, and automatic
+diameter estimation (66, 384 and 79 instances respectively). Batching masks reduced
+the dense test's peak from 12.44 GiB allocated. These are allocator measurements on
+one GPU and image. CUDA context and driver memory sit outside these allocator counters.
+Use `scripts/verify_image_memory.py` to check the target GPU and workload.
+
+### Full v6 tracking on a smaller GPU
+
+For a 24 GB-class machine, start with four frames per detector and mask postprocessing
+batch. Explicitly setting `--chunk-frames 0` keeps the fitter from shortening the
+tracking pass in advance. It can still retry an individual window after a CUDA OOM.
+Set the checkpoint paths as described in the README. For a movie of nuclei:
+
+```bash
+cellsam3 track-movie movie.tif results --prompt nuclear --diameter auto \
+    --frame-batch-size 4 --chunk-frames 0 --lineage-ckpt lineage --strict-objects
+```
+
+The equivalent Python overrides to `track_video` are `frame_batch_size=4`,
+`chunk_frames=0`, and `strict_objects=True`, with the lineage bundle loaded. A known
+diameter in native pixels avoids the scale probe. The fitter's historical estimate
+does not account for detector batch size.
+
+The following runs used the assembled release graft and P5 bundle, all 92 HeLa/01
+frames, and the preset diameter of 23.3 px. The uncapped, pre-change H200 reference
+produced 771 tracks and 260 parent links. Matched links are counted after mapping
+track IDs one-to-one by the number of matched frames.
+
+| L40S configuration | Peak allocated / reserved (GiB) | Tracks | Matched links / predicted links | Mean matched mask IoU |
+|---|---:|---:|---:|---:|
+| Uncapped, default batch | 34.36 / 38.95 | 774 | 258 / 264 | 0.9965 |
+| 30 GiB cap, automatic chunking | 24.84 / 27.35 | 818 | 218 / 234 | 0.9919 |
+| 23 GiB cap, automatic chunking | 22.27 / 22.47 | 897 | 180 / 204 | 0.9911 |
+| 23 GiB cap, batches of 4 and full passes | 15.12 / 15.99 | 768 | 254 / 260 | 0.9967 |
+
+These measurements include loading, tracking and any failed attempts. All runs used an
+L40S with 44.39 GiB visible to PyTorch. The three capped runs constrain its allocator.
+The process used about 7.7 GiB of host RAM for this sequence. Longer movies and larger
+fields also need space for the movie, detection maps and output labels on the host.
+For the full-pass L40S run, the window with two re-detections peaked at 33.4 GiB.
+
+With automatic diameter, the same 23 GiB L40S command estimated 25.68 px and completed
+without an OOM retry in 583 seconds (job 9050906). Peak allocated/reserved memory was
+15.32/16.29 GiB. Compared with uncapped L40S automatic diameter, mean matched mask IoU
+was 0.9971, with 702 versus 705 tracks and 255 matched parent links out of 258 predicted
+and 256 reference links. With the preset diameter, the public command took 737 seconds
+(job 9050905). The 23 GiB and 30 GiB automatic-chunking rows above are jobs 9049805 and
+9049808. Use `scripts/verify_capped.slurm` to repeat the measurements and compare RES
+outputs on another sequence.
+On H200 at a 45 GiB allocator cap, both diameter modes reproduced all 92 decoded
+masks and the complete track table of their respective uncapped pre-change references
+(jobs 9049827 and 9049832). Peak allocated memory was 34.39 GiB with the preset
+diameter and 34.47 GiB with automatic diameter.
+
+### Tracking memory budget
+
 The run fits itself to the GPU that it runs on. This applies to `track_video`, `cellsam3 track`
-and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
+and `cellsam3 track-movie`. The fitter uses an October 2026 calibration of the earlier tracker.
+The macrophage figures below describe that checkpoint, movie and H200 allocator configuration.
 
 - The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
   frames. Each frame of one propagation pass adds approximately 0.02 GiB.
@@ -827,14 +891,13 @@ and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
   movies it peaked at 11.5 to 41.7 GiB. Six movies have frames of approximately 2867 x 2867,
   and their first probe saw 101 to 240 cells (19.6 to 41.7 GiB). One movie
   (`3t3_death_2/fov3`) has frames of 1945 x 1946, and its first probe saw 82 cells
-  (11.5 GiB). On a GPU with less free memory than that, give the diameter (`--diameter`). If
-  the estimate runs out of GPU memory, the run stops with a message that tells you to give
-  `--diameter`.
+  (11.5 GiB). After a CUDA OOM the search skips larger probes and tries smaller crops.
+  Supply a known diameter with `--diameter` to bypass this step.
 
 ### The budget and the estimate
 
-The run tracks the windows one at a time, and it empties the CUDA cache between them. Thus the
-GPU peak of a run is the peak of one window. Before tracking, the run predicts that peak and
+The run tracks one window at a time and empties the CUDA cache between windows. The
+estimate covers one tracking window. Loading and diameter estimation have separate peaks. The run
 prints it:
 
 ```text
@@ -842,7 +905,7 @@ prints it:
 ```
 
 - The budget is `max_gpu_gib` (`--max-gpu-gib`). If it is 0 (the default), the budget is 95% of
-  the memory of CUDA device 0. If other processes use the same GPU, give `--max-gpu-gib`.
+  the current CUDA device’s free memory plus this process’s PyTorch-reserved memory.
 - The prediction is `BASE_GIB + FRAME_GIB x frames per pass`, with `BASE_GIB = 36.0` and
   `FRAME_GIB = 0.019` (`cellsam3/video/fit.py`). The frames per pass are the frames of the
   movie, or `chunk_frames` if that is smaller.
@@ -854,7 +917,7 @@ prints it:
 - The frame term comes from a long run of the training repository: 1764 frames per pass peaked
   at 68.4 GiB.
 
-### What fits which GPU
+### Earlier tracker calibration on the macrophage movie
 
 | GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | source | longest pass without chunks (computed) |
 |---|---|---|---|---|
