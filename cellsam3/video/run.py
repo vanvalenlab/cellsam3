@@ -404,6 +404,12 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
         "--max-num-objects", type=int, default=None, help="tracker object pool"
     )
     g.add_argument(
+        "--preserve-conditioning",
+        action="store_true",
+        default=None,
+        help="preserve a surviving cell's tracking memory when a shared anchor is removed",
+    )
+    g.add_argument(
         "--frame-batch-size",
         type=int,
         help="frames per detector and mask postprocessing batch within each tracking pass",
@@ -570,6 +576,7 @@ def config_overrides(a: argparse.Namespace) -> dict:
         max_num_objects=a.max_num_objects,
         chunk_frames=a.chunk_frames,
         frame_batch_size=a.frame_batch_size,
+        preserve_conditioning=a.preserve_conditioning,
         chunk_when_capped=a.chunk_when_capped,
         capped_pool=a.capped_pool,
         prompt=a.prompt,

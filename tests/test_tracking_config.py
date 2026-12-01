@@ -395,3 +395,15 @@ def test_frame_batch_size_inside_window_and_after_run(monkeypatch, batch_size, f
         sequence.run_sequence(demo, frames, cfg, "nuclear", verbose=False)
     assert seen == ([(batch_size, batch_size)] if batch_size else [(16, 8)])
     assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 8)
+
+
+def test_preserve_conditioning_cli_opt_in_and_default():
+    from cellsam3.video.run import build_movie_parser, movie_config_from_args
+
+    for args, expected in (([], False), (["--preserve-conditioning"], True)):
+        argv = ["--input", "x", "--output", "o", *args]
+        folder, _ = config_from_args(parse(*argv))
+        movie = movie_config_from_args(build_movie_parser().parse_args(argv))
+        for cfg in (folder, movie):
+            assert cfg.preserve_conditioning is expected
+            assert ("preserve_conditioning" in cfg.user_set) is expected

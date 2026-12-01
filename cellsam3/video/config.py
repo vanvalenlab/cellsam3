@@ -83,6 +83,8 @@ class TrackingConfig:
     # Optional frame microbatch for grounding and mask postprocessing within a pass.
     frame_batch_size: int | None = field(default=None, kw_only=True)
 
+    preserve_conditioning: bool = field(default=False, kw_only=True)
+
     # --- provenance --------------------------------------------------------------------
     # fields set through `with_overrides`; the GPU fitter never changes them (fit.user_fields)
     user_set: frozenset = frozenset()

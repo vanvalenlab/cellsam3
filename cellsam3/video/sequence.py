@@ -9,6 +9,7 @@ from dataclasses import replace
 import numpy as np
 
 from cellsam3.video.assemble import assemble, assemble_labels
+from cellsam3.video.conditioning import preserve_conditioning
 from cellsam3.video.config import TrackingConfig
 from cellsam3.video.fit import (
     BASE_GIB,
@@ -283,6 +284,8 @@ def run_sequence(
             "cells that the clicks add to"
         )
     cfg.validate()
+    if cfg.preserve_conditioning and points is not None and not detect:
+        raise ValueError("preserve_conditioning requires a text tracking pass")
     if cfg.diameter <= 0:
         # a config may carry 0 ("estimate"), but only the callers estimate; tracking at a
         # made-up scale would produce masks that look like a result
@@ -412,6 +415,7 @@ def run_sequence(
             "  detection recorder on: the kept detections of every frame are kept per window",
             flush=True,
         )
+    conditioning = [] if cfg.preserve_conditioning else None
     batch_sizes = {}
     try:
         demo.max_num_objects = int(cfg.max_num_objects)
@@ -421,7 +425,7 @@ def run_sequence(
                 setattr(demo, attr, cfg.frame_batch_size)
         if routing is None or detect:
             shards, capped_windows = _track_windows(
-                demo, frames, plan, prompt, cfg, fit_info, verbose, record
+                demo, frames, plan, prompt, cfg, fit_info, verbose, record, conditioning
             )
             if capture is not None:
                 # the shards hold every window's label store: kept only on request
@@ -515,6 +519,8 @@ def run_sequence(
     }
     if routing is None or detect:
         report["stitch"] = audit
+    if conditioning is not None:
+        report["conditioning"] = conditioning
     report["write"] = stats
     if routing is None or detect:
         report.update(windows)
@@ -701,7 +707,9 @@ def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> 
     )
 
 
-def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose, record=False):
+def _track_windows(
+    demo, frames, plan, prompt, cfg, fit_info, verbose, record=False, conditioning=None
+):
     """Track every window of `plan` -> `(shards, capped window indices)`.
 
     `record` records each window's kept detections (`track_window(record_detections=True)`).
@@ -722,13 +730,14 @@ def _track_windows(demo, frames, plan, prompt, cfg, fit_info, verbose, record=Fa
         kw["record_detections"] = True
 
     def track(w, i, chunk_frames):
-        if fit_info is None:
-            return track_window(
-                demo, frames, w, prompt, i, chunk_frames=chunk_frames, **kw
+        with preserve_conditioning(demo, conditioning, i):
+            if fit_info is None:
+                return track_window(
+                    demo, frames, w, prompt, i, chunk_frames=chunk_frames, **kw
+                )
+            return _track_window_with_retry(
+                demo, frames, w, prompt, i, cfg, kw, fit_info, chunk_frames=chunk_frames
             )
-        return _track_window_with_retry(
-            demo, frames, w, prompt, i, cfg, kw, fit_info, chunk_frames=chunk_frames
-        )
 
     shards, capped_windows = [], []
     for i, w in enumerate(plan.windows):

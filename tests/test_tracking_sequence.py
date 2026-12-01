@@ -530,3 +530,49 @@ def test_an_object_step_error_keeps_the_tracker_labels(tmp_path, monkeypatch, ca
     rows, masks = parse(out)
     np.testing.assert_array_equal(np.stack(masks), trk.labels)
     assert rows == [tuple(x) for x in trk.rows.tolist()]
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_track_video_reports_no_points_on_nonempty_frames(recover):
+    # Both cells stay visible. Inject the multiplex propagation error independently
+    # of the image content, either once or on every remaining re-seeding attempt.
+    class Demo(ImageDemo):
+        def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
+            if not recover and start_frame_idx >= 3:
+                raise RuntimeError("No points are provided; please add points first")
+            return super().propagate_in_video(
+                state, start_frame_idx, max_frame_num_to_track
+            )
+
+    result = track_video(
+        Demo(lose_at={3}),
+        fk.blob_frames(8),
+        config=TrackingConfig(**CFG, bridge_max_gap=0),
+        objects=False,
+        verbose=False,
+    )
+    assert result.labels[:3, 90, 90].all()
+    assert result.report["restarts_total"] == int(recover)
+    if recover:
+        assert result.report["windows_truncated"] == []
+        assert result.labels[3:, 90, 90].all()
+        assert result.labels[2, 90, 90] != result.labels[3, 90, 90]
+    else:
+        assert result.report["windows_truncated"] == [{"index": 0, "after_frame": 2}]
+        assert not result.labels[3:].any()
+
+
+def test_other_multiplex_propagation_errors_surface():
+    class BrokenDemo(ImageDemo):
+        def propagate_in_video(self, *args, **kwargs):
+            yield next(super().propagate_in_video(*args, **kwargs))
+            raise RuntimeError("unexpected tracker failure")
+
+    with pytest.raises(RuntimeError, match="unexpected tracker failure"):
+        track_video(
+            BrokenDemo(),
+            fk.blob_frames(4),
+            config=TrackingConfig(**CFG),
+            objects=False,
+            verbose=False,
+        )

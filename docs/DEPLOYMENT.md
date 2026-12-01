@@ -259,6 +259,36 @@ for arrays that you already have. Some facts:
   load, as v6 does, so that the CPU numbers are the same on different CPUs. In your own Python
   process, set these two variables before you import numpy if you need that.
 
+#### Recovery during text tracking
+
+SAM 3.1 can raise `No points are provided` during propagation even while cells remain
+visible. CellSAM3 retains the masks already emitted for the window and tries to seed a fresh
+tracker on subsequent frames. A successful restart increments `result.report["restarts_total"]`.
+The new state assigns fresh local track IDs, so check identity continuity around a restart.
+If all remaining seeds fail, `result.report["windows_truncated"]` lists the window and the
+last frame it emitted. Its later frames contribute no tracker masks.
+
+For forward text tracking, `preserve_conditioning=True` (CLI `--preserve-conditioning`)
+can preserve the IDs of cells that shared a conditioning frame with a removed cell. Before
+SAM removes the last anchor, CellSAM3 looks for a recent non-input frame with encoded memory
+and a nonempty mask for every survivor in the same multiplex bucket. If none qualifies,
+SAM uses its usual restart behavior. The option defaults to off. With `detect=True` it
+applies only to the text pass. A click-only run requires the option to be off.
+
+When enabled, `result.report["conditioning"]` lists removal events at risk of losing an
+anchor, including attempted passes that were later retried. Each record gives the window,
+removed owner, surviving object IDs, and previous and new anchor indices. The indices use
+the tracker state's frame coordinates (relative to the chunk for a chunked pass).
+`new_anchor_local=None` means the existing recovery path was retained.
+
+In a paired L40S diagnostic on Fluo-N2DL-HeLa/01 window 16 (92 frames, v6 weights),
+preserving conditioning reduced restarts from two to zero. All four IDs present at the two
+protected removals remained visible five frames later. The detection maps matched on every
+frame. The tracker masks changed, with aggregate foreground IoU 0.9697 between arms.
+Across the full 24-window movie, `track_video` recorded four restarts with defaults
+and zero with preservation enabled. Both runs completed every window. No ground
+truth was used to score segmentation or identity accuracy in this comparison.
+
 #### Cell diameter
 
 The function gets the cell diameter in this order:
@@ -723,6 +753,7 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |
 | `--max-num-objects` | tracker object pool |
 | `--frame-batch-size` | frames per detector and postprocessing batch (default uses the model setting). Smaller batches reduce GPU memory while allowing continuous tracking. |
+| `--preserve-conditioning` | preserve eligible surviving cell tracks during forward text tracking (opt-in; see [recovery](#recovery-during-text-tracking)) |
 | `--chunk-frames` | start the tracker again every N frames in every window |
 | `--chunk-when-capped` | track a window again in chunks of N frames when its object pool fills |
 | `--capped-pool` | object pool for that second pass |
@@ -774,7 +805,7 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
 `--df-no-det`, `--diameter`,
-`--max-num-objects`, `--frame-batch-size`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
+`--max-num-objects`, `--frame-batch-size`, `--preserve-conditioning`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
 

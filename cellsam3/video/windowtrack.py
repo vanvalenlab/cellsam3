@@ -35,7 +35,7 @@ class Shard:
     n_objects_per_frame: list
     overlap_pixels: int  # pixels claimed by more than one object before resolution
     init_frame: int | None = 0  # frame the tracker was initialised on; None = never
-    restarts: int = 0  # times the tracker lost every object and re-detected
+    restarts: int = 0  # successful re-detections after a propagation failure
     truncated_at: int | None = None  # last frame with masks if the window ended early
     init_trail: list = field(default_factory=list)
     obj_to_local: dict = field(default_factory=dict)
@@ -351,14 +351,14 @@ def _track_window(
                 {
                     "frame": cand,
                     "objects": int(n_init),
-                    "outcome": "initialized, then lost every object within ~30 frames",
+                    "outcome": "initialized, then propagation reported no points",
                     **extra,
                 }
             )
             if verbose:
                 print(
                     f"    window {index}: frame {cand} initialized {n_init} objects but the "
-                    f"tracker lost all of them within ~30 frames; trying the next candidate",
+                    f"tracker reported no points during initial propagation; trying the next candidate",
                     flush=True,
                 )
             return None, None, None
@@ -625,7 +625,7 @@ def _track_window(
                 else ""
             )
             + (
-                f"  {restarts} re-detection(s) after total object loss"
+                f"  {restarts} re-detection(s) after a tracker propagation failure"
                 if restarts
                 else ""
             )
