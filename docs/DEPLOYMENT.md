@@ -849,6 +849,13 @@ Use `scripts/verify_image_memory.py` to check the target GPU and workload.
 
 ### Full v6 tracking on a smaller GPU
 
+Keep the measured cell diameter when tuning memory for a dense field or large cells.
+The tracker chooses a native window side near `1008 × diameter / 80` and resizes that
+window to 1008 pixels. A 99.2 px cell therefore calls for a roughly 1250 px window.
+Shrinking the window by giving a smaller diameter magnifies the cells the detector sees.
+`--frame-batch-size` changes how many frames the detector and postprocessor handle
+together while preserving both the native field of view and the apparent cell size.
+
 For a 24 GB-class machine, start with four frames per detector and mask postprocessing
 batch. Explicitly setting `--chunk-frames 0` keeps the fitter from shortening the
 tracking pass in advance. It can still retry an individual window after a CUDA OOM.
@@ -894,6 +901,25 @@ On H200 at a 45 GiB allocator cap, both diameter modes reproduced all 92 decoded
 masks and the complete track table of their respective uncapped pre-change references
 (jobs 9049827 and 9049832). Peak allocated memory was 34.39 GiB with the preset
 diameter and 34.47 GiB with automatic diameter.
+
+#### Large cells at their measured diameter
+
+On macrophage movie `3t3_death_1/fov1`, the release weights tracked all 64 frames
+of 2867 × 2867 pixels at a native diameter of 99.2 px. Both L40S runs used the same
+16 windows of 1250 × 1250 pixels, with a median of 12 visible objects per window
+per frame. Both completed without OOM retries or temporal chunking.
+
+| L40S configuration | Peak allocated / reserved (GiB) | Peak host RAM during tracking and serialization (GiB) | Tracking and serialization time | Final tracks | Parent links |
+|---|---:|---:|---:|---:|---:|
+| Uncapped, default batch | 36.01 / 38.95 | 44.79 | 620 s | 531 | 0 |
+| 23 GiB allocator cap, batches of 4 | 16.81 / 17.71 | 20.71 | 607 s | 506 | 2 |
+
+The CPU object and lineage stages ran separately on the saved tracking outputs.
+Each took about 21 minutes and peaked near 14 GiB of host RAM. Across 3,880 matched
+instance pairs, mean mask IoU was 0.9814. Counting the 170 unmatched capped and
+169 unmatched reference instances as zero gave 0.9026. The capped run produced two
+daughter links for one division. Ground truth was unavailable for this comparison.
+Fields with substantially more cells per window still need measurement.
 
 ### Tracking memory budget
 
