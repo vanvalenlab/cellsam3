@@ -71,7 +71,7 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 - `cellsam3.pt` (3.49 GB) is the primary 55-dataset 2D segmentation model on SAM 3.1's
   Tri neck (1024 queries). `load_model` detects SAM 3.1 Tri-neck checkpoints automatically from
   their state dict and builds `SAM3VLBackboneTri`.
-- `cellsam3_video.pt` (3.68 GB) is one assembled file in tracker
+- `cellsam3_video.pt` (3.50 GB) is one assembled file in tracker
   format (keys `detector.*` and `tracker.model.*`): the cell detector paired with
   the fine-tuned SAM 3.1 tracker. Because it already contains all `tracker.*` and `detector.*`
   weights, **no separate `sam3.1_multiplex.pt` (`tracker=` / `--tracker-ckpt`) is needed**.
@@ -84,7 +84,9 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 - `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
   `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
 
-All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
+The released files hold only the weights (key `model_state_dict`; the lineage bundle holds
+its 15 members), with no optimizer or training state, so `torch.load(..., weights_only=True)`
+reads them. All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
 manifest`). `cellsam3.resolve_weights()` handles local paths, `hf://<owner>/<repo>/<file>`,
 `https://` URLs, and manifest aliases (`"image"`, `"video"`, `"lineage"`), caching downloads in
 `~/.cache/cellsam3` (override with `CELLSAM3_CACHE`, or point at local files via

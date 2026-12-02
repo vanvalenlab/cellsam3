@@ -117,13 +117,11 @@ def make_random_bundle(
                             "token": bool(base_token),
                             "sources": list(BASE_SOURCES),
                             "model_cfg": dict(MODEL_CFG),
-                            "ckpt_src": f"random/bO/k{k}_s{s}",
                         },
                         "dag": {
                             "state_dict": dag_sd,
                             "norm": _norm(rng, DAG_DIMS, cands, as_list=False),
                             "sources": dag_sources,
-                            "ckpt_src": f"random/k{k}_s{s}",
                         },
                     }
                 )

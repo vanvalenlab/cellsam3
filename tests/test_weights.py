@@ -226,11 +226,11 @@ def test_manifest(capsys):
     ck = m["checkpoints"]
     assert set(ck) == {"image", "weights", "lineage", "sam3_multiplex"}
     assert ck["image"]["file"] == "cellsam3.pt"
-    assert len(ck["image"]["sha256"]) == 64 and ck["image"]["sha256"].startswith("5f35f2db")
+    assert len(ck["image"]["sha256"]) == 64 and ck["image"]["sha256"].startswith("19d3c280")
     assert ck["weights"]["file"] == "cellsam3_video.pt"
-    assert len(ck["weights"]["sha256"]) == 64 and ck["weights"]["sha256"].startswith("e280d8ab")
+    assert len(ck["weights"]["sha256"]) == 64 and ck["weights"]["sha256"].startswith("e7806c3a")
     assert ck["lineage"]["file"] == "cellsam3_lineage.pt"
-    assert ck["lineage"]["sha256"].startswith("904140d4")
+    assert ck["lineage"]["sha256"].startswith("ca841e15")
     assert ck["lineage"]["params_key"] == "a33373fa51cb"
     assert ck["sam3_multiplex"]["file"] == "sam3.1_multiplex.pt"
     assert len(ck["sam3_multiplex"]["sha256"]) == 64

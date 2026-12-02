@@ -8,10 +8,10 @@
       "file": "cellsam3.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "image (SAM 3.1 Tri neck, 1024 queries)",
-      "bytes": 3489209613,
-      "sha256": "5f35f2db027ba00b0976fdc08979f4bcd1d792aa826f2d8c91fc1a97c151017f",
-      "sha256_prefix": "5f35f2db",
-      "sha256_suffix": "151017f",
+      "bytes": 3489197981,
+      "sha256": "19d3c28048dccd13d07310a2787ca41bdfce273bb13800df0ee9627773333fb6",
+      "sha256_prefix": "19d3c280",
+      "sha256_suffix": "3333fb6",
       "note": "Primary 55-dataset 2D cell segmentation model (CellSAM 3.1). Default checkpoint for `load_model()` and `cellsam3 segment`.",
       "used_by": [
         "segment"
@@ -22,10 +22,10 @@
       "file": "cellsam3_video.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "tracker (assembled keys detector.* and tracker.model.*)",
-      "bytes": 3681325685,
-      "sha256": "e280d8aba5c79e2a91aaa67c4890ad6b179e4916f5b764fe98be547e17e79592",
-      "sha256_prefix": "e280d8ab",
-      "sha256_suffix": "e79592",
+      "bytes": 3503736459,
+      "sha256": "e7806c3acd3a7533250f6d35ea06d3abe43cc2c2cd5263c7781c667218e994bc",
+      "sha256_prefix": "e7806c3a",
+      "sha256_suffix": "e994bc",
       "note": "Combined detector and tracker. Default checkpoint for video tracking.",
       "used_by": [
         "track",
@@ -37,14 +37,14 @@
     "lineage": {
       "file": "cellsam3_lineage.pt",
       "hf_repo": "vanvalenlab/cellsam3",
-      "kind": "p4_vis_dag_milp_bundle",
+      "kind": "cellsam3_lineage_bundle",
       "params_key": "a33373fa51cb",
       "config": "lineage.json",
       "bias_split": 0.0,
       "bias_clump": 0.0,
       "version": "15-member ensemble (5 folds x 3 seeds)",
-      "bytes": 107243904,
-      "sha256": "904140d4ee5c946ba15b782e616a5caf0b27b565a26cfcf135fd143b1623a363",
+      "bytes": 107213749,
+      "sha256": "ca841e1570b57c9309c807652f09c7654acc884af4bfaea31302e4f274febaf7",
       "note": "Optional ensemble for assigning parent tracks at cell divisions.",
       "used_by": [
         "track"

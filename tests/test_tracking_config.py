@@ -344,6 +344,8 @@ BANNED = [
     r"linchallenge",
     r"\bPR \d",
     r"ruling \d",
+    r"vis_dag_milp",
+    r"\bMSK\b",
 ]
 
 
@@ -362,14 +364,11 @@ def _hygiene_files():
 
 
 def test_sources_are_free_of_internal_references():
-    from cellsam3.video.lineage.predict import BUNDLE_KIND
-
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
     pkg, other = _hygiene_files()
     assert len(pkg) > 20 and len(other) > 20, (len(pkg), len(other))
     for p in [*pkg, *other]:
-        # the bundle kind is a format id stored in the released lineage checkpoint
-        text = p.read_text().replace(BUNDLE_KIND, "")
+        text = p.read_text()
         for pat in BANNED:
             m = re.search(pat, text)
             assert not m, f"{p}: matches {pat!r}: {text[max(0, m.start() - 40) : m.end() + 40]!r}"

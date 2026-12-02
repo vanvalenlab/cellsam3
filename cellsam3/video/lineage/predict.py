@@ -16,8 +16,8 @@ from cellsam3.video.lineage.model import (
     load_dag_state,
 )
 
-#: the format id stored in the released checkpoint `cellsam3_lineage.pt` (do not change)
-BUNDLE_KIND = "p4_vis_dag_milp_bundle"
+#: the format id stored in the released checkpoint `cellsam3_lineage.pt`
+BUNDLE_KIND = "cellsam3_lineage_bundle"
 SEEDS = (0, 1, 2)
 FOLDS = (0, 1, 2, 3, 4)
 DFH_FAMILIES = ("dfh", "dfh_ct4")
