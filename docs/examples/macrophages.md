@@ -1,6 +1,6 @@
 # Example: track macrophages in seven movies
 
-This example tracks macrophages in seven MSK movies. It uses only the public API and the CLI.
+This example tracks macrophages in seven movies. It uses only the public API and the CLI.
 Nothing in the package is specific to these movies. Read
 [docs/DEPLOYMENT.md](../DEPLOYMENT.md) first for the install steps and the weights.
 

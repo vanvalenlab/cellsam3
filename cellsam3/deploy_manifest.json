@@ -37,7 +37,7 @@
     "lineage": {
       "file": "cellsam3_lineage.pt",
       "hf_repo": "vanvalenlab/cellsam3",
-      "kind": "p4_vis_dag_milp_bundle",
+      "kind": "cellsam3_lineage_bundle",
       "params_key": "a33373fa51cb",
       "config": "lineage.json",
       "bias_split": 0.0,
