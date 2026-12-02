@@ -83,6 +83,10 @@ class TrackingConfig:
     # Optional frame microbatch for grounding and mask postprocessing within a pass.
     frame_batch_size: int | None = field(default=None, kw_only=True)
 
+    # Maximum native window side before rescaling frames to working resolution;
+    # 0 preserves native-resolution windows.
+    max_window_side: int = field(default=MODEL_INPUT, kw_only=True)
+
     preserve_conditioning: bool = field(default=False, kw_only=True)
 
     # --- provenance --------------------------------------------------------------------
@@ -105,6 +109,13 @@ class TrackingConfig:
             type(self.frame_batch_size) is not int or self.frame_batch_size < 1
         ):
             raise ValueError("frame_batch_size must be a positive integer")
+        if not (
+            type(self.max_window_side) is int
+            and (self.max_window_side == 0 or self.max_window_side >= 64)
+        ):
+            raise ValueError(
+                "max_window_side must be 0 (uncapped) or an integer >= 64"
+            )
         if self.reseed_every < 0:
             raise ValueError("reseed_every must be >= 0 (0 disables the re-seed scan)")
         if self.prompt not in (None, "wholecell", "nuclear"):
