@@ -334,8 +334,9 @@ def run_sequence(
     n_store = plan.n_windows if routing is None or detect else len(routing.per_window)
     store_gib = n_store * len(frames) * plan.side**2 * 2 / 2**30
     # the detections are a second [T, side, side] uint16 volume per text window (reference
-    # `track.py:2505-2510`)
-    record = bool(cfg.save_detections) and (routing is None or detect)
+    # `track.py:2505-2510`); click runs (routing is not None, including detect=True) skip the
+    # object step and never read detections.
+    record = bool(cfg.save_detections) and routing is None
     if record:
         store_gib *= 2
     store_kind = "label store (with detections)" if record else "label store"

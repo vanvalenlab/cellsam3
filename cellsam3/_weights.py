@@ -19,6 +19,8 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
+import urllib.parse
 import urllib.request
 from importlib import resources
 from pathlib import Path
@@ -80,9 +82,24 @@ def _ensure_ssl_certs() -> None:
         os.environ.setdefault("REQUESTS_CA_BUNDLE", _RHEL_CA_BUNDLE)
 
 
-def _cached(path: Path, expected_sha256: Optional[str]) -> bool:
+def _source_sidecar(path: Path) -> Path:
+    return path.with_name(f".{path.name}.source")
+
+
+def _cached(
+    path: Path,
+    expected_sha256: Optional[str],
+    expected_source: Optional[str] = None,
+) -> bool:
     if not path.is_file():
         return False
+    if expected_source is not None:
+        sidecar = _source_sidecar(path)
+        if sidecar.is_file():
+            if sidecar.read_text().strip() != expected_source:
+                return False
+        elif not expected_sha256:
+            return False
     if not expected_sha256:
         return True
     actual = sha256_file(path)
@@ -117,12 +134,19 @@ def _fetch_hf(repo_id: str, filename: str, dest_dir: Path) -> Path:
 def _fetch_url(url: str, dest: Path) -> Path:
     _ensure_ssl_certs()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_suffix(dest.suffix + ".part")
     logger.info("downloading %s -> %s", url, dest)
-    with urllib.request.urlopen(url, timeout=60) as resp, open(part, "wb") as fh:
-        while chunk := resp.read(1 << 20):
-            fh.write(chunk)
-    part.replace(dest)
+    fd, part_name = tempfile.mkstemp(
+        dir=str(dest.parent), prefix=f".{dest.name}.", suffix=".part"
+    )
+    part = Path(part_name)
+    try:
+        with os.fdopen(fd, "wb") as fh, urllib.request.urlopen(url, timeout=60) as resp:
+            while chunk := resp.read(1 << 20):
+                fh.write(chunk)
+        part.replace(dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     return dest
 
 
@@ -169,14 +193,25 @@ def resolve_weights(
             )
         repo_id = f"{parts[0]}/{parts[1]}"
         filename = "/".join(parts[2:])
-        dest = cdir / filename
+        dest_root = (
+            cdir
+            if repo_id == DEFAULT_HF_REPO
+            else (cdir / "hf" / parts[0] / parts[1])
+        )
+        dest = dest_root / filename
         if dest.is_file():
             return dest
-        return _fetch_hf(repo_id, filename, cdir)
+        return _fetch_hf(repo_id, filename, dest_root)
 
     # 3. Direct HTTP(S) URL
     if s.startswith(("http://", "https://")):
-        dest = cdir / s.rsplit("/", 1)[-1]
+        parsed = urllib.parse.urlsplit(s)
+        basename = parsed.path.rsplit("/", 1)[-1] or "checkpoint.pt"
+        base_url = urllib.parse.urlunsplit(
+            (parsed.scheme, parsed.netloc, parsed.path, "", "")
+        )
+        url_key = hashlib.sha256(base_url.encode()).hexdigest()[:12]
+        dest = cdir / "url" / url_key / basename
         if dest.is_file():
             return dest
         return _fetch_url(s, dest)
@@ -193,7 +228,7 @@ def resolve_weights(
             raise FileNotFoundError(f"manifest entry {key!r} defines no filename")
         expected_sha = None if custom_repo else entry.get("sha256")
         dest = cdir / filename
-        if _cached(dest, expected_sha):
+        if _cached(dest, expected_sha, expected_source=repo_id if custom_repo else None):
             return dest
         try:
             downloaded = _fetch_hf(repo_id, filename, cdir)
@@ -207,9 +242,14 @@ def resolve_weights(
         if expected_sha:
             actual = sha256_file(downloaded)
             if actual != expected_sha:
+                downloaded.unlink(missing_ok=True)
                 raise RuntimeError(
                     f"downloaded {downloaded} failed sha256 check: expected {expected_sha}, got {actual}"
                 )
+        try:
+            _source_sidecar(downloaded).write_text(repo_id + "\n")
+        except OSError:
+            pass
         return downloaded
 
     raise FileNotFoundError(

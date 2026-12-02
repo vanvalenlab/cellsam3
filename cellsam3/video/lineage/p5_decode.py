@@ -456,8 +456,9 @@ def apply_dag_events(stats: dict, chosen: list[dict]) -> tuple[TrackEventDAG, di
                 target_sid = c_tail
             else:
                 target_sid = c_sid
+            merge_sub = ev.get("merge_subtype") or ev.get("subtype", "merge")
             dag.segs[target_sid]["parents"] = p_sids
-            dag.segs[target_sid]["event_type"] = ev.get("merge_subtype", "merge")
+            dag.segs[target_sid]["event_type"] = merge_sub
             dag.segs[target_sid]["confidence"] = float(ev.get("prob", 0.0))
             for ps in p_sids:
                 out_deg[ps] = out_deg.get(ps, 0) + 1
@@ -465,7 +466,7 @@ def apply_dag_events(stats: dict, chosen: list[dict]) -> tuple[TrackEventDAG, di
             dag.hyperedges.append(
                 {
                     "etype": "merge",
-                    "subtype": ev.get("merge_subtype", "merge"),
+                    "subtype": merge_sub,
                     "t": t,
                     "parent_segs": p_sids,
                     "child_segs": [target_sid],
@@ -595,7 +596,7 @@ def build_dag_events_schema(
     for pi in range(P):
         g = int(p_grp[pi])
         w = float(pl[pi] - nl[g] - bias_split)
-        if w <= 0.0:
+        if not (w > 0.0) or not np.isfinite(w):
             continue
         m, t, _tm = (int(x) for x in cand["group_meta"][g])
         i1, i2 = int(cand["pair_idx"][pi, 0]), int(cand["pair_idx"][pi, 1])
@@ -620,7 +621,7 @@ def build_dag_events_schema(
     for ci in range(C_n):
         g_out, p_out, m_in_idx, _dt = (int(x) for x in cand["clump_meta"][ci])
         w = float(cl[ci] - nl[g_out] - bias_clump)
-        if w <= 0.0:
+        if not (w > 0.0) or not np.isfinite(w):
             continue
         m, t, _tm = (int(x) for x in cand["group_meta"][g_out])
         i1, i2 = int(cand["pair_idx"][p_out, 0]), int(cand["pair_idx"][p_out, 1])
@@ -660,7 +661,7 @@ def build_dag_events_schema(
             z0, z1, z2 = float(ml[mi, 0]), float(ml[mi, 1]), float(ml[mi, 2])
             z_pos = max(z1, z2) + float(np.log1p(np.exp(-abs(z1 - z2))))
             w = z_pos - z0 - bias_merge
-            if w <= 0.0:
+            if not (w > 0.0) or not np.isfinite(w):
                 continue
             c_lab, t, p1, tm1, p2, tm2 = (int(x) for x in cand["merge_meta"][mi])
             subtype = "multicell_merge" if z1 >= z2 else "absorb_merge"

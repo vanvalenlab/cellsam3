@@ -600,9 +600,9 @@ def main(argv=None) -> int:
     sp = ap.add_subparsers(dest="cmd", required=True)
     d = sp.add_parser("diameters", help="(a) estimate_diameter on the seven MSK movies")
     d.add_argument("--out", required=True, help="diameters.json to write")
-    d.add_argument("--weights", required=True)
-    d.add_argument("--backbone-ckpt", required=True)
-    d.add_argument("--tracker-ckpt", required=True)
+    d.add_argument("--weights", default="video")
+    d.add_argument("--backbone-ckpt", default=None)
+    d.add_argument("--tracker-ckpt", default=None)
     d.add_argument("--prompt", default="wholecell")
     d.add_argument(
         "--movies", nargs="*", default=None, help=f"default: {' '.join(REFERENCE)}"

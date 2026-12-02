@@ -515,12 +515,12 @@ class VisDAGModelV4(VisDAGModel):
             )
 
         tokens = hm.new_zeros((G, max_w, self.width))
-        tokens[:, 0] = hn
+        tokens[:, 0] = hn.to(tokens.dtype)
         if P > 0:
-            tokens[pair_group, 1 + p_pos] = hp
+            tokens[pair_group, 1 + p_pos] = hp.to(tokens.dtype)
         if C_n > 0:
             c_slot = 1 + p_cnt[c_grp] + c_pos
-            tokens[c_grp, c_slot] = hc
+            tokens[c_grp, c_slot] = hc.to(tokens.dtype)
 
         pad = torch.arange(max_w, device=dev)[None, :] >= tot_cnt[:, None]
         enc_out = self.enc(tokens, src_key_padding_mask=pad)

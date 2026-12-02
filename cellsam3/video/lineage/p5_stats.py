@@ -92,7 +92,7 @@ class Lineage:
         self.stats = stats
         self.segs = {int(l): {"base": int(l), "b": int(r["b"]), "e": int(r["e"]), "parent": 0}
                      for l, r in stats.items()}
-        self._next = max(self.segs) + 1
+        self._next = (max(self.segs) + 1) if self.segs else 1
 
     def copy(self):
         n = Lineage.__new__(Lineage)
@@ -106,6 +106,10 @@ class Lineage:
         s = self.segs[sid]
         assert s["b"] < t <= s["e"], (sid, t, s)
         nid = self._next
+        if nid >= 65536:
+            raise ValueError(
+                f"Lineage.cut: segment id {nid} exceeds uint16 CTC limit (65535)"
+            )
         self._next += 1
         self.segs[nid] = {"base": s["base"], "b": t, "e": s["e"], "parent": 0}
         s["e"] = t - 1
@@ -127,7 +131,7 @@ class Lineage:
 
     def comp_tracks(self):
         rows = [[sid, s["b"], s["e"], s["parent"]] for sid, s in sorted(self.segs.items())]
-        return np.array(rows, dtype=int)
+        return np.array(rows, dtype=int) if rows else np.empty((0, 4), dtype=int)
 
     def n_divisions(self):
         par = [s["parent"] for s in self.segs.values() if s["parent"]]

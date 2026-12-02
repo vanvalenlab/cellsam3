@@ -85,7 +85,7 @@ RC_T=skip; RC_P2=skip
 if [ "$NEED_TRACK" -eq 1 ] || [ "$RETRACK" = 1 ]; then
   echo "=== (b') track fov1 at $CODE  $(date)"
   "${RUN[@]}" python -m cellsam3.video.run --input "$MACRO" --output "$OUT/fov1_RES" \
-    "${WEIGHTS[@]}" --diameter 99.2 --prompt wholecell --no-auto-fit --max-gpu-gib 500 \
+    "${WEIGHTS[@]}" --no-objects --diameter 99.2 --prompt wholecell --no-auto-fit --max-gpu-gib 500 \
     --report "$OUT/fov1_track.json"
   RC_T=$?
   if [ "$NEED_TRACK" -eq 1 ]; then PJ="$OUT/parity.json"; else PJ="$OUT/parity_frozen.json"; fi

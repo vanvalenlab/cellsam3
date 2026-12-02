@@ -33,8 +33,9 @@ Run as a script (`python -m cellsam3.video.run`), this module sets `MKL_CBWR=AVX
 from __future__ import annotations
 
 import os
+import platform
 
-if __name__ == "__main__":
+if __name__ == "__main__" and platform.machine() in ("x86_64", "AMD64"):
     # before numpy / torch initialise MKL and oneDNN (see the module docstring)
     os.environ.setdefault("MKL_CBWR", "AVX2,STRICT")
     os.environ.setdefault("DNNL_MAX_CPU_ISA", "AVX2")
@@ -131,15 +132,31 @@ def track(
     diameter is estimated. `detect=True` adds the clicked cells to the text-prompt result; it
     needs `points` and the prompt. Returns the run report.
     """
-    from cellsam3.video.api import _check_objects, _fill_diameter, _track, write_ctc
+    from cellsam3.video.api import (
+        _check_objects,
+        _fill_diameter,
+        _track,
+        _validate_lineage_inputs,
+        write_ctc,
+    )
     from cellsam3.video.config import df_no_det_for, prompt_for
-    from cellsam3.video.frames import list_frames, preprocess_grays, read_gray01
+    from cellsam3.video.frames import (
+        frame_digits,
+        list_frames,
+        preprocess_grays,
+        read_gray01,
+    )
     from cellsam3.video.prompts import validate_points
 
     config.validate()
     if detect and points is None:
         raise ValueError("detect=True needs points")
     _check_objects(config, objects, points)
+    loaded_bundle = None
+    if bool(objects) and points is None:
+        loaded_bundle, lineage_config = _validate_lineage_inputs(
+            weights.lineage, lineage_config
+        )
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     df_no_det = df_no_det_for(dataset or input_dir.resolve().parent.name, df_no_det)
     t0 = time.time()
@@ -173,6 +190,16 @@ def track(
         if weights.lineage is not None
         else getattr(demo, "lineage_ckpt", None)
     )
+    if (
+        bool(objects)
+        and points is None
+        and loaded_bundle is None
+        and lineage_ckpt is not None
+        and lineage_ckpt != ""
+    ):
+        loaded_bundle, lineage_config = _validate_lineage_inputs(
+            lineage_ckpt, lineage_config
+        )
     result = _track(
         demo,
         prepared,
@@ -187,8 +214,9 @@ def track(
         objects=objects,
         df_no_det=df_no_det,
         strict_objects=strict_objects,
+        loaded_bundle=loaded_bundle,
     )
-    digits = max(3, len(track_files[0].stem) - 1)
+    digits = frame_digits(track_files[0])
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     write_ctc(result, output_dir, digits=digits)
     report = result.report
@@ -242,8 +270,12 @@ def track_movie(
     float32. Returns the run report.
     """
     from cellsam3.io import read_movie
-    from cellsam3.video.api import _check_objects
-    from cellsam3.video.api import track_video, write_ctc
+    from cellsam3.video.api import (
+        _check_objects,
+        _validate_lineage_inputs,
+        track_video,
+        write_ctc,
+    )
     from cellsam3.video.overlay import write_labels_tif, write_overlay
     from cellsam3.video.prompts import validate_points
 
@@ -258,6 +290,8 @@ def track_movie(
     if not fps > 0:
         raise ValueError(f"fps must be > 0, got {fps!r}")
     _check_objects(config, objects, points)
+    if bool(objects) and points is None:
+        _validate_lineage_inputs(weights.lineage, lineage_config)
     out_dir = Path(out_dir)
     t0 = time.time()
     frames = read_movie(

@@ -99,15 +99,18 @@ def _apply_fused_mlp_dtype() -> None:
     vitdet = importlib.import_module("sam3.model.vitdet")
     if getattr(fused, "_cellsam3_dtype_patched", False):
         return
-    original = fused.addmm_act
 
-    def addmm_act_dtype_safe(activation, linear, mat1):
-        out = original(activation, linear, mat1)
-        return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
+    def _wrap_dtype_safe(fn):
+        def addmm_act_dtype_safe(activation, linear, mat1):
+            out = fn(activation, linear, mat1)
+            return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
 
-    fused.addmm_act = addmm_act_dtype_safe
-    # vitdet imported the name directly, so rebinding the module attribute is not enough.
-    vitdet.addmm_act = addmm_act_dtype_safe
+        return addmm_act_dtype_safe
+
+    fused.addmm_act = _wrap_dtype_safe(fused.addmm_act)
+    # vitdet imported the name directly (and may already hold the video grad-fallback wrapper),
+    # so wrap its current binding independently rather than overwriting it with fused.addmm_act.
+    vitdet.addmm_act = _wrap_dtype_safe(vitdet.addmm_act)
     fused._cellsam3_dtype_patched = True
 
 
@@ -229,11 +232,7 @@ def _build_tri_image_model(
     from cellsam3 import _fa3
 
     if bpe_path is None:
-        import pkg_resources
-
-        bpe_path = pkg_resources.resource_filename(
-            "sam3", "assets/bpe_simple_vocab_16e6.txt.gz"
-        )
+        bpe_path = _default_bpe_path()
 
     with _fa3.helper_patch_context():
         tri_neck = mb._create_multiplex_tri_backbone(compile_mode=None)

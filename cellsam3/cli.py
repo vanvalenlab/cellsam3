@@ -29,10 +29,12 @@ Checkpoint names, sizes and checksums are listed in `deploy_manifest.json`; remo
 from __future__ import annotations
 
 import os
+import platform
 
-# before numpy / torch initialise MKL and oneDNN (see the module docstring)
-os.environ.setdefault("MKL_CBWR", "AVX2,STRICT")
-os.environ.setdefault("DNNL_MAX_CPU_ISA", "AVX2")
+if platform.machine() in ("x86_64", "AMD64"):
+    # before numpy / torch initialise MKL and oneDNN (see the module docstring)
+    os.environ.setdefault("MKL_CBWR", "AVX2,STRICT")
+    os.environ.setdefault("DNNL_MAX_CPU_ISA", "AVX2")
 
 import argparse
 import json
@@ -72,9 +74,13 @@ def _read_image(path: str):
     except ValueError as e:
         if "imagecodecs" not in str(e):
             raise
-        from PIL import Image
+        from PIL import Image, ImageSequence
 
         with Image.open(path) as im:
+            if getattr(im, "n_frames", 1) > 1:
+                return np.stack(
+                    [np.asarray(page).copy() for page in ImageSequence.Iterator(im)]
+                )
             return np.asarray(im)
 
 

@@ -127,12 +127,24 @@ def _cut_opts(stats, alive, m, t, cy_m, cx_m, dm, p):
 
 
 
-def _norm_img(img: np.ndarray) -> np.ndarray:
-    g = img.astype(np.float32)
+def _to_2d_float(img: np.ndarray) -> np.ndarray:
+    g = np.asarray(img)
     if g.ndim == 3:
-        g = g.mean(-1)
+        g = (
+            g.mean(0)
+            if g.shape[0] in (1, 2, 3, 4) and g.shape[0] < min(g.shape[1], g.shape[2]) and g.shape[-1] > 4
+            else g.mean(-1)
+        )
+    g = g.astype(np.float32, copy=False)
+    if not np.isfinite(g).all():
+        g = np.nan_to_num(g, nan=0.0, posinf=65535.0, neginf=0.0)
+    return g
+
+
+def _norm_img(img: np.ndarray) -> np.ndarray:
+    g = _to_2d_float(img)
     lo, hi = np.percentile(g, (1, 99))
-    return np.clip((g - lo) / max(hi - lo, 1e-6), 0.0, 1.0) * 255.0
+    return np.clip((g - lo) / max(float(hi - lo), 1e-6), 0.0, 1.0) * 255.0
 
 
 
@@ -219,6 +231,8 @@ class FrameWindowCache:
 
         lab = self.masks[t].astype(np.int32)
         raw = self.imgs[t]
+        if raw.ndim == 3 or not np.isfinite(raw).all():
+            raw = _to_2d_float(raw)
         H, W = lab.shape
 
         if t not in self._nf_cache or t not in self._raw_stats_cache:
@@ -925,7 +939,10 @@ def _frames_of(term_labels, raw_frames) -> tuple[list, list]:
         if lab.dtype != np.uint16 and (not lab.size or int(lab.max()) < 65536):
             lab = lab.astype(np.uint16)
         masks.append(np.ascontiguousarray(lab))
-        imgs.append(np.ascontiguousarray(raw, dtype=np.float32))
+        raw_f = np.ascontiguousarray(raw, dtype=np.float32)
+        if not np.isfinite(raw_f).all():
+            raw_f = np.nan_to_num(raw_f, nan=0.0, posinf=65535.0, neginf=0.0)
+        imgs.append(raw_f)
     return masks, imgs
 
 

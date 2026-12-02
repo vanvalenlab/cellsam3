@@ -143,10 +143,24 @@ def objects_and_lineage(
     det = np.asarray(det)
     if det.shape != trk.shape:
         raise ValueError(f"det {det.shape} vs trk {trk.shape}")
-    raw = np.asarray(raw)
-    if raw.shape != trk.shape:
-        raise ValueError(f"raw {raw.shape} vs trk {trk.shape}")
-    raw = raw.astype(np.float32, copy=False)
+    if raw is not None or bundle is not None:
+        if raw is None:
+            raise ValueError("raw frames are required when bundle is provided")
+        raw = np.asarray(raw)
+        if raw.shape != trk.shape:
+            raise ValueError(f"raw {raw.shape} vs trk {trk.shape}")
+        raw = raw.astype(np.float32, copy=False)
+    resolved_cfg = None
+    resolved_bundle = None
+    if lineage_cfg is not None or bundle is not None:
+        resolved_cfg = _lineage_config(lineage_cfg)
+    if bundle is not None:
+        from cellsam3.video.lineage.p5_cands import params_key
+        from cellsam3.video.lineage.p5_predict import load_bundle
+
+        resolved_bundle = load_bundle(
+            bundle, params_key=params_key(dict(resolved_cfg["cand"]))
+        )
     info: dict = {"df_no_det": bool(df_no_det), "seconds": {}}
 
     def log(msg):
@@ -194,12 +208,13 @@ def objects_and_lineage(
             term,
             term_rows,
             raw,
-            bundle,
-            lineage_cfg,
+            resolved_bundle,
+            resolved_cfg,
             info["admission"]["family"],
             threads,
             info["seconds"],
         )
+        del raw
         log(f"lineage: {info['lineage']['n_split_chosen']} divisions chosen")
         t0 = time.time()
         stage[0] = "hybrid"
@@ -216,7 +231,11 @@ def objects_and_lineage(
     stage[0] = "validate"
     problems = ob.validate_ctc(labels, rows)
     info["validate"] = problems
-    fatal = [p for p in problems if p.startswith("FATAL")]
+    fatal = [
+        p
+        for p in problems
+        if p.startswith("FATAL") or p.startswith("OTHER fewer_masks_than_frames")
+    ]
     viol = ob.lineage_violations([tuple(r) for r in rows.tolist()])
     if fatal or viol or len(labels) != T:
         raise RuntimeError(

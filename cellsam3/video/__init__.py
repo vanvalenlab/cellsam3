@@ -2,8 +2,7 @@
 
     from cellsam3.video import load_video_model, track_video, write_ctc
 
-    demo = load_video_model(weights="ckpt_l140_graft_Ffinal.pt", tracker="sam3.1_multiplex.pt",
-                            lineage="lineage_p5_final_vis_milp.pt")  # lineage optional
+    demo = load_video_model(weights="video", lineage="lineage")  # or local .pt paths; lineage optional
     result = track_video(demo, frames, text_prompt="nuclear")  # diameter estimated
     write_ctc(result, "01_RES")
 

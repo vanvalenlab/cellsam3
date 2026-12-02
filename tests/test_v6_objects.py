@@ -30,7 +30,7 @@ def _ref():
     if not (TR / "cleanroom" / "l141_challenge.py").is_file():
         pytest.skip(f"training repo not found at {TR} (set CELLSAM3_TRAINING_REPO)")
     if str(TR) not in sys.path:
-        sys.path.insert(0, str(TR))
+        sys.path.append(str(TR))
     import cleanroom.l141_challenge as l141
 
     return l141

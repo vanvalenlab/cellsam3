@@ -343,11 +343,12 @@ BANNED = [
 def test_sources_are_free_of_internal_references():
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
     root_pkg = PKG_DIR.parent
-    for p in root_pkg.rglob("*.py"):
-        text = p.read_text()
-        for pat in BANNED:
-            assert not re.search(pat, text), f"{p}: matches {pat!r}"
-        assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
+    for ext in ("*.py", "*.json"):
+        for p in root_pkg.rglob(ext):
+            text = p.read_text()
+            for pat in BANNED:
+                assert not re.search(pat, text), f"{p}: matches {pat!r}"
+            assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
 
 
 @pytest.mark.parametrize("value", [0, -1, 1.5, True, "4"])

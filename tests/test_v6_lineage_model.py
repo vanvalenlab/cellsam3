@@ -336,8 +336,10 @@ def test_decode_equals_reference(ref, seq, solver):
     assert n_events > 0, "no division chosen: the comparison is vacuous"
 
 
-def test_v6_config_takes_greedy(seq):
-    assert seq["cfg"]["decode"]["solver"] == "highs"
+def test_v6_config_takes_greedy():
+    from cellsam3.video.lineage.p5_cands import load_config
+
+    assert load_config()["decode"]["solver"] == "highs"
     evs = [
         {
             "etype": "split",
@@ -360,11 +362,16 @@ def test_v6_config_takes_greedy(seq):
     assert info["solver"] == "greedy" and chosen == [evs[1]]
 
 
-def test_lineage_api(seq):
-    lin = p5_decode.Lineage(seq["stats"])
+def test_lineage_api():
+    from test_v6_cands import _seq_events
+    from cellsam3.video.lineage.p5_stats import stats_from_labels
+
+    lab, _, _ = _seq_events()
+    stats, n_frames = stats_from_labels(lab)
+    lin = p5_decode.Lineage(stats)
     rows = lin.comp_tracks()
     assert rows.shape[1] == 4 and (rows[:, 3] == 0).all()
-    fm = lin.frame_map(seq["n_frames"])
-    assert len(fm) == seq["n_frames"] and all(
+    fm = lin.frame_map(n_frames)
+    assert len(fm) == n_frames and all(
         fm[t][b] == b for t in range(len(fm)) for b in fm[t]
     )

@@ -57,7 +57,11 @@ ADVISORY = ["gap_parent", "self_parent", "one_child", "many_child", "empty_frame
 def _to_rows(rows) -> np.ndarray:
     """Any `[(label, b, e, parent)]` -> `(N, 4)` int64."""
     a = np.asarray(rows, dtype=np.int64)
-    return a.reshape(-1, 4)
+    if a.size == 0:
+        return a.reshape(0, 4)
+    if a.ndim != 2 or a.shape[1] != 4:
+        raise ValueError(f"expected (N, 4) track rows, got shape {a.shape}")
+    return a
 
 
 def _uint16(lab: np.ndarray, what: str) -> np.ndarray:
@@ -67,7 +71,9 @@ def _uint16(lab: np.ndarray, what: str) -> np.ndarray:
     return lab.astype(np.uint16)
 
 
-def _check_volume(name: str, v, T: int | None = None, shape=None) -> np.ndarray:
+def _check_volume(
+    name: str, v, T: int | None = None, shape=None, *, integer: bool = False
+) -> np.ndarray:
     v = np.asarray(v)
     if v.ndim != 3:
         raise ValueError(f"{name}: expected a (T, H, W) volume, got shape {v.shape}")
@@ -75,6 +81,11 @@ def _check_volume(name: str, v, T: int | None = None, shape=None) -> np.ndarray:
         raise ValueError(f"{name}: {v.shape[0]} frames, expected {T}")
     if shape is not None and v.shape[1:] != tuple(shape):
         raise ValueError(f"{name}: frame shape {v.shape[1:]}, expected {tuple(shape)}")
+    if integer:
+        if v.dtype.kind not in "ui":
+            raise ValueError(f"{name}: expected integer labels, got {v.dtype}")
+        if v.size and int(v.min()) < 0:
+            raise ValueError(f"{name}: labels must be >= 0, got min {int(v.min())}")
     return v
 
 
@@ -321,7 +332,7 @@ def _terminal_step_frame(prev_out, trk_cur, det_cur, raw_cur, trk_next=None, det
         full_m_free = np.zeros(out_map.shape, dtype=bool)
         full_m_free[sy, sx] = m_d_free
         lsnr = _raw_log_abs_snr(raw_cur, full_m_free, bg_global, (y0, y1, x0, x1))
-        if lsnr < min_log_snr:
+        if not (lsnr >= min_log_snr):
             counts["rejected_low_snr"] += 1
             continue
         tid = next_temp
@@ -353,9 +364,9 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
         its track table (every parent 0, sorted by label) and the list of the frames
         (of T-2, T-1) that differ from `trk`.
     """
-    trk = _check_volume("trk", trk)
+    trk = _check_volume("trk", trk, integer=True)
     T = trk.shape[0]
-    _check_volume("det", det, T, trk.shape[1:])
+    _check_volume("det", det, T, trk.shape[1:], integer=True)
     _check_volume("raw", raw, T, trk.shape[1:])
 
     trk_intervals: dict[int, list[int]] = {}
@@ -380,6 +391,10 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
     det_t1 = np.asarray(det[T - 1]).astype(np.int64)
     raw_t2 = np.asarray(raw[T - 2]).astype(np.float32)
     raw_t1 = np.asarray(raw[T - 1]).astype(np.float32)
+    if not np.isfinite(raw_t2).all():
+        raw_t2 = np.nan_to_num(raw_t2, nan=0.0, posinf=65535.0, neginf=0.0)
+    if not np.isfinite(raw_t1).all():
+        raw_t1 = np.nan_to_num(raw_t1, nan=0.0, posinf=65535.0, neginf=0.0)
 
     max_trk_id = max(
         max(trk_intervals.keys(), default=0),
@@ -425,8 +440,12 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
     modified = bool(not np.array_equal(out_t2, trk_t2) or not np.array_equal(out_t1, trk_t1))
     if modified:
         # the reference writes both frames (uint16 zlib); the file is read back as uint16
-        term[T - 2] = _uint16(out_t2, f"term t={T - 2}")
-        term[T - 1] = _uint16(out_t1, f"term t={T - 1}")
+        u_t2 = _uint16(out_t2, f"term t={T - 2}")
+        u_t1 = _uint16(out_t1, f"term t={T - 1}")
+        if term.dtype.itemsize < 2 or np.issubdtype(term.dtype, np.signedinteger) and term.dtype.itemsize == 2:
+            term = term.astype(np.uint16)
+        term[T - 2] = u_t2
+        term[T - 1] = u_t1
 
     # V1: TRK labels preserved on T-2 and T-1 (frames 0..T-3 are `trk` by construction)
     v1_errs = []
@@ -558,11 +577,12 @@ def plain_df(trk, det, *, df_no_det: bool = False):
         `(df, df_rows)`: the DF labels (`(T, H, W)` uint16) and the track table (parents 0).
         Raises RuntimeError on a V2 / V3 failure, as the reference does.
     """
-    trk = _check_volume("trk", trk)
+    trk = _check_volume("trk", trk, integer=True)
     T = trk.shape[0]
-    det = _check_volume("det", det, T, trk.shape[1:])
     if df_no_det:
-        det = empty_det(det)
+        det = np.zeros(trk.shape, np.uint16)
+    else:
+        det = _check_volume("det", det, T, trk.shape[1:], integer=True)
     df = np.zeros(trk.shape, np.uint16)
     st = Stack()
     v2_differ: list[int] = []
@@ -858,14 +878,15 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
         `(labels, rows)`: the hybrid labels (`(T, H, W)` uint16) and the CTC track table
         (sorted by label). Raises RuntimeError on a V2 / V3 failure, as the reference does.
     """
-    trk = _check_volume("trk", trk)
+    trk = _check_volume("trk", trk, integer=True)
     n_frames = trk.shape[0]
     shape = trk.shape[1:]
-    det = _check_volume("det", det, n_frames, shape)
-    df = _check_volume("df", df, n_frames, shape)
-    term = _check_volume("term", term, n_frames, shape)
+    df = _check_volume("df", df, n_frames, shape, integer=True)
+    term = _check_volume("term", term, n_frames, shape, integer=True)
     if df_no_det:
-        det = empty_det(det)
+        det = np.zeros(trk.shape, np.uint16)
+    else:
+        det = _check_volume("det", det, n_frames, shape, integer=True)
 
     dr_tr_list, xt_labs_list = _df_provenance(trk, det, df, term, n_frames)
 
@@ -943,9 +964,16 @@ def validate_counts(labels, rows, mask_stride: int = 1):
     v = Counter()
     ex = defaultdict(list)
     rows = [tuple(int(x) for x in r) for r in _to_rows(rows).tolist()]
+    labels = np.asarray(labels)
     if not rows:
         v["empty_res_track"] += 1
-        return v, ex, {}
+        for idx in range(0, len(labels), mask_stride):
+            present = sorted(int(x) for x in np.unique(labels[idx]) if x)
+            if present:
+                v["mask_not_in_track"] += len(present)
+                if len(ex["mask_not_in_track"]) < 5:
+                    ex["mask_not_in_track"].append(f"mask{idx:03d}: {present[:6]}")
+        return v, ex, {"n_tracks": 0, "n_parent_edges": 0, "n_division_events": 0, "n_mask_files": len(labels)}
 
     by_label = {}
     for (lab, b, e, p) in rows:
@@ -957,7 +985,7 @@ def validate_counts(labels, rows, mask_stride: int = 1):
             v["label_zero"] += 1
         if p < 0:
             v["neg_parent"] += 1
-        if e < b:
+        if e < b or b < 0:
             v["end_before_birth"] += 1
             ex["end_before_birth"].append(f"{lab} {b} {e} {p}")
 

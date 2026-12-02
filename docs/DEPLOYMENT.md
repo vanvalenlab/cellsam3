@@ -176,8 +176,8 @@ The full signature is:
 
 ```python
 track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, config=None,
-            lineage=None, lineage_config=None, objects=True, df_no_det=False, points=None,
-            detect=False, verbose=True, **overrides)
+            lineage=None, lineage_config=None, objects=True, df_no_det=None,
+            strict_objects=False, points=None, detect=False, verbose=True, **overrides)
 ```
 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
@@ -503,8 +503,8 @@ strings, because JSON keys are strings.
 Give `--points FILE.csv` to `cellsam3 track` or `cellsam3 track-movie`:
 
 ```bash
-cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_l140_graft_Ffinal.pt \
-    --tracker-ckpt sam3.1_multiplex.pt --channel 0 --diameter 23.3 --points clicks.csv
+cellsam3 track-movie fov1.tiff fov1_out --weights video \
+    --channel 0 --diameter 23.3 --points clicks.csv
 ```
 
 `--prompt` is necessary only when the command estimates the diameter. The command writes the
@@ -804,7 +804,7 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
-`--df-no-det`, `--diameter`,
+`--df-no-det`, `--no-df-no-det`, `--strict-objects`, `--diameter`,
 `--max-num-objects`, `--frame-batch-size`, `--preserve-conditioning`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:

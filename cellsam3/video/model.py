@@ -135,16 +135,19 @@ def grow_queries(demo, n_queries: int) -> dict:
             "num_queries_after": before,
             "grown": False,
         }
-    torch.manual_seed(42)
-    for name in ("query_embed", "reference_points"):
-        old = getattr(dec, name).weight.data
-        new = torch.nn.Embedding(n_queries, old.shape[1]).to(old.device)
-        torch.nn.init.normal_(new.weight.data, std=0.02)
-        keep = min(old.shape[0], n_queries)
-        new.weight.data[:keep] = old[:keep]
-        new.weight.data = new.weight.data.to(old.dtype)
-        setattr(dec, name, new)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        for name in ("query_embed", "reference_points"):
+            old = getattr(dec, name).weight.data
+            new = torch.nn.Embedding(n_queries, old.shape[1]).to(old.device)
+            torch.nn.init.normal_(new.weight.data, std=0.02)
+            keep = min(old.shape[0], n_queries)
+            new.weight.data[:keep] = old[:keep]
+            new.weight.data = new.weight.data.to(old.dtype)
+            setattr(dec, name, new)
     dec.num_queries = n_queries
+    if getattr(dec, "dac", False):
+        dec.num_o2m_queries = n_queries
     return {"num_queries_before": before, "num_queries_after": n_queries, "grown": True}
 
 
@@ -212,20 +215,36 @@ def overlay_cell_weights(demo, ckpt: str, groups=GROUPS) -> dict:
     return rep
 
 
+def _unwrap_assembled_dict(obj):
+    if not isinstance(obj, dict):
+        return None
+    sd = (
+        obj["model_state_dict"]
+        if isinstance(obj.get("model_state_dict"), dict)
+        else obj
+    )
+    if sd is obj and any(not hasattr(v, "shape") for v in sd.values()):
+        sd = OrderedDict((k, v) for k, v in sd.items() if hasattr(v, "shape"))
+    if any(k.startswith("module.") for k in sd):
+        sd = OrderedDict((k.removeprefix("module."), v) for k, v in sd.items())
+    return sd
+
+
 def load_detector_weights(demo, ckpt: str | dict) -> None:
     """Load the full assembled state dict over the built model (strict)."""
     if isinstance(ckpt, dict):
-        sd = ckpt
+        raw = ckpt
     else:
         from cellsam3._weights import resolve_weights
 
-        sd = torch.load(
+        raw = torch.load(
             str(resolve_weights(ckpt, kind="video")),
             map_location="cpu",
             weights_only=False,
         )
-    if isinstance(sd, dict) and "model_state_dict" in sd:
-        sd = sd["model_state_dict"]
+    sd = _unwrap_assembled_dict(raw)
+    if not isinstance(sd, dict):
+        raise ValueError("checkpoint does not contain a state dict")
     demo.load_state_dict(sd, strict=True)
 
 
@@ -235,11 +254,16 @@ QUERY_KEY = "detector.transformer.decoder.query_embed.weight"
 
 def detector_query_count(ckpt: str) -> int:
     """Row count of the query bank in a detector-slot checkpoint (memory-mapped read)."""
+    import inspect
+
     from cellsam3._weights import resolve_weights
 
     resolved = resolve_weights(ckpt, kind="video")
-    obj = torch.load(str(resolved), map_location="cpu", weights_only=False, mmap=True)
-    sd = obj.get("model_state_dict", obj) if isinstance(obj, dict) else None
+    load_kw = {"map_location": "cpu", "weights_only": False}
+    if "mmap" in inspect.signature(torch.load).parameters:
+        load_kw["mmap"] = True
+    obj = torch.load(str(resolved), **load_kw)
+    sd = _unwrap_assembled_dict(obj)
     w = sd.get(QUERY_KEY) if isinstance(sd, dict) else None
     if w is None:
         raise ValueError(f"{ckpt}: no {QUERY_KEY} (not a tracker-format checkpoint?)")
@@ -262,12 +286,8 @@ def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = Fa
 
     det_path = str(resolve_weights(weights.detector, kind="video"))
     raw = torch.load(det_path, map_location="cpu", weights_only=False)
-    sd = (
-        raw["model_state_dict"]
-        if isinstance(raw, dict) and isinstance(raw.get("model_state_dict"), dict)
-        else raw
-    )
-    if not isinstance(sd, dict):
+    sd = _unwrap_assembled_dict(raw)
+    if not isinstance(sd, dict) or not sd:
         raise ValueError(f"{det_path}: checkpoint does not contain a state dict")
 
     assembled = is_assembled_state_dict(sd)

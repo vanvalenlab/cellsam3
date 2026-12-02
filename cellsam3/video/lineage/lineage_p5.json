@@ -1,7 +1,7 @@
 {
  "version": "lineage-p5",
  "kind": "p4_vis_dag_milp",
- "note": "Log 140 final-tier lineage config (test-read arm lineage-p5): the log 139 P4 model config with the object set as the only change, and that is not a key of this file (objects = p2_vv_dfh, cleanroom/l140_objects.py). `kind`, `cand` and `decode` are equal to cleanroom/lineage_p4.json (checked by cleanroom/test_l140_testread.py); only `version` and this note differ. Log 141 (CTC package v6): this file ships in SW/ as the lineage config of lineage_p5_final_vis_milp.pt (= the log 140 locked bundle lineage_p4_final_vis_milp.pt, sha256 904140d4...623a363, params_key a33373fa51cb), read by cleanroom/l141_challenge.py; the v5_p4 package's lineage_p4_final_vis_milp.pt is another file (sha256 36f80014...).",
+ "note": "CellSAM3 P5 lineage configuration for cellsam3_lineage.pt (lineage_p5_final_vis_milp.pt, params_key a33373fa51cb).",
  "cand": {
   "K": 8,
   "adj_diam": 5.0,

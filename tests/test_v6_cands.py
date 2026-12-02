@@ -25,7 +25,7 @@ def _ref():
         pytest.skip(f"training repo not found at {TR}")
     pytest.importorskip("tifffile")
     if str(TR) not in sys.path:
-        sys.path.insert(0, str(TR))
+        sys.path.append(str(TR))
     return {m: importlib.import_module(f"cleanroom.{m}") for m in ("div_frontier", "linchallenge")}
 
 

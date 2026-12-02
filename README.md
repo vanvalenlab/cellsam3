@@ -26,7 +26,7 @@ With no local override, the loader requests the manifest filename from
 ## Quickstart
 
 ```bash
-# Install torch for your CUDA first, then SAM 3 at commit 9f22cb9 (see docs/DEPLOYMENT.md).
+# Install torch and torchvision for your CUDA first, then SAM 3 at commit 9f22cb9 (see docs/DEPLOYMENT.md).
 uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-v6-system"
 # Optional: use "cellsam3[local,overlay]" to write .mp4 overlays (otherwise .gif).
 ```

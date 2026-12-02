@@ -264,16 +264,16 @@ def write_shard_npz(path, shards: list, plan, stems: list, meta: dict | None) ->
 def load_det_windows(path):
     """`([(Window, [T, side, side] uint16 dets)], plan dict, meta dict)` from a shard file, in
     the order of `_meta["shards"]`. Refuses a shard written without detections."""
-    z = np.load(path, allow_pickle=False)
-    m = json.loads(bytes(z["_meta"]).decode())
-    if not m["meta"].get("save_detections"):
-        raise ValueError(f"{path}: shard written without detections")
-    wins = []
-    for s in m["shards"]:
-        key = f"d{s['index']}"
-        if key not in z.files:
-            raise ValueError(f"{path}: window {s['index']} has no detection volume")
-        wins.append((Window(**s["window"]), z[key]))
+    with np.load(path, allow_pickle=False) as z:
+        m = json.loads(bytes(z["_meta"]).decode())
+        if not m["meta"].get("save_detections"):
+            raise ValueError(f"{path}: shard written without detections")
+        wins = []
+        for s in m["shards"]:
+            key = f"d{s['index']}"
+            if key not in z.files:
+                raise ValueError(f"{path}: window {s['index']} has no detection volume")
+            wins.append((Window(**s["window"]), z[key]))
     return wins, m["plan"], m["meta"]
 
 
@@ -392,6 +392,8 @@ def assemble(
 def relabel_consecutive(canvas: np.ndarray) -> np.ndarray:
     """Any int label map -> 1..n (0 stays 0), uint16 when n < 65536 else uint32."""
     c = np.asarray(canvas)
+    if c.size == 0:
+        return c.astype(np.uint16)
     ids, inv = np.unique(c, return_inverse=True)
     inv = inv.reshape(c.shape)
     if ids[0] == 0:

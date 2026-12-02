@@ -185,7 +185,15 @@ class _FrameWindowLRU:
         if t in self._imgs:
             self._imgs.move_to_end(t)
             return self._imgs[t]
-        im = self.imgs[t]
+        im = np.asarray(self.imgs[t])
+        if im.ndim == 3:
+            im = (
+                im.mean(0)
+                if im.shape[0] in (1, 2, 3, 4) and im.shape[0] < min(im.shape[1], im.shape[2]) and im.shape[-1] > 4
+                else im.mean(-1)
+            )
+        if not np.isfinite(im).all():
+            im = np.nan_to_num(im.astype(np.float32), nan=0.0, posinf=65535.0, neginf=0.0)
         sub = im[::4, ::4]
         p5, p95 = np.percentile(sub if sub.size else im, (5.0, 95.0))
         iqr = max(float(p95 - p5), 1.0)

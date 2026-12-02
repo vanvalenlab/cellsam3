@@ -278,6 +278,10 @@ def track_video(
     else:
         prompt = cfg.prompt
     _check_objects(cfg, objects, points)
+    ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
+    loaded_bundle = None
+    if bool(objects) and points is None:
+        loaded_bundle, lineage_config = _validate_lineage_inputs(ckpt, lineage_config)
     if not isinstance(frames, np.ndarray):
         frames = list(frames)  # an iterator is read twice: here and by the object step
     if cfg.limit_frames:
@@ -292,7 +296,6 @@ def track_video(
     # the [0, 1] grays are needed only to preprocess; do not hold them through the run
     prepared = preprocess_grays([to_gray01(f) for f in frames])
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
-    ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
     result = _track(
         demo,
         prepared,
@@ -307,6 +310,7 @@ def track_video(
         objects=objects,
         df_no_det=df_no_det,
         strict_objects=strict_objects,
+        loaded_bundle=loaded_bundle,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -359,6 +363,22 @@ def _check_objects(cfg, objects: bool, points) -> None:
         )
 
 
+def _validate_lineage_inputs(lineage_ckpt, lineage_config):
+    """Validate and load `lineage_config` and `lineage_ckpt` before GPU tracking begins."""
+    from cellsam3.video.lineage.p5_cands import params_key
+    from cellsam3.video.lineage.p5_predict import load_bundle
+    from cellsam3.video.pipeline import _lineage_config
+
+    has_bundle = lineage_ckpt is not None and lineage_ckpt != ""
+    if not has_bundle and lineage_config is None:
+        return None, None
+    cfg = _lineage_config(lineage_config)
+    if not has_bundle:
+        return None, cfg
+    key = params_key(dict(cfg["cand"]))
+    return load_bundle(lineage_ckpt, params_key=key), cfg
+
+
 def _track(
     demo,
     prepared,
@@ -374,6 +394,7 @@ def _track(
     objects=True,
     df_no_det=False,
     strict_objects=False,
+    loaded_bundle=None,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
@@ -390,6 +411,12 @@ def _track(
 
     _check_objects(cfg, objects, points)
     run_objects = bool(objects) and points is None
+    if run_objects and loaded_bundle is None and (
+        (lineage_ckpt is not None and lineage_ckpt != "") or lineage_config is not None
+    ):
+        loaded_bundle, lineage_config = _validate_lineage_inputs(
+            lineage_ckpt, lineage_config
+        )
     t0 = time.time()
     prepare_model(demo, cfg)
     capture = {} if run_objects else None
@@ -404,6 +431,9 @@ def _track(
         detect=detect,
         capture=capture,
     )
+    # Free the preprocessed RGB uint8 frames before allocating object/lineage volumes.
+    if isinstance(prepared, list):
+        prepared.clear()
     clicked = "prompts" in report
     if run_objects:
         t_obj = time.time()
@@ -419,7 +449,10 @@ def _track(
                 df_no_det,
                 verbose,
                 stage=stage,
+                loaded_bundle=loaded_bundle,
             )
+        except MemoryError:
+            raise
         except Exception as e:
             if strict_objects:
                 raise
@@ -468,6 +501,7 @@ def _objects(
     verbose,
     *,
     stage=None,
+    loaded_bundle=None,
 ):
     """Stages 2-4 on a text run: detection maps -> `pipeline.objects_and_lineage`.
 
@@ -484,41 +518,63 @@ def _objects(
     plan = capture["plan"]
     if (int(plan.native_h), int(plan.native_w)) != (H, W):
         raise RuntimeError(f"plan {plan.native_h}x{plan.native_w} vs labels {H}x{W}")
-    if capture.get("detections") is None:
+    dets_list = capture.pop("detections", None)
+    if dets_list is None:
         raise RuntimeError("no detections were recorded (save_detections is off)")
+    n_windows = len(dets_list)
     t0 = time.time()
     stage[0] = "detections"
-    det = detection_maps(capture["detections"], H, W, T)
+    det = detection_maps(dets_list, H, W, T)
+    del dets_list
     t_det = round(time.time() - t0, 2)
-    stage[0] = "raw_frames"
-    raw = np.empty((T, H, W), dtype=np.float32)
-    for t in range(T):
-        gray = gray_raw(raw_frames[t])
-        if gray.shape != (H, W):
-            raise ValueError(f"raw frame {t} has shape {gray.shape}, expected {(H, W)}")
-        raw[t] = gray
+    bundle_arg = (
+        loaded_bundle
+        if loaded_bundle is not None
+        else (
+            lineage_ckpt
+            if lineage_ckpt is not None and lineage_ckpt != ""
+            else None
+        )
+    )
+    raw = None
+    if bundle_arg is not None:
+        stage[0] = "raw_frames"
+        raw = np.empty((T, H, W), dtype=np.float32)
+        float_input = False
+        for t in range(T):
+            f_t = raw_frames[t]
+            if t == 0 and np.issubdtype(np.asarray(f_t).dtype, np.floating):
+                float_input = True
+            gray = gray_raw(f_t)
+            if gray.shape != (H, W):
+                raise ValueError(
+                    f"raw frame {t} has shape {gray.shape}, expected {(H, W)}"
+                )
+            raw[t] = gray
+        if float_input and raw.size:
+            finite = raw[np.isfinite(raw)]
+            if finite.size and float(finite.min()) >= -0.5 and 0.0 < float(finite.max()) <= 1.5:
+                raw *= 255.0
     out, out_rows, info = objects_and_lineage(
         labels,
         rows,
         det,
         raw,
-        bundle=lineage_ckpt
-        if lineage_ckpt is not None and lineage_ckpt != ""
-        else None,
+        bundle=bundle_arg,
         lineage_cfg=lineage_config,
         df_no_det=df_no_det,
         verbose=verbose,
         stage=stage,
     )
     info["detections"] = {
-        "n_windows": len(capture["detections"]),
+        "n_windows": n_windows,
         "empty_frames": int(sum(1 for t in range(T) if not det[t].any())),
     }
     info["seconds"] = {"detections": t_det, **info["seconds"]}
     info["lineage_ckpt"] = (
         str(lineage_ckpt)
         if isinstance(lineage_ckpt, (str, Path)) and lineage_ckpt
-        else None
+        else ("<embedded>" if isinstance(lineage_ckpt, dict) else None)
     )
     return out.astype(np.int32), np.asarray(out_rows, np.int64).reshape(-1, 4), info
 
@@ -551,5 +607,5 @@ def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
             compression="zlib",
         )
     lines = [f"{lab} {b} {e} {par}" for lab, b, e, par in rows.tolist()]
-    (out_dir / "res_track.txt").write_text("\n".join(lines) + "\n")
+    (out_dir / "res_track.txt").write_text(("\n".join(lines) + "\n") if lines else "")
     return out_dir

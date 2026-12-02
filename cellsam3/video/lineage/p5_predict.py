@@ -84,6 +84,14 @@ def load_bundle(bundle, params_key: str | None = None) -> dict:
                 raise ValueError(
                     f"member fold {m['fold']} seed {m['seed']}: no {part} state_dict / norm"
                 )
+        if "model_cfg" not in m["base"]:
+            raise ValueError(
+                f"member fold {m['fold']} seed {m['seed']}: no base model_cfg"
+            )
+        if "sources" not in m["dag"]:
+            raise ValueError(
+                f"member fold {m['fold']} seed {m['seed']}: no dag sources"
+            )
     return bundle
 
 
@@ -123,7 +131,11 @@ def prepare_cands(c: dict) -> dict:
 
 
 def build_base_scorer(
-    b_spec: dict, m_dim: int = 14, o_dim: int = 20, p_dim: int = 5
+    b_spec: dict,
+    m_dim: int = 14,
+    o_dim: int = 20,
+    p_dim: int = 5,
+    device: torch.device | str = "cpu",
 ) -> dict:
     """The member's `EventScorer`, strict load (`_build_base_scorer_from_member`)."""
     m_cfg = b_spec["model_cfg"]
@@ -140,10 +152,16 @@ def build_base_scorer(
         dropout=float(m_cfg["dropout"]),
         max_tokens=96,
         n_sources=len(sources) if token else 0,
-    )
+    ).to(device)
     model.load_state_dict(b_spec["state_dict"])
     model.eval()
-    return {"model": model, "norm": b_spec["norm"], "token": token, "sources": sources}
+    return {
+        "model": model,
+        "norm": b_spec["norm"],
+        "token": token,
+        "sources": sources,
+        "device": torch.device(device),
+    }
 
 
 @torch.no_grad()
@@ -153,29 +171,31 @@ def predict_base_member(loaded_b: dict, u: dict) -> tuple[np.ndarray, np.ndarray
     if G == 0:
         return np.zeros(0, np.float32), np.zeros(0, np.float32)
     norm = loaded_b["norm"]
+    model = loaded_b["model"]
+    dev = loaded_b.get("device") or next(model.parameters()).device
 
     def _n(key: str) -> torch.Tensor:
         mu, sd = norm[key]
         return torch.from_numpy(
             ((u[key] - np.float32(mu)) / np.float32(sd)).astype(np.float32)
-        )
+        ).to(dev)
 
     kw = {}
     if loaded_b["token"]:
         src_name = str((u.get("meta") or {}).get("source", "CTC"))
         srcs = loaded_b["sources"]
         idx = srcs.index(src_name) if src_name in srcs else -1
-        kw["source_idx"] = torch.full((G,), idx, dtype=torch.int64)
+        kw["source_idx"] = torch.full((G,), idx, dtype=torch.int64, device=dev)
 
-    nl, pl = loaded_b["model"](
+    nl, pl = model(
         _n("mother_x"),
         _n("opt_x"),
-        torch.from_numpy(u["pair_idx"].astype(np.int64)),
-        torch.from_numpy(u["pair_group"].astype(np.int64)),
+        torch.from_numpy(u["pair_idx"].astype(np.int64)).to(dev),
+        torch.from_numpy(u["pair_group"].astype(np.int64)).to(dev),
         _n("pair_x"),
         **kw,
     )
-    return nl.numpy().astype(np.float32), pl.numpy().astype(np.float32)
+    return nl.detach().cpu().numpy().astype(np.float32), pl.detach().cpu().numpy().astype(np.float32)
 
 
 def _slice_unit_groups(unit: dict, g0: int, g1: int, s_idx: int):
@@ -320,6 +340,14 @@ def predict_member_dag(
     model = loaded["model"]
     norm = loaded["norm"]
     sources = loaded["sources"]
+    dev = loaded.get("device") or next(model.parameters()).device
+
+    def _move(tb: dict) -> dict:
+        if dev.type == "cpu":
+            return tb
+        return {
+            k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in tb.items()
+        }
 
     src_name = unit["meta"]["source"]
     s_idx = sources.index(src_name) if src_name in sources else -1
@@ -336,7 +364,7 @@ def predict_member_dag(
     for g0 in range(0, G, chunk_groups):
         g1 = min(G, g0 + chunk_groups)
         b_sub, (p0, p1), (c0, c1) = _slice_unit_groups_p4(unit, g0, g1, s_idx)
-        pred = model(to_model_batch(b_sub, norm, include_merges=False))
+        pred = model(_move(to_model_batch(b_sub, norm, include_merges=False)))
         nl_out[g0:g1] = pred["null_logit"].detach().cpu().numpy().astype(np.float32)
         if p1 > p0:
             pl_out[p0:p1] = pred["pair_logit"].detach().cpu().numpy().astype(np.float32)
@@ -350,7 +378,7 @@ def predict_member_dag(
         for m0 in range(0, M, chunk_merges):
             m1 = min(M, m0 + chunk_merges)
             ms = _slice_unit_merges(unit, m0, m1, s_idx)
-            tb_m = to_model_batch(empty_g, norm, merge_slice=ms)
+            tb_m = _move(to_model_batch(empty_g, norm, merge_slice=ms))
             ml_out[m0:m1] = (
                 model(tb_m)["merge_logit"].detach().cpu().numpy().astype(np.float32)
             )
@@ -386,16 +414,19 @@ def average_fold_seed_logits(per_ks_preds: dict) -> dict:
 def _torch_settings(threads: int):
     """The reference's torch settings (`l139:177-183`), restored on exit so the caller's
     (GPU tracking) settings are unchanged."""
+    threads = int(threads)
+    if threads < 1:
+        raise ValueError(f"threads must be >= 1, got {threads}")
     prev = (
         torch.are_deterministic_algorithms_enabled(),
         torch.is_deterministic_algorithms_warn_only_enabled(),
         torch.backends.mkldnn.enabled,
         torch.get_num_threads(),
     )
-    torch.use_deterministic_algorithms(True)
-    torch.backends.mkldnn.enabled = True
-    torch.set_num_threads(threads)
     try:
+        torch.use_deterministic_algorithms(True)
+        torch.backends.mkldnn.enabled = True
+        torch.set_num_threads(threads)
         yield
     finally:
         torch.use_deterministic_algorithms(prev[0], warn_only=prev[1])
@@ -419,7 +450,7 @@ def predict_bundle(
         threads = int(os.environ.get("P4_BUNDLE_THREADS", "1"))
     c = dict(cands)
     c["meta"] = _meta(cands)
-    with _torch_settings(int(threads)), torch.no_grad():
+    with _torch_settings(int(threads)), torch.no_grad(), torch.amp.autocast("cpu", enabled=False):
         dev = torch.device("cpu")
         u = prepare_cands(c)
         G = len(u["group_meta"])

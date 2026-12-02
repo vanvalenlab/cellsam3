@@ -85,7 +85,11 @@ def compare_res(a: Path, b: Path, label: str) -> bool:
         if n == "res_track.txt":
             diff.append(n)
             continue
-        x, y = tifffile.imread(str(a / n)), tifffile.imread(str(b / n))
+        try:
+            x, y = tifffile.imread(str(a / n)), tifffile.imread(str(b / n))
+        except Exception:
+            diff.append(n)
+            continue
         if x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y):
             array_same += 1
         else:
@@ -177,6 +181,12 @@ def cmd_track(argv) -> int:
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)
     files = list_frames(a.input)
+    if not files:
+        raise FileNotFoundError(f"no .tif frames in {a.input}")
+    from cellsam3.video.frames import frame_digits
+    from cellsam3.video.run import _check_frame_order
+
+    _check_frame_order(files, a.input)
     if cfg.limit_frames:
         files = files[: cfg.limit_frames]
     prompt = cfg.prompt or prompt_for(dataset)
@@ -186,7 +196,7 @@ def cmd_track(argv) -> int:
     prepare_model(demo, cfg)
     cap: dict = {"keep_shards": True}  # write_shard_npz needs the shards
     labels, rows, report = run_sequence(demo, prepared, cfg, prompt, capture=cap)
-    digits = max(3, len(files[0].stem) - 1)
+    digits = frame_digits(files[0])
     write_ctc(
         TrackedVideo(labels=labels, rows=rows), out / "tracker_RES", digits=digits
     )
@@ -285,8 +295,9 @@ def cmd_stages(a) -> int:
             compare_res(res, a.v6_res, "output RES"),
         ]
     ok = all(oks)
+    note = "" if oks else " (no reference comparisons requested)"
     print(
-        f"STAGES {'EQUAL' if ok else 'DIFFER'} ({sum(oks)}/{len(oks)} comparisons equal)"
+        f"STAGES {'EQUAL' if ok else 'DIFFER'} ({sum(oks)}/{len(oks)} comparisons equal){note}"
     )
     return 0 if ok else 1
 
