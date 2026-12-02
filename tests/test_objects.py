@@ -1,40 +1,19 @@
-"""T3: objects and output (`cellsam3.video.objects`) against the reference `cleanroom` code.
+"""Objects and output (`cellsam3.video.objects`) on a synthetic sequence.
 
-The reference reads files; this test writes the synthetic sequence as the files the reference
-reads (`mask%03d.tif` uint16 zlib, `res_track.txt`, `t%03d.tif`), runs the reference functions
-(`l141_challenge.admit_term`, `l141_challenge.plain_df`, `l138_val_data.build_trk_term_hybrid`,
-`res_validate.validate_dir`) and requires array-equal output from the in-memory port.
-
-The lineage for the hybrid is built with the reference decode's last stage,
-`dag_schema.project_to_ctc_lineage(load_stats(term), chosen)` (the call inside
-`linchallenge.p4_decode`), on hand-made split events: one division mid-sequence, one at T-2
-(an admitted sister) and one at T-1 (a free-pixel admission). Both sides get the same object.
+The lineage for the hybrid is built with the decode's last stage,
+`decode.project_to_ctc_lineage(stats_from_labels(term), chosen)`, on hand-made split events:
+one division mid-sequence, one at T-2 (an admitted sister) and one at T-1 (a free-pixel
+admission).
 """
 
 from __future__ import annotations
-
-import os
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from cellsam3.video import objects as ob
-
-TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training"))
-tifffile = pytest.importorskip("tifffile")
-
-
-def _ref():
-    if not (TR / "cleanroom" / "l141_challenge.py").is_file():
-        pytest.skip(f"training repo not found at {TR} (set CELLSAM3_TRAINING_REPO)")
-    if str(TR) not in sys.path:
-        sys.path.append(str(TR))
-    import cleanroom.l141_challenge as l141
-
-    return l141
-
+from cellsam3.video.lineage.decode import check_lineage, project_to_ctc_lineage
+from cellsam3.video.lineage.stats import stats_from_labels
 
 # ------------------------------------------------------------------ synthetic sequence --------
 H = W = 96
@@ -142,59 +121,15 @@ def make_sequence(seed=0):
     return trk, rows, det, raw
 
 
-def write_res(d: Path, labels, rows=None):
-    d.mkdir(parents=True)
-    for t, lab in enumerate(labels):
-        tifffile.imwrite(str(d / f"mask{t:03d}.tif"), np.asarray(lab), compression="zlib")
-    if rows is not None:
-        (d / "res_track.txt").write_text("".join(f"{a} {b} {c} {p}\n" for a, b, c, p in np.asarray(rows).tolist()))
-    return d
-
-
-def write_img(d: Path, raw):
-    d.mkdir(parents=True)
-    for t, im in enumerate(raw):
-        tifffile.imwrite(str(d / f"t{t:03d}.tif"), im)
-    return d
-
-
-def read_res(d: Path):
-    ps = sorted(d.glob("mask*.tif"))
-    vol = np.stack([tifffile.imread(str(p)) for p in ps])
-    rows = [tuple(int(x) for x in ln.split()) for ln in (d / "res_track.txt").read_text().splitlines() if ln.strip()]
-    return vol, np.array(rows, np.int64).reshape(-1, 4)
-
-
-def read_gray_all(img_dir: Path):
-    from cleanroom.l81_mit import img_frames, read_gray
-
-    return np.stack([read_gray(p) for p in img_frames(img_dir)])
-
-
 @pytest.fixture(scope="module")
-def seq(tmp_path_factory):
-    _ref()
+def seq():
     trk, rows, det, raw = make_sequence()
-    root = tmp_path_factory.mktemp("v6obj")
-    write_res(root / "trk", trk, rows)
-    write_res(root / "det", det)
-    write_img(root / "img", raw)
-    return {"root": root, "trk": trk, "rows": rows, "det": det, "raw": read_gray_all(root / "img")}
+    return {"trk": trk, "rows": rows, "det": det, "raw": raw.astype(np.float32)}
 
 
-def ref_lineage(term_dir: Path, cache: Path, term_rows):
-    """The reference `Lineage` of the term stack: `project_to_ctc_lineage` on hand-made split events."""
-    from cleanroom import div_frontier as dfm
-    from cleanroom.dag_schema import project_to_ctc_lineage
-    from cleanroom.lindecode import check_lineage
-
-    old = dfm.CACHE
-    try:
-        dfm.CACHE = cache
-        cache.mkdir(parents=True, exist_ok=True)
-        stats, n = dfm.load_stats(term_dir, "t3_test", force=True)
-    finally:
-        dfm.CACHE = old
+def hand_lineage(term, term_rows):
+    """The `Lineage` of the term stack: `project_to_ctc_lineage` on hand-made split events."""
+    stats, _n = stats_from_labels(term)
     born = {int(r[0]): int(r[1]) for r in term_rows}
     sister = [lab for lab, b in born.items() if b == T - 2]
     late = [lab for lab, b in born.items() if b == T - 1]
@@ -204,99 +139,67 @@ def ref_lineage(term_dir: Path, cache: Path, term_rows):
         {"etype": "split", "t": T - 2, "mother": 3, "children": [("self", 3), ("new", sister[0])]},
         {"etype": "split", "t": T - 1, "mother": 2, "children": [("self", 2), ("new", late[0])]},
     ]
-    lin, split_chosen, info = project_to_ctc_lineage(stats, chosen)
+    lin, _split_chosen, info = project_to_ctc_lineage(stats, chosen)
     assert info["applied"] == 3 and not check_lineage(lin, stats)
-    return lin, n
+    return lin
 
 
-# ------------------------------------------------------------------ equivalence --------------
-def run_reference(seq, name, df_no_det=False):
-    l141 = _ref()
-    from cleanroom import res_validate
-    from cleanroom.l138_val_data import build_trk_term_hybrid
-
-    r = seq["root"] / name
-    r.mkdir()
-    adm = l141.admit_term(seq["root"] / "trk", seq["root"] / "det", seq["root"] / "img", r / "term")
-    det_df = seq["root"] / "det"
-    if df_no_det:
-        l141.empty_det(seq["root"] / "det", r / "det0")
-        det_df = r / "det0"
-    l141.plain_df(seq["root"] / "trk", det_df, r / "df")
-    term, term_rows = read_res(r / "term")
-    lin, n = ref_lineage(r / "term", r / "_divfrontier", term_rows)
-    build_trk_term_hybrid(trk_dir=seq["root"] / "trk", det_dir=det_df, df_dir=r / "df", trk_term_dir=r / "term",
-                          lin_bstar=lin, n_frames=n, h_out_dir=r / "hybrid")
-    v, _ex, _st = res_validate.validate_dir(r / "hybrid", check_masks=True, mask_stride=1)
-    return {"adm": adm, "term": (term, term_rows), "df": read_res(r / "df"), "hyb": read_res(r / "hybrid"),
-            "lin": lin, "valid": v}
+def run_objects(seq, df_no_det=False):
+    term, term_rows, _ch = ob.admit_terminal(seq["trk"], seq["rows"], seq["det"], seq["raw"])
+    df, _ = ob.plain_df(seq["trk"], seq["det"], df_no_det=df_no_det)
+    info = {}
+    hyb, rows = ob.build_hybrid(
+        seq["trk"], seq["det"], df, term, hand_lineage(term, term_rows), df_no_det=df_no_det,
+        info=info,
+    )
+    return hyb, rows, info
 
 
-@pytest.fixture(scope="module")
-def ref(seq):
-    return run_reference(seq, "ref")
-
-
-def test_admission_equals_reference(seq, ref):
+# ------------------------------------------------------------------ admission and hybrid ------
+def test_admission_reaches_every_branch(seq):
     info = {}
     term, term_rows, changed = ob.admit_terminal(seq["trk"], seq["rows"], seq["det"], seq["raw"], info=info)
-    rterm, rrows = ref["term"]
-    assert term.dtype == rterm.dtype and np.array_equal(term, rterm)
-    assert np.array_equal(term_rows, rrows)
-    assert changed == ref["adm"]["frames_modified"] == [T - 2, T - 1]
-    assert info["family"] == ref["adm"]["family"] == "trk_term"
-    assert info["t_minus_2"] == ref["adm"]["t_minus_2"] and info["t_minus_1"] == ref["adm"]["t_minus_1"]
-    # the synthetic sequence reaches every admission branch
+    assert term.dtype == np.uint16 and term.shape == seq["trk"].shape
+    assert changed == [T - 2, T - 1]
+    assert info["family"] == "trk_term"
     c1, c2 = info["t_minus_1"], info["t_minus_2"]
     assert c2["trk_split"] == 1 and c1["trk_split"] == 1
     assert c1["free_admitted"] == 1 and c1["rejected_low_snr"] == 1 and c1["rejected_no_parent"] == 1
     assert (term_rows[:, 3] == 0).all()
+    # frames before T-2 are not touched
+    assert np.array_equal(term[: T - 2], seq["trk"][: T - 2])
 
 
-def test_hybrid_counts_cover_branches(seq, ref):
-    term, _rows, _ch = ob.admit_terminal(seq["trk"], seq["rows"], seq["det"], seq["raw"])
-    df, _ = ob.plain_df(seq["trk"], seq["det"])
-    info = {}
-    ob.build_hybrid(seq["trk"], seq["det"], df, term, ref["lin"], info=info)
+def test_hybrid_counts_cover_branches(seq):
+    _hyb, _rows, info = run_objects(seq)
     c = info["frame_counts"]
     assert c["skipped_shared_id"] > 0 and c["dropped_lt50"] > 0 and c["clipped"] > 0
     assert info["protected"]["b_divisions_protected"] == 3
 
 
-def test_plain_df_equals_reference(seq, ref):
-    df, rows = ob.plain_df(seq["trk"], seq["det"])
-    rdf, rrows = ref["df"]
-    assert df.dtype == rdf.dtype == np.uint16 and np.array_equal(df, rdf)
-    assert np.array_equal(rows, rrows)
-
-
-def test_hybrid_equals_reference(seq, ref):
-    term, _rows, _ch = ob.admit_terminal(seq["trk"], seq["rows"], seq["det"], seq["raw"])
-    df, _ = ob.plain_df(seq["trk"], seq["det"])
-    info = {}
-    hyb, rows = ob.build_hybrid(seq["trk"], seq["det"], df, term, ref["lin"], info=info)
-    rh, rrows = ref["hyb"]
-    assert hyb.dtype == rh.dtype and np.array_equal(hyb, rh)
-    assert np.array_equal(rows, rrows)
+@pytest.mark.parametrize("df_no_det", [False, True], ids=["det", "df-no-det"])
+def test_hybrid_keeps_the_divisions_and_validates(seq, df_no_det):
+    hyb, rows, _info = run_objects(seq, df_no_det=df_no_det)
+    assert hyb.dtype == np.uint16 and hyb.shape == seq["trk"].shape
     # three divisions survive, one of them in the last two frames
-    par, n = np.unique(rows[rows[:, 3] > 0, 3], return_counts=True)
+    _par, n = np.unique(rows[rows[:, 3] > 0, 3], return_counts=True)
     assert (n == 2).sum() == 3
     births = {int(r[1]) for r in rows if r[3] > 0}
     assert T - 1 in births and T - 2 in births
-
-
-def test_validate_equals_reference(seq, ref):
-    hyb, rows = ref["hyb"]
     v, _ex, _st = ob.validate_counts(hyb, rows)
-    assert v == ref["valid"]
+    assert not any(v.get(k) for k in ob.FATAL), v
     assert not [s for s in ob.validate_ctc(hyb, rows) if s.startswith("FATAL")]
 
 
-def test_validate_bad_tables_equal_reference(seq, ref, tmp_path):
-    _ref()
-    from cleanroom import res_validate
+def test_plain_df_without_det_is_the_tracker_partition(seq):
+    df, rows = ob.plain_df(seq["trk"], seq["det"], df_no_det=True)
+    assert df.dtype == np.uint16
+    assert ob.same_partition(df.astype(np.int64), seq["trk"].astype(np.int64))
+    assert (rows[:, 3] == 0).all()
 
-    hyb, rows = ref["hyb"]
+
+def test_validate_flags_bad_tables(seq):
+    hyb, rows, _info = run_objects(seq)
     bad = rows.copy().tolist()
     bad.append(list(bad[0]))                                   # dup_label
     bad.append([900, 2, 1, 0])                                 # end_before_birth (+ label not in mask)
@@ -306,37 +209,21 @@ def test_validate_bad_tables_equal_reference(seq, ref, tmp_path):
     lab = hyb.copy()
     lab[2][:3, :3] = 950                                       # mask_not_in_track
     lab[5][:] = 0                                              # empty_frame + label_not_in_mask
-    d = write_res(tmp_path / "bad", lab, np.array(bad))
-    rv, _rex, rst = res_validate.validate_dir(d, check_masks=True, mask_stride=1)
-    v, _ex, st = ob.validate_counts(lab, np.array(bad))
-    assert v == rv and st == rst
+    v, _ex, _st = ob.validate_counts(lab, np.array(bad))
+    for k in ("dup_label", "end_before_birth", "missing_parent", "label_not_in_mask",
+              "mask_not_in_track", "self_parent", "empty_frame"):
+        assert v.get(k), (k, v)
     fat = [s.split()[1] for s in ob.validate_ctc(lab, np.array(bad)) if s.startswith("FATAL")]
-    assert fat == [k for k in res_validate.FATAL if rv.get(k)]
+    assert fat == [k for k in ob.FATAL if v.get(k)]
 
 
-def test_df_no_det_equals_reference(seq):
-    r = run_reference(seq, "ref_nodet", df_no_det=True)
-    df, rows = ob.plain_df(seq["trk"], seq["det"], df_no_det=True)
-    assert np.array_equal(df, r["df"][0]) and np.array_equal(rows, r["df"][1])
-    term, _rows, _ch = ob.admit_terminal(seq["trk"], seq["rows"], seq["det"], seq["raw"])
-    assert np.array_equal(term, r["term"][0])
-    hyb, hrows = ob.build_hybrid(seq["trk"], seq["det"], df, term, r["lin"], df_no_det=True)
-    assert np.array_equal(hyb, r["hyb"][0]) and np.array_equal(hrows, r["hyb"][1])
-
-
-def test_short_sequence_equals_reference(tmp_path):
-    l141 = _ref()
+def test_short_sequence_admits_nothing():
     trk, rows, det, raw = make_sequence(seed=1)
-    trk, det, raw = trk[:2], det[:2], raw[:2]
+    trk, det, raw = trk[:2], det[:2], raw[:2].astype(np.float32)
     rows = np.array([(lab, 0, 1, 0) for lab in np.unique(trk[trk > 0]).tolist()], np.int64)
-    write_res(tmp_path / "trk", trk, rows)
-    write_res(tmp_path / "det", det)
-    write_img(tmp_path / "img", raw)
-    adm = l141.admit_term(tmp_path / "trk", tmp_path / "det", tmp_path / "img", tmp_path / "term")
-    rterm, rrows = read_res(tmp_path / "term")
-    term, term_rows, changed = ob.admit_terminal(trk, rows, det, read_gray_all(tmp_path / "img"))
-    assert np.array_equal(term, rterm) and np.array_equal(term_rows, rrows)
-    assert changed == adm["frames_modified"] == []
+    term, term_rows, changed = ob.admit_terminal(trk, rows, det, raw)
+    assert changed == []
+    assert np.array_equal(term, trk) and np.array_equal(term_rows, rows)
 
 
 # ------------------------------------------------------------------ plain unit checks --------

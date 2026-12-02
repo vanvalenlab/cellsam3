@@ -1,52 +1,28 @@
-"""T2 of the v6 deploy: detection recording during tracking and the per-frame detection maps.
+"""Detection recording during tracking and the per-frame detection maps.
 
 - The recorder (`detections.install` / `DetRecorder`) reads the detector's outputs only: with a
   stand-in predictor that calls `run_backbone_and_detection` on every frame it scores, the
-  tracks equal the golden tracker outputs, and the recorded maps equal what the reference
-  recorder (`cleanroom.detrecord`) records from the same calls.
-- `write_shard_npz` writes the reference shard schema (`cleanroom.track.save_shards`).
-- `detection_maps` equals the reference `cleanroom.l141_challenge.det_maps` run on our shard
-  file, byte for byte, on synthetic windows with moving, dividing, merging and appearing discs,
+  tracks equal the golden tracker outputs.
+- `write_shard_npz` / `load_det_windows` round-trip the detection windows.
+- `detection_maps` merges synthetic windows with moving, dividing, merging and appearing discs,
   noise and a division in the last two frames.
-
-The reference tests import `cleanroom` from the training repo (`CELLSAM3_TRAINING_REPO`,
-default `../cellsam3-training`) and skip when it is absent.
 """
 
 from __future__ import annotations
 
-import importlib
-import json
-import os
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 import test_tracking_fakes as fk
-import tifffile
 from test_tracking_fakes import ImageDemo
 
 from cellsam3.video import TrackingConfig, track_video
 from cellsam3.video import detections as dt
 from cellsam3.video.frames import preprocess_grays, to_gray01
-from cellsam3.video.sequence import prepare_model, run_sequence
+from cellsam3.video.sequence import run_sequence
 from cellsam3.video.window import Window, plan_windows
 from cellsam3.video.windowtrack import Shard, track_window
 
-TR = Path(
-    os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
-)
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
-
-
-def ref(name: str):
-    """`cleanroom.<name>` from the training repo, or skip."""
-    if not (TR / "cleanroom").is_dir():
-        pytest.skip(f"training repo not found at {TR}")
-    if str(TR) not in sys.path:
-        sys.path.append(str(TR))  # appended: its top-level modules must not shadow ours
-    return importlib.import_module(f"cleanroom.{name}")
 
 
 # ---------------------------------------------------------------------------------------
@@ -123,62 +99,6 @@ def frames():
 # ---------------------------------------------------------------------------------------
 # recorder
 # ---------------------------------------------------------------------------------------
-
-
-def test_paint_equals_the_reference():
-    detrecord = ref("detrecord")
-    rng = np.random.default_rng(0)
-    for side, h, w in [(96, 24, 24), (101, 34, 34), (50, 12, 24), (7, 9, 9)]:
-        masks = rng.normal(size=(6, h, w)).astype("float32")
-        keep = rng.random(6) > 0.3
-        np.testing.assert_array_equal(
-            dt.paint(masks, keep, side), detrecord.paint(masks, keep, side)
-        )
-    assert dt.paint(masks, np.zeros(6, bool), 10).dtype == np.uint16
-
-
-def test_recorder_matches_the_reference_recorder(frames):
-    """Each window's `Shard.dets` equals what the reference recorder records from the same
-    detector calls (replayed through `cleanroom.detrecord.install`)."""
-    detrecord = ref("detrecord")
-    plan = plan_windows(128, 128, 6.0, overlap=0.4)
-    assert plan.n_windows > 1
-    demo = DetDemo()
-    prepare_model(demo, TrackingConfig(**CFG))
-    got = []
-    for i, w in enumerate(plan.windows):
-        demo.calls.clear()
-        demo._scored.clear()
-        sh = track_window(
-            demo, frames, w, "nuclear", i, verbose=False, record_detections=True
-        )
-        got.append((w, sh, list(demo.calls)))
-    assert demo._det_recorder.report()["no_window"] == 0
-
-    class Replay:
-        def __init__(self):
-            self.queue = []
-
-        def run_backbone_and_detection(self, *a, **k):
-            return self.queue.pop(0)
-
-    stub = Replay()
-    assert not detrecord.installed()
-    detrecord.install(stub)
-    try:
-        for i, (w, sh, calls) in enumerate(got):
-            detrecord.set_window(i, w.side, len(frames))
-            for a, k, det_out, pos in calls:
-                stub.queue.append((det_out, pos))
-                stub.run_backbone_and_detection(*a, **k)
-            want = detrecord.drain()
-            assert sh.dets.dtype == np.uint16 and sh.dets.shape == want.shape
-            np.testing.assert_array_equal(sh.dets, want)
-            assert sh.dets.any()
-    finally:
-        detrecord._INSTALLED[0] = False
-        detrecord._WIN.update(index=None, side=None, T=None)
-        detrecord._BUF.clear()
 
 
 def test_recorder_refuses_and_counts():
@@ -393,36 +313,24 @@ def _synthetic(seed=0):
     return H, W, T, plan, shards
 
 
-def _ref_det_maps(tmp_path, shard_path, T, H, W):
-    l141 = ref("l141_challenge")
-    res, img, out = tmp_path / "RES", tmp_path / "img", tmp_path / "DET"
-    res.mkdir()
-    img.mkdir()
-    for t in range(T):
-        tifffile.imwrite(
-            res / f"mask{t:03d}.tif", np.zeros((H, W), np.uint16), compression="zlib"
-        )
-        tifffile.imwrite(img / f"t{t:03d}.tif", np.zeros((H, W), np.uint16))
-    info = l141.det_maps(shard_path, res, img, out)
-    return [tifffile.imread(out / f"mask{t:03d}.tif") for t in range(T)], info
-
-
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_detection_maps_equal_the_reference(tmp_path, seed):
+def test_detection_maps_round_trip_through_the_shard_file(tmp_path, seed):
     H, W, T, plan, shards = _synthetic(seed)
     assert plan.n_windows >= 4
     path = dt.write_shard_npz(
         tmp_path / "DS__01.npz", shards, plan, [f"t{t:03d}" for t in range(T)], {}
     )
-    want, info = _ref_det_maps(tmp_path, Path(path), T, H, W)
-    assert info["n_windows"] == len(shards) and info["assembly"]["dup_dropped"] > 0
     wins, pd, meta = dt.load_det_windows(path)
+    assert len(wins) == len(shards)
     assert meta["save_detections"] is True and pd["native_h"] == H
     got = dt.detection_maps([(s.window, s.dets) for s in shards], H, W, T)
     assert got.dtype == np.uint16 and got.shape == (T, H, W)
+    # overlapping windows see the same cells: the assembly drops the duplicates
+    dup = 0
     for t in range(T):
-        assert want[t].dtype == got[t].dtype
-        np.testing.assert_array_equal(got[t], want[t])
+        _m, info = dt.assemble([(s.window, s.dets[t]) for s in shards], H, W)
+        dup += info["dup_dropped"]
+    assert dup > 0
     # the division in the last two frames is two detections
     assert len(np.unique(got[T - 1][85:96, 85:115])) >= 3
     np.testing.assert_array_equal(
@@ -430,84 +338,20 @@ def test_detection_maps_equal_the_reference(tmp_path, seed):
     )  # the file round trip
 
 
-def test_assemble_matches_the_reference_per_frame():
-    detassemble = ref("detassemble")
-    window = ref("window")
-    H, W, T, plan, shards = _synthetic(3)
-    for t in range(T):
-        ours, oi = dt.assemble([(s.window, s.dets[t]) for s in shards], H, W)
-        theirs, ti = detassemble.assemble(
-            [(window.Window(**s.window.to_dict()), s.dets[t]) for s in shards], H, W
-        )
-        np.testing.assert_array_equal(ours, theirs)
-        assert oi == ti
-
-
-def test_relabel_dtype_rule_equals_the_reference():
-    l54 = ref("l54_trackastra")
+def test_relabel_dtype_rule():
     rng = np.random.default_rng(0)
     small = rng.integers(0, 50, (40, 40)) * 1000
     big = np.arange(300 * 300, dtype=np.int64).reshape(300, 300) + 5  # 90000 labels
     edge = np.arange(65536, dtype=np.int64).reshape(256, 256)  # 0 + 65535 labels
     for a in (small, big, edge, np.zeros((4, 4), np.int64)):
-        ours, theirs = dt.relabel_consecutive(a), l54.relabel_consecutive(a)
-        assert ours.dtype == theirs.dtype
-        np.testing.assert_array_equal(ours, theirs)
-        assert dt.same_partition(a, ours) == l54.same_partition(a, theirs)
+        ours = dt.relabel_consecutive(a)
+        assert dt.same_partition(a, ours)
+        assert (a == 0).sum() == (ours == 0).sum()
+        u = np.unique(ours[ours > 0])
+        assert u.tolist() == list(range(1, len(u) + 1))
+    assert dt.relabel_consecutive(small).dtype == np.uint16
     assert dt.relabel_consecutive(big).dtype == np.uint32
     assert dt.relabel_consecutive(edge).dtype == np.uint16
-
-
-def test_write_shard_npz_matches_the_reference_schema(tmp_path):
-    track = ref("track")
-    window = ref("window")
-    H, W, T, plan, shards = _synthetic(0)
-    shards[0].dets = None
-    shards[1].init_trail = [{"frame": 0, "objects": 3, "outcome": "ok"}]
-    shards[1].local_to_obj = [5, 9]
-    meta = {"prompt": "nuclear", "save_detections": True}
-    stems = [f"t{t:03d}" for t in range(T)]
-    rplan = window.SeqPlan(
-        **{
-            **{k: getattr(plan, k) for k in plan.__dataclass_fields__},
-            "windows": tuple(window.Window(**s.window.to_dict()) for s in shards),
-        }
-    )
-    rsh = [
-        track.Shard(
-            index=s.index,
-            window=window.Window(**s.window.to_dict()),
-            labels=s.labels,
-            local_to_obj=s.local_to_obj,
-            n_objects_per_frame=s.n_objects_per_frame,
-            overlap_pixels=s.overlap_pixels,
-            init_frame=s.init_frame,
-            restarts=s.restarts,
-            truncated_at=s.truncated_at,
-            init_trail=s.init_trail,
-            dets=s.dets,
-        )
-        for s in shards
-    ]
-    theirs = track.save_shards(tmp_path / "b.npz", rsh, rplan, stems, meta)
-    from dataclasses import replace
-
-    ours = dt.write_shard_npz(
-        tmp_path / "a.npz",
-        shards,
-        replace(plan, windows=tuple(s.window for s in shards)),
-        stems,
-        meta,
-    )
-    za, zb = np.load(ours), np.load(theirs)
-    assert sorted(za.files) == sorted(zb.files) and "d0" not in za.files
-    for k in za.files:
-        if k != "_meta":
-            assert za[k].dtype == zb[k].dtype
-            np.testing.assert_array_equal(za[k], zb[k])
-    ma, mb = (json.loads(bytes(z["_meta"]).decode()) for z in (za, zb))
-    assert ma == mb
-    assert list(ma["plan"]) == list(mb["plan"])
 
 
 def test_chunked_recorder_paints_movie_frames(frames):

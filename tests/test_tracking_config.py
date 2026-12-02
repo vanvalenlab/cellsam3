@@ -76,7 +76,7 @@ def test_defaults_match_the_standard_ctc_command_line():
         384,
         0,
     )
-    # the v6 lineage config ships with the package: greedy decode ("highs" is not "milp")
+    # the lineage config ships with the package: greedy decode ("highs" is not "milp")
     from cellsam3.video.lineage.candidates import load_config, params_key
 
     lc = load_config()
@@ -337,17 +337,43 @@ BANNED = [
     r"hillclimb",
     r"STATE\.md",
     r"\blog \d+",
+    r"\bv6\b",
+    r"\b[pP][45]_",
+    r"\bP[45]\b",
+    r"\bl\d{2,3}_[a-z]",
+    r"linchallenge",
+    r"\bPR \d",
+    r"ruling \d",
 ]
 
 
+def _hygiene_files():
+    """The package sources, plus the README, the docs, the scripts and the tests (not this
+    file: it holds the patterns)."""
+    repo = PKG_DIR.parent.parent
+    pkg = [p for ext in ("*.py", "*.json") for p in sorted(PKG_DIR.parent.rglob(ext))]
+    other = [
+        repo / "README.md",
+        *sorted((repo / "docs").rglob("*.md")),
+        *sorted((repo / "scripts").glob("*.py")),
+        *(p for p in sorted((repo / "tests").glob("*.py")) if p.name != Path(__file__).name),
+    ]
+    return pkg, [p for p in other if p.is_file()]
+
+
 def test_sources_are_free_of_internal_references():
+    from cellsam3.video.lineage.predict import BUNDLE_KIND
+
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
-    root_pkg = PKG_DIR.parent
-    for ext in ("*.py", "*.json"):
-        for p in root_pkg.rglob(ext):
-            text = p.read_text()
-            for pat in BANNED:
-                assert not re.search(pat, text), f"{p}: matches {pat!r}"
+    pkg, other = _hygiene_files()
+    assert len(pkg) > 20 and len(other) > 20, (len(pkg), len(other))
+    for p in [*pkg, *other]:
+        # the bundle kind is a format id stored in the released lineage checkpoint
+        text = p.read_text().replace(BUNDLE_KIND, "")
+        for pat in BANNED:
+            m = re.search(pat, text)
+            assert not m, f"{p}: matches {pat!r}: {text[max(0, m.start() - 40) : m.end() + 40]!r}"
+        if p in pkg:
             assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
 
 

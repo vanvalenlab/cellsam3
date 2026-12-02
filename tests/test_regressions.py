@@ -1,4 +1,4 @@
-"""Regression tests for v6 deployment review fixes (standalone, no external training repo needed)."""
+"""Regression tests for review fixes in weights, CLI, objects and lineage (standalone)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from cellsam3.video import api, model as vmodel, run as vrun  # noqa: E402
 from cellsam3.video.frames import frame_digits, frame_number, gray_raw  # noqa: E402
 from cellsam3.video.lineage.candidates import build_cands, cands_view, load_config  # noqa: E402
 from cellsam3.video.lineage.decode import decode  # noqa: E402
-from cellsam3.video.lineage.predict import _torch_settings, predict_bundle  # noqa: E402
+from cellsam3.video.lineage.predict import BUNDLE_KIND, _torch_settings, predict_bundle  # noqa: E402
 from cellsam3.video.lineage.stats import Lineage, stats_from_labels  # noqa: E402
 from cellsam3.video.pipeline import objects_and_lineage  # noqa: E402
 
@@ -80,25 +80,25 @@ def test_weights_presigned_urls_strip_query_and_separate_paths(tmp_path, monkeyp
 
     def fake_urlopen(url, timeout=60):
         fetches.append(url)
-        body = b"v5" if "/v5/" in url else b"v6"
+        body = b"a" if "/a/" in url else b"b"
         return io.BytesIO(body)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
-    u1 = "https://storage.example.com/v6/cellsam3.pt?X-Amz-Signature=" + ("a" * 260)
-    u1_rotated = "https://storage.example.com/v6/cellsam3.pt?X-Amz-Signature=" + ("b" * 260)
-    u2 = "https://storage.example.com/v5/cellsam3.pt"
+    u1 = "https://storage.example.com/b/cellsam3.pt?X-Amz-Signature=" + ("a" * 260)
+    u1_rotated = "https://storage.example.com/b/cellsam3.pt?X-Amz-Signature=" + ("b" * 260)
+    u2 = "https://storage.example.com/a/cellsam3.pt"
 
     p1 = _weights.resolve_weights(u1)
     assert p1.name == "cellsam3.pt"
-    assert p1.read_bytes() == b"v6"
+    assert p1.read_bytes() == b"b"
     # Rotated presigned token for the same object hits cache without re-downloading
     assert _weights.resolve_weights(u1_rotated) == p1
     assert len(fetches) == 1
 
     # Different URL path with same basename does not collide
     p2 = _weights.resolve_weights(u2)
-    assert p2 != p1 and p2.read_bytes() == b"v5"
+    assert p2 != p1 and p2.read_bytes() == b"a"
 
 
 def test_weights_sha256_mismatch_unlinks_bad_download(tmp_path, monkeypatch):
@@ -170,7 +170,7 @@ def test_grow_queries_preserves_rng_and_flat_assembled_dict_loads(tmp_path, monk
     _fake_predictor(monkeypatch, n_stock=3)
     trained = _Demo(6)
     flat = {f"module.{k}": v.clone() for k, v in trained.state_dict().items()}
-    flat["lineage_bundle"] = {"kind": "p4_vis_dag_milp_bundle", "params_key": "a33373fa51cb"}
+    flat["lineage_bundle"] = {"kind": BUNDLE_KIND, "params_key": "a33373fa51cb"}
     ckpt = tmp_path / "flat_assembled.pt"
     torch.save(flat, ckpt)
 
@@ -274,7 +274,7 @@ def test_frame_helpers_and_narrow_dtype_admission():
 
 
 # ---------------------------------------------------------------------------
-# P5 lineage: empty stacks, float [0, 1] frames, autocast, NaN safety, standalone pipeline
+# Lineage: empty stacks, float [0, 1] frames, autocast, NaN safety, standalone pipeline
 # ---------------------------------------------------------------------------
 def test_lineage_empty_stack_and_overflow_guard():
     lin = Lineage({})

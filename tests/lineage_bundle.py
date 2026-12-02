@@ -1,31 +1,29 @@
-"""Test helper: a P5 lineage bundle of random weights in the reference layout.
+"""Test helper: a lineage bundle of random weights in the released checkpoint layout.
 
-Layout of `l139_ctc_p4_train.cmd_select_final_1c_and_bundle` (training repo `4b413174`): 15 members
-(fold 0..4 x seed 0..2), each `base` (an `EventScorer` trained by `cmd_fit_final_bo`: model config
-from `lineage_v4orph.json`, `token` False, `norm` from `_base_norm_stats` = `[mu, sd]` float32
-lists for `mother_x`, `opt_x`, `pair_x`) and `dag` (a `VisDAGModelV4`, `norm` from
-`dag_train.compute_norm_stats` = `(mu, sd)` for the 7 `NORM_KEYS`, `sources` incl. "CTC").
+15 members (fold 0..4 x seed 0..2). Each member holds `base` (an `EventScorer`: model config
+`MODEL_CFG`, `token` False, `norm` = `[mu, sd]` float32 lists for `mother_x`, `opt_x`,
+`pair_x`) and `dag` (the visual DAG model, `norm` = `(mu, sd)` for the 7 `DAG_DIMS` keys,
+`sources` incl. "CTC").
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from cellsam3.video.lineage.candidates import params_key
 from cellsam3.video.lineage.model import EventScorer, build_vis_dag_model
+from cellsam3.video.lineage.predict import BUNDLE_KIND
 
-BUNDLE_KIND = "p4_vis_dag_milp_bundle"
 MODEL_CFG = {
     "arch": "transformer",
     "width": 128,
     "layers": 2,
     "heads": 4,
     "dropout": 0.1,
-}  # lineage_v4orph.json
+}
 BASE_SOURCES = ["CTC", "CellTRACTR", "DynamicNuclearNet", "LFCT", "VanVliet"]
 DAG_SOURCES = ["CTC", "CellTRACTR", "DynamicNuclearNet", "LFCT", "VanVliet"]
 BASE_DIMS = {"mother_x": 14, "opt_x": 20, "pair_x": 5}
@@ -38,11 +36,6 @@ DAG_DIMS = {
     "clump_x": 10,
     "merge_x": 14,
 }
-
-
-def params_key(cand_cfg: dict) -> str:
-    """`lincand.params_key`: sha1 of the sorted-key json of the `cand` block, 12 hex."""
-    return hashlib.sha1(json.dumps(cand_cfg, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def _norm(rng, dims: dict, cands: dict | None, as_list: bool) -> dict:
@@ -79,15 +72,15 @@ def make_random_bundle(
     cands: dict | None = None,
     base_token: bool = False,
     dag_sources: list[str] | None = None,
-    v3_members: tuple[int, ...] = (),
+    no_pair_bias_members: tuple[int, ...] = (),
     scale: float = 0.05,
 ) -> dict:
     """Write (when `path` is not None) and return a random-weight bundle.
 
     `cands`: when given, the `norm` stats come from its arrays (as the trainers compute them), so
     the standardised features are O(1); otherwise random. `base_token`: the base scorers use a
-    source token. `v3_members`: member indices whose DAG state drops `src_pair_bias` (a `vis_v3`
-    checkpoint, which the loader accepts). `scale`: noise added to every float tensor."""
+    source token. `no_pair_bias_members`: member indices whose DAG state drops `src_pair_bias`
+    (an older checkpoint layout, which the loader accepts). `scale`: noise added to every float tensor."""
     rng = np.random.default_rng(seed)
     dag_sources = list(DAG_SOURCES if dag_sources is None else dag_sources)
     members = []
@@ -112,7 +105,7 @@ def make_random_bundle(
                     n_sources=len(dag_sources), source_dropout=0.5, use_d4_aug=True
                 )
                 dag_sd = _random_state(dag, rng, scale)
-                if i in v3_members:
+                if i in no_pair_bias_members:
                     dag_sd.pop("src_pair_bias")
                 members.append(
                     {
@@ -130,7 +123,7 @@ def make_random_bundle(
                             "state_dict": dag_sd,
                             "norm": _norm(rng, DAG_DIMS, cands, as_list=False),
                             "sources": dag_sources,
-                            "ckpt_src": f"random/P4/k{k}_s{s}",
+                            "ckpt_src": f"random/k{k}_s{s}",
                         },
                     }
                 )

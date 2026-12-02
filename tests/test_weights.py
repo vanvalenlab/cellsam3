@@ -1,20 +1,15 @@
-"""T1 of the v6 deploy: weight loading.
+"""Weight loading.
 
 CPU tests use tiny fake models and state dicts: the tracker -> image key mapping of
 `cellsam3.load_model`, the optional backbone of `video.model.build_model`, the `detector=`
-alias of `load_video_model`, and the manifest. The GPU test loads the real local checkpoints
-and requires that every image-model tensor from `ckpt_final_step03500.pt` (tracker format,
-frozen stage-1 detector) equals the one from `soup_15_34.pt`.
+alias of `load_video_model`, and the manifest.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import os
 import sys
 import types
-from pathlib import Path
 
 import pytest
 import torch
@@ -25,10 +20,7 @@ from cellsam3 import model as loader
 from cellsam3.video import api
 from cellsam3.video import model as vmodel
 from cellsam3.video.config import Weights
-
-CKPT_DIR = Path(
-    os.environ.get("CELLSAM3_CKPT_DIR", "checkpoints")
-)
+from cellsam3.video.lineage.predict import BUNDLE_KIND
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +146,7 @@ def test_build_model_without_tracker_loads_assembled_graft(tmp_path, monkeypatch
     for p in trained.parameters():
         torch.nn.init.normal_(p)
     path = tmp_path / "graft.pt"
-    bundle = {"kind": "p4_vis_dag_milp_bundle", "params_key": "a33373fa51cb"}
+    bundle = {"kind": BUNDLE_KIND, "params_key": "a33373fa51cb"}
     torch.save({"model_state_dict": trained.state_dict(), "lineage_bundle": bundle}, path)
 
     demo = vmodel.build_model(Weights(detector=str(path)))
@@ -242,54 +234,3 @@ def test_manifest(capsys):
     assert ck["lineage"]["params_key"] == "a33373fa51cb"
     assert ck["sam3_multiplex"]["file"] == "sam3.1_multiplex.pt"
     assert len(ck["sam3_multiplex"]["sha256"]) == 64
-
-
-# ---------------------------------------------------------------------------
-# GPU: real checkpoints
-# ---------------------------------------------------------------------------
-TRACKER_CKPT = CKPT_DIR / "ckpt_final_step03500.pt"
-SOUP_CKPT = CKPT_DIR / "soup_15_34.pt"
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-@pytest.mark.skipif(
-    importlib.util.find_spec("sam3") is None, reason="needs the sam3 package"
-)
-@pytest.mark.skipif(
-    not (TRACKER_CKPT.exists() and SOUP_CKPT.exists()),
-    reason=f"needs {TRACKER_CKPT.name} and {SOUP_CKPT.name} in {CKPT_DIR}",
-)
-def test_tracker_checkpoint_equals_soup_on_image_model():
-    """`ckpt_final_step03500.pt` holds the frozen stage-1 detector (`soup_15_34.pt`).
-
-    Loaded into the SAM 3.1 Tri-neck image model, every model tensor is present in both
-    checkpoints (`neither` is empty), and every detector tensor except the 18 tracker-trained
-    `propagation_convs` tensors is bit-equal.
-    """
-
-    def load(path):
-        m = loader.load_model(path, device="cuda")
-        sd = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
-        del m
-        torch.cuda.empty_cache()
-        return sd
-
-    def ckpt_keys(path, tracker):
-        sd = loader._extract_state_dict(
-            torch.load(path, map_location="cpu", weights_only=False, mmap=True)
-        )
-        return set(loader.tracker_to_image_state_dict(sd) if tracker else sd)
-
-    a, b = load(TRACKER_CKPT), load(SOUP_CKPT)
-    assert set(a) == set(b)
-    ka, kb = ckpt_keys(TRACKER_CKPT, True), ckpt_keys(SOUP_CKPT, False)
-    model = set(a)
-    assert (model & ka) == (model & kb), "the two checkpoints set different tensors"
-    neither = sorted(model - ka - kb)
-    assert not neither, f"unexpected uninitialized Tri-neck tensors: {neither[:10]}"
-    set_by_ckpt = sorted(model & ka)
-    differ = [k for k in set_by_ckpt if not torch.equal(a[k], b[k])]
-    assert all("propagation_convs." in k for k in differ), (
-        f"non-propagation tensors differ: {[k for k in differ if 'propagation_convs.' not in k][:10]}"
-    )
-    assert len(set_by_ckpt) - len(differ) > 1000
