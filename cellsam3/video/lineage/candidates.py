@@ -1,7 +1,7 @@
 """Division lineage candidates: the GT-free Track-Event DAG hypergraph and its visual crops.
 """
 
-# ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)
+# ruff: noqa: E741  (the code names labels `l`)
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
@@ -15,8 +15,8 @@ from scipy import ndimage as ndi
 from cellsam3.video.lineage.crops import extract_vis_arrays
 from cellsam3.video.lineage.stats import A, C, Lineage, diam, stats_from_labels
 
-P4_KIND = "p4_vis_dag_milp"
-P4_BUNDLE_KIND = "p4_vis_dag_milp_bundle"
+#: the `kind` of `lineage.json` and of the candidate meta
+CONFIG_KIND = "cellsam3_lineage"
 CONFIG_PATH = Path(__file__).with_name("lineage.json")
 
 # nodefeat
@@ -30,7 +30,7 @@ FEATURE_NAMES = (
 )
 N_FEATURES = len(FEATURE_NAMES)
 
-# lincand
+# candidate feature sizes
 MOTHER_DIM = N_FEATURES + 2
 OPT_DIM = N_FEATURES + 6
 OPT_DIM_CUT = OPT_DIM + 2
@@ -38,7 +38,7 @@ PAIR_DIM = 5
 NULL, DIV, MISS, AMBIG = 0, 1, 2, 3
 SELF, NEW, CUT = 0, 1, 2
 
-# dag_cand
+# DAG feature sizes
 MOTHER_DAG_DIM = 8
 PAIR_DAG_DIM = 14
 MERGE_DIM = 14
@@ -52,7 +52,7 @@ def load_config(path: Path | str | None = None) -> dict:
     return json.loads(Path(path or CONFIG_PATH).read_text())
 
 
-# ================================================================================================ lincand
+# ================================================================================================ candidates
 
 def params_key(p: dict) -> str:
     return hashlib.sha1(json.dumps(p, sort_keys=True).encode()).hexdigest()[:12]
@@ -135,7 +135,7 @@ def _norm_img(img: np.ndarray) -> np.ndarray:
 
 
 
-# ================================================================================================ nodefeat
+# ================================================================================================ node features
 
 def node_features(labels: np.ndarray, image: np.ndarray | None = None,
                   n_rows: int | None = None) -> np.ndarray:
@@ -193,7 +193,7 @@ def node_features(labels: np.ndarray, image: np.ndarray | None = None,
     return out
 
 
-# ================================================================================================ dag_cand
+# ================================================================================================ DAG candidates
 
 class FrameWindowCache:
     """Sliding LRU frame cache providing `node_row(t, lab)`, raw SNR, bboxes, containment, and kymographs."""
@@ -577,7 +577,7 @@ def build_unit_hypergraph(
                 merges_into[c_lab].append(mi)
 
     # ------------------------------------------------------------------
-    # 2. Build 1->2 `SPLIT` groups (100% B84 superset + physics-gated extra cuts) & `CLUMP` bridges
+    # 2. Build 1->2 `SPLIT` groups (all base options + physics-gated extra cuts) & `CLUMP` bridges
     # ------------------------------------------------------------------
     mx, m_dag_x, gmeta, g_is_base = [], [], [], []
     ox, ometa = [], []
@@ -597,7 +597,7 @@ def build_unit_hypergraph(
             dm = diam(a_m)
             alive = t <= se
 
-            # Exact B84 `news` and `base_cuts`
+            # Base `news` and `base_cuts`
             news = []
             for n in births.get(t, ()):
                 if n == m or A(stats, n, t) < p["min_area"]:
@@ -639,7 +639,7 @@ def build_unit_hypergraph(
             if not news and not base_cuts and not extra_cuts:
                 continue
 
-            # Assemble exact B84 option list FIRST so `base_pairs` match `lincand.py` 100%
+            # Put the base options FIRST, so that `base_pairs` do not depend on the extra options
             opts = []
             if alive:
                 cy_s, cx_s = C(stats, m, t)
@@ -729,7 +729,7 @@ def build_unit_hypergraph(
                 float(min(t - int(merge_meta_list[mi][1]) for mi in recent_merges)) / clump_window
                 if recent_merges else 1.0
             )
-            best_m_cons = (  # noqa: F841  (unused in the reference too)
+            best_m_cons = (  # noqa: F841  (not used as a feature)
                 float(min(merge_x_list[mi][3] for mi in recent_merges))
                 if recent_merges else 1.0
             )
@@ -798,7 +798,7 @@ def build_unit_hypergraph(
                     abs(a1_aux[6] - a2_aux[6]),           # daughter SNR asymmetry
                     min(a1_aux[7], a2_aux[7]),           # min daughter future life
                     max(a1_aux[8], a2_aux[8]),           # max pre-existing track age
-                    float(is_bp),                        # is B84 base pair
+                    float(is_bp),                        # is base pair
                     float(o1[0] == CUT and o2[0] == CUT),# is cut+cut
                     float(t >= n_frames - 2),            # terminal frame indicator
                 ], dtype=np.float32))
@@ -895,8 +895,11 @@ def build_unit_hypergraph(
 
 # ================================================================================================ entry
 
-def p4_cands(stats: dict, n_frames: int, masks, imgs, p: dict):
-    """`linchallenge.p4_cands`: (cand, summary, group_img, opt_mask) from in-memory frames."""
+def build_candidate_arrays(stats: dict, n_frames: int, masks, imgs, p: dict):
+    """Candidate arrays of in-memory frames: (cand, summary, group_img, opt_mask).
+
+    `cand` and `summary` come from `build_unit_hypergraph`; `group_img` and `opt_mask` are the
+    visual crops of `extract_vis_arrays`."""
     fw = FrameWindowCache(masks, imgs)
     cand, summary = build_unit_hypergraph(Lineage(stats), stats, n_frames, fw=fw, p=p)
     group_img, opt_mask = extract_vis_arrays(
@@ -910,8 +913,8 @@ def p4_cands(stats: dict, n_frames: int, masks, imgs, p: dict):
 
 
 def _frames_of(term_labels, raw_frames) -> tuple[list, list]:
-    """Per-frame label / raw arrays with the values (and, where it fits, the dtypes) the reference
-    reads from `mask%03d.tif` (uint16) and `l81_mit.read_gray` (float32)."""
+    """Per-frame label / raw arrays: labels as uint16 (when the values fit), raw frames as
+    finite float32."""
     T = len(term_labels)
     if len(raw_frames) != T:
         raise ValueError(f"{T} label frames vs {len(raw_frames)} raw frames")
@@ -935,12 +938,12 @@ def _frames_of(term_labels, raw_frames) -> tuple[list, list]:
 
 def build_cands(term_labels, term_rows, raw_frames, cand_cfg: dict, *,
                 family: str = "trk", source: str = "CTC") -> dict:
-    """lineage candidates of the term stack = the reference `cands.npz` (as `linchallenge._load` reads it).
+    """Lineage candidates of the term stack (the content of a `cands.npz` file).
 
     Inputs: `term_labels` `(T, H, W)` integer term stack (0 = background); `term_rows` the
-    `(N, 4)` `(label, first, last, parent)` table of it (NOT read: the reference derives every
-    track from the masks, `div_frontier.load_stats` ignores `res_track.txt`; kept for the
-    interface); `raw_frames` `(T, H, W)` float32 raw frames (as `l81_mit.read_gray`); `cand_cfg`
+    `(N, 4)` `(label, first, last, parent)` table of it (NOT read: every track comes from the
+    masks, `stats_from_labels` does not use `res_track.txt`; kept for the interface);
+    `raw_frames` `(T, H, W)` float32 raw frames (raw values); `cand_cfg`
     the `"cand"` dict of `lineage.json`. `family` is the admission family (`"trk"` or
     `"trk_term"`), `source` the config's `default_source` (`"CTC"`).
 
@@ -952,18 +955,18 @@ def build_cands(term_labels, term_rows, raw_frames, cand_cfg: dict, *,
         (P,), `merge_meta` i64 (M,6), `merge_x` f32 (M,14), `merge_kymo` u8 (M,3,5,32), `clump_meta`
         i64 (C,4), `clump_x` f32 (C,10), `track_meta` i64 (N,3);
       - `group_img` u8 (G,5,48,48), `opt_mask` u8 (O,2,24,24);
-      - `meta`: dict, the reference's json meta (`kind`, `note`, `params_key`, `params`, `source`,
+      - `meta`: dict, the json meta (`kind`, `note`, `params_key`, `params`, `source`,
         `obj_family`, `res`, `img`, `n_frames`, `summary`); `res` / `img` are `""` (no files);
-      - `stats`: `{label: {'b','e','a','cy','cx'}}` (= `div_frontier.load_stats` of the term stack,
-        which the reference `p4_decode` and `check_lineage` take), and `n_frames`: int.
-    Everything except `stats` and `n_frames` is the reference `cands.npz` content; `cands_view`
+      - `stats`: `{label: {'b','e','a','cy','cx'}}` (= `stats_from_labels` of the term stack,
+        which `decode` and `check_lineage` take), and `n_frames`: int.
+    Everything except `stats` and `n_frames` is the `cands.npz` content; `cands_view`
     drops those two.
     """
     p = dict(cand_cfg)
     masks, imgs = _frames_of(term_labels, raw_frames)
     stats, n_frames = stats_from_labels(masks)
-    cand, summary, group_img, opt_mask = p4_cands(stats, n_frames, masks, imgs, p)
-    meta = {"kind": P4_KIND, "note": "Visual lineage candidates from the terminal-frame label stack",
+    cand, summary, group_img, opt_mask = build_candidate_arrays(stats, n_frames, masks, imgs, p)
+    meta = {"kind": CONFIG_KIND, "note": "Visual lineage candidates from the terminal-frame label stack",
             "params_key": params_key(p), "params": p, "source": str(source),
             "obj_family": family, "res": "", "img": "", "n_frames": int(n_frames),
             "summary": summary}

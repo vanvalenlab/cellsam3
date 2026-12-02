@@ -17,14 +17,14 @@ import numpy as np
 from cellsam3.video.window import Window, interiority
 
 # ---------------------------------------------------------------------------------------
-# recorder (port of detrecord.py)
+# recorder
 # ---------------------------------------------------------------------------------------
 
 _KEYS = ("calls", "frames", "kept_in", "painted", "out_of_range", "no_window")
 
-#: object id in the assembled canvas = window position * OBJ + label (`div_detvsres.OBJ`)
+#: object id in the assembled canvas = window position * OBJ + label
 OBJ = 1 << 20
-#: two detections of different windows with IoM >= this are one cell (`detassemble.IOM_MIN`)
+#: two detections of different windows with IoM >= this are one cell
 IOM_MIN = 0.5
 #: a kept detection that keeps < this fraction of its pixels after painting is dropped
 PAINT_MIN_FRACTION = 0.5
@@ -130,7 +130,7 @@ class DetRecorder:
         self.frame_offset = 0
 
     def observe(self, a, k, det_out, pos) -> None:
-        """Record one `run_backbone_and_detection` result (the body of the reference wrapper)."""
+        """Record one `run_backbone_and_detection` result (called by the `install` wrapper)."""
         if self._win["side"] is None:
             self._bump("no_window")
             return
@@ -166,9 +166,7 @@ def install(demo) -> DetRecorder:
     """Wrap `demo.run_backbone_and_detection` to record the kept detections of every frame.
 
     Idempotent: the recorder is stored on the model as `demo._det_recorder`. It records only
-    while armed (`DetRecorder.set_window`). The reference installs it after the admission
-    filter so that it sees the keep mask that filter narrowed; this package has no admission
-    filter, and the only other wrapper (`windowtrack.install_chunk_bound_fix`) changes only the
+    while armed (`DetRecorder.set_window`). The only other wrapper (`windowtrack.install_chunk_bound_fix`) changes only the
     prefetch bound in `feature_cache` before the call, so the wrapper order does not change
     what is recorded.
     """
@@ -194,22 +192,22 @@ def install(demo) -> DetRecorder:
 
 
 # ---------------------------------------------------------------------------------------
-# shard file (port of track.save_shards and div_detvsres.load_det_windows)
+# shard file
 # ---------------------------------------------------------------------------------------
 
 
 def write_shard_npz(path, shards: list, plan, stems: list, meta: dict | None) -> str:
-    """Write the reference shard file (`track.save_shards` schema) -> `str(path)`.
+    """Write a shard file -> `str(path)`.
 
     Keys: `w<index>` tracker labels, `d<index>` detections (only for shards with `dets`),
     `_meta` uint8 json bytes `{"plan", "stems", "meta", "shards"}`. `plan` is a `SeqPlan` or its
     dict. `meta["save_detections"]` is set to True when every shard has detections and the
-    caller did not set it (the reference reads it to refuse a shard written without them).
+    caller did not set it (`load_det_windows` refuses a shard written without them).
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     pd = plan.to_dict() if hasattr(plan, "to_dict") else dict(plan)
-    # the reference's SeqPlan.to_dict also writes `tiled`
+    # the shard plan also records `tiled` (more than one window)
     pd.setdefault("tiled", int(pd.get("n_windows", len(pd["windows"]))) > 1)
     meta = dict(meta or {})
     if (
@@ -286,8 +284,7 @@ def assemble(
     maps, H: int, W: int, iom_min: float = IOM_MIN, keep_min: float = PAINT_MIN_FRACTION
 ):
     """`maps`: `[(Window, side x side label map)]` in window order -> (full-frame int64 canvas
-    with object id `window position * OBJ + label`, info dict). Port of
-    `detassemble.assemble`: cross-window duplicates (IoM >= `iom_min`) are dropped greedily in
+    with object id `window position * OBJ + label`, info dict). Cross-window duplicates (IoM >= `iom_min`) are dropped greedily in
     decreasing interiority, the kept ones painted whole (more interior wins a pixel), and a
     detection that keeps < `keep_min` of its pixels is dropped."""
     from scipy import ndimage
@@ -408,7 +405,7 @@ def same_partition(a: np.ndarray, b: np.ndarray) -> bool:
 def detection_map(maps, H: int, W: int) -> tuple[np.ndarray, dict]:
     """One frame: `[(Window, side x side dets)]` in window order -> `(labels, info)`.
 
-    `labels` is the frame the reference writes as `mask*.tif`: 1..n, uint16 (uint32 when the
+    `labels` is the frame as in a CTC `mask*.tif` file: 1..n, uint16 (uint32 when the
     frame has 65536 or more detections)."""
     canv, info = assemble(maps, H, W)
     lab = relabel_consecutive(canv)
@@ -421,8 +418,7 @@ def detection_maps(windows_dets, H: int, W: int, T: int) -> np.ndarray:
     """`[(Window, [T, side, side] dets)]` in shard order -> `(T, H, W)` detection maps.
 
     Each frame is `detection_map` of the windows' maps on that frame.
-    The stack is uint16, or uint32 when some frame has 65536 or more detections (the reference
-    writes every frame with its own dtype; the values are the same). The frames go straight
+    The stack is uint16, or uint32 when some frame has 65536 or more detections. The frames go straight
     into one preallocated volume; only a uint32 frame makes one widened copy.
     """
     wins = [(w, np.asarray(v)) for w, v in windows_dets]

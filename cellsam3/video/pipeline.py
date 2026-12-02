@@ -8,13 +8,13 @@
 3. lineage      on the term stack: `candidates.build_cands` (family from step 1, source
                 `default_source` of the config, default "CTC") -> `predict.load_bundle`
                 (kind and `params_key` checks) -> `predict.predict_bundle` -> `decode.decode`
-                at the config's `decode.event_bias` (the reference does not read the bundle's
-                `bias_split`) with `check_dag` and `check_lineage`.
+                at the config's `decode.event_bias` (the bundle's `bias_split` is not
+                read) with `check_dag` and `check_lineage`.
 4. output       `objects.build_hybrid(TRK, DET, DF, term, lineage)`; with `df_no_det` the hybrid
                 also sees all-zero DET maps, as the plain DF. Then `objects.validate_ctc`: a FATAL
                 class, a lineage violation or a frame count that is not T raises RuntimeError.
 
-`df_no_det` is the reference's `--df-no-det` (used for BF-C2DL-HSC and BF-C2DL-MuSC): plain DF
+`df_no_det` is the CLI flag `--df-no-det` (used for BF-C2DL-HSC and BF-C2DL-MuSC): plain DF
 and the hybrid see all-zero DET maps; the admission and the lineage read the real DET maps.
 
 Without a bundle (`bundle=None`) there is no lineage, and the output is the plain DF objects
@@ -38,14 +38,14 @@ import numpy as np
 
 from cellsam3.video import objects as ob
 
-#: CTC masks are uint16: the reference reads the tracker RES as uint16 TIFF files
+#: CTC masks are uint16 TIFF files
 _MAX_U16 = int(np.iinfo(np.uint16).max)
 
 
 @contextmanager
 def _one_blas_thread():
     """One BLAS / OpenMP thread for the CPU lineage step when `threadpoolctl` is installed (the
-    reference runs it with `OMP/MKL/OPENBLAS_NUM_THREADS=1`); otherwise the settings stay."""
+    same as `OMP/MKL/OPENBLAS_NUM_THREADS=1`); otherwise the settings stay."""
     try:
         from threadpoolctl import threadpool_limits
     except ImportError:
@@ -56,7 +56,7 @@ def _one_blas_thread():
 
 
 def _as_u16(name: str, v) -> np.ndarray:
-    """A label volume as the uint16 values the reference reads from `mask*.tif`."""
+    """A label volume as uint16 values, as in a CTC `mask*.tif` file."""
     v = np.asarray(v)
     if v.ndim != 3:
         raise ValueError(
@@ -73,13 +73,13 @@ def _as_u16(name: str, v) -> np.ndarray:
 
 
 def _lineage_config(lineage_cfg):
-    from cellsam3.video.lineage.candidates import P4_KIND, load_config
+    from cellsam3.video.lineage.candidates import CONFIG_KIND, load_config
 
     cfg = load_config() if lineage_cfg is None else lineage_cfg
     if not isinstance(cfg, dict):
         cfg = load_config(cfg)  # a path
-    if cfg.get("kind") != P4_KIND:
-        raise ValueError(f"lineage config kind {cfg.get('kind')!r} is not {P4_KIND!r}")
+    if cfg.get("kind") != CONFIG_KIND:
+        raise ValueError(f"lineage config kind {cfg.get('kind')!r} is not {CONFIG_KIND!r}")
     return cfg
 
 

@@ -66,7 +66,7 @@ def read_gray_raw(path) -> np.ndarray:
     """One frame file as the raw intensity that the object and lineage steps read: float32,
     no normalisation; a 3-D image is averaged over its channel axis.
 
-    The reference's `read_gray`: `tifffile.imread`, and Pillow's decoder only when tifffile
+    Reads with `tifffile.imread`, and with Pillow's decoder only when tifffile
     needs `imagecodecs` for the file (e.g. LZW without it). Raises `ValueError` for an image
     that is not 2-D after that.
     """

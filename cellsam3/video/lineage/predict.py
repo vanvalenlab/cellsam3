@@ -16,6 +16,7 @@ from cellsam3.video.lineage.model import (
     load_dag_state,
 )
 
+#: the format id stored in the released checkpoint `cellsam3_lineage.pt` (do not change)
 BUNDLE_KIND = "p4_vis_dag_milp_bundle"
 SEEDS = (0, 1, 2)
 FOLDS = (0, 1, 2, 3, 4)
@@ -40,7 +41,7 @@ def _meta(c: dict) -> dict:
 def load_bundle(bundle, params_key: str | None = None) -> dict:
     """Load (a path) and check a division lineage bundle; returns the bundle dict.
 
-    Required fields: `kind == "p4_vis_dag_milp_bundle"`,
+    Required fields: `kind == BUNDLE_KIND`,
     `bundle["params_key"] == params_key` when `params_key` is given, and the members are exactly
     the 15 `(fold, seed)` pairs `0..4 x 0..2`, each with `base` and `dag` entries."""
     if isinstance(bundle, (str, Path)):
@@ -182,7 +183,7 @@ def predict_base_member(loaded_b: dict, u: dict) -> tuple[np.ndarray, np.ndarray
 
 
 def _slice_unit_groups(unit: dict, g0: int, g1: int, s_idx: int):
-    """Contiguous group range `[g0, g1)` (`dag_train._slice_unit_groups`)."""
+    """The candidate arrays of the contiguous group range `[g0, g1)`."""
     o_grp = unit["opt_meta"][:, 0] if len(unit["opt_meta"]) else np.zeros(0, np.int32)
     o0 = int(np.searchsorted(o_grp, g0, side="left"))
     o1 = int(np.searchsorted(o_grp, g1, side="left"))
@@ -395,8 +396,8 @@ def average_fold_seed_logits(per_ks_preds: dict) -> dict:
 
 @contextmanager
 def _torch_settings(threads: int):
-    """The reference's torch settings, restored on exit so the caller's
-    (GPU tracking) settings are unchanged."""
+    """Deterministic CPU torch settings with `threads` threads. The settings are restored on
+    exit, so the caller's (GPU tracking) settings are unchanged."""
     threads = int(threads)
     if threads < 1:
         raise ValueError(f"threads must be >= 1, got {threads}")
@@ -423,11 +424,11 @@ def _torch_settings(threads: int):
 def predict_bundle(
     bundle: dict, cands: dict, chunk_groups: int = 256, threads: int | None = None
 ) -> dict:
-    """Ensemble logits of a lineage bundle on one candidate set (port of `predict_p4_bundle_cpu`).
+    """Ensemble logits of a lineage bundle on one candidate set (CPU).
 
-    `threads`: torch CPU threads; None = env `CELLSAM3_LINEAGE_THREADS` (default 1, as the reference;
-    the reference's bit-exactness across CPUs assumes 1 thread and `DNNL_MAX_CPU_ISA=AVX2`,
-    `MKL_CBWR=AVX2,STRICT` set before torch loads). Returns float32 arrays `null_logit (G,)`,
+    `threads`: torch CPU threads; None = env `CELLSAM3_LINEAGE_THREADS` (default 1). Results are
+    bit-exact across CPUs only with 1 thread and with `DNNL_MAX_CPU_ISA=AVX2` and
+    `MKL_CBWR=AVX2,STRICT` set before torch loads. Returns float32 arrays `null_logit (G,)`,
     `pair_logit (P,)`, `clump_logit (C,)`, `merge_logit (M, 3)`."""
     if threads is None:
         threads = int(os.environ.get("CELLSAM3_LINEAGE_THREADS", "1"))

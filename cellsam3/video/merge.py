@@ -14,7 +14,7 @@ CLIP_COVER = 0.5
 #: ... and only when the auto id's whole run (first to last frame) is at least this many frames
 #: long: a detected cell, not a short fragment of the clicked cell. The merge reads finished
 #: text labels, so the run is known on its first frame: a new text label that a leak hides
-#: from that frame on is protected from that frame (ruling 2026-10-29, PR 2 final review #2).
+#: from that frame on is protected from that frame.
 CLIP_MIN_FRAMES = 3
 
 #: ... and only when the auto mask is at least this fraction of the cell's size (the larger of
@@ -56,8 +56,7 @@ def merge_click_volume(
     label)` in native pixels (`prompts.validate_points`, with the cells renumbered as in
     `clicks`); None gives no click points to rule (2) below. `canvases`
     yields `(t, canvas, conflicts)` for `assemble_labels`, one frame at a time; `conflicts`
-    counts the pixels of kept auto masks that a clicked cell took. The rules, per frame (spec
-    Part 2, step 3):
+    counts the pixels of kept auto masks that a clicked cell took. The rules, per frame:
 
     - Match, one to one: each cell has at most one matched auto id and each auto id matches at
       most one cell. The order fixes who wins: (1) a cell keeps its match of the previous frame
@@ -80,9 +79,8 @@ def merge_click_volume(
       mask is a detected cell that the clicked mask grew over, so its pixels stay and the
       clicked mask is clipped there. A hand-over track is a kept auto mask too. The same rule
       clips a cell that has a match of its own out of an auto mask that another cell matched
-      (second PR 2 fix wave: on the c48d7ac gate's run B, merged offline with the click point
-      rule, a leak of one clicked cell over the matched text mask of a clicked neighbour
-      painted one label over both): that mask is the other cell, so the clipped pixels (the
+      (without this rule, a leak of one clicked cell over the matched text mask of a clicked
+      neighbour paints one label over both): that mask is the other cell, so the clipped pixels (the
       clipping cell's own clicked pixels) stay empty: the other cell's clicked mask does not
       hold them, and its match is dropped. A cell with no match is not clipped there: it can
       be a cell that the detector merged into the other cell's text mask.

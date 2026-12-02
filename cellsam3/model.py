@@ -544,8 +544,8 @@ def make_predict_fn(
     Each image gets its own forward pass. SAM 3's forward is not independent across a batch:
     on four different 1008 px tiles of one real image, one batched pass moved
     single query scores by up to 0.62 against four single passes, and the tiled label map
-    agreed with the public-release ``segment_large`` (which runs one tile at a time) only to
-    F1 0.980. With one image per pass it is identical.
+    agreed with a one-tile-at-a-time run only to F1 0.980. With one image per pass it is
+    identical.
     """
     import torch
     import torch.nn.functional as F

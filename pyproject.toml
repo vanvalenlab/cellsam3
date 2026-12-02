@@ -51,7 +51,7 @@ local = [
     "psutil",
     "pycocotools",
     "setuptools<81",  # pkg_resources, removed in setuptools 81
-    # one BLAS thread for the CPU lineage step, as the reference runs it (pipeline.py)
+    # one BLAS thread for the CPU lineage step (pipeline.py)
     "threadpoolctl",
     "huggingface_hub>=0.20",
 ]

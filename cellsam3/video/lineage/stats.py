@@ -1,7 +1,7 @@
-"""Per-track geometry of a label stack and the segment lineage (division lineage, step 4 "stats").
+"""Per-track geometry of a label stack and the segment lineage (division lineage).
 """
 
-# ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)
+# ruff: noqa: E741  (the code names labels `l`)
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +12,7 @@ def stats_from_labels(labels) -> tuple[dict, int]:
 
     `a[i]` is the area at frame `b + i` (float64), `cy`/`cx` the pixel-index centroid. Insertion
     order: by first frame, then by label. Raises `ValueError` when a label is not contiguous in
-    time (the reference raises `SystemExit`).
+    time.
     """
     n_frames = len(labels)
     if n_frames == 0:

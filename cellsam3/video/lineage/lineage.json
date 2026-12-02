@@ -1,6 +1,6 @@
 {
- "version": "lineage-p5",
- "kind": "p4_vis_dag_milp",
+ "version": "1",
+ "kind": "cellsam3_lineage",
  "note": "Candidate generation and decoding parameters for cellsam3_lineage.pt.",
  "cand": {
   "K": 8,

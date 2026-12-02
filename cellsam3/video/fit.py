@@ -4,7 +4,7 @@ Windows are tracked one at a time and the CUDA cache is emptied between them, so
 of a run is the peak of ONE window. The calibration of 2026-10-23 (eight runs on one H200,
 see `docs/DEPLOYMENT.md#which-gpu-do-i-need`) measured that peak as a fixed floor of
 ~35 GiB, the same for window sides 294 to 1250 px, 32 to 92 frames per pass, 16 to 169 objects
-per window and pools of 384 and 768. Only a long pass adds to it: the training repo measured
+per window and pools of 384 and 768. Only a long pass adds to it: a long-pass measurement gave
 68.4 GiB for 1764 frames per pass. The estimate is therefore
 
     GiB = BASE_GIB + FRAME_GIB * frames_per_pass
@@ -35,11 +35,11 @@ from cellsam3.video.config import TrackingConfig
 
 # calibrated 2026-10-23; see docs/DEPLOYMENT.md#which-gpu-do-i-need
 #: GiB that one window needs whatever its size: the per-window peak of 120 windows measured
-#: 33.9 to 36.9 GiB (medians 35.1 to 36.4), plus the 0.9 GiB the chunked arms added. Not the
+#: 33.9 to 36.9 GiB (medians 35.1 to 36.4), plus the 0.9 GiB that chunked runs added. Not the
 #: 43.9 GiB of the rare re-detection windows: the per-window OOM retry exists for those.
 BASE_GIB = 36.0
-#: GiB per frame of one propagation pass: (68.4 - 35) / 1764, from the training repo's
-#: long-pass anchor (BF-C2DL-HSC/02, 1764 frames per pass, side 243 -> 68.4 GiB).
+#: GiB per frame of one propagation pass: (68.4 - 35) / 1764, from the
+#: long-pass measurement (BF-C2DL-HSC/02, 1764 frames per pass, side 243 -> 68.4 GiB).
 FRAME_GIB = 0.019
 
 #: Default reduced pool used for capped-window re-tracks (`TrackingConfig.capped_pool`).
