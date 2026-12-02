@@ -13,7 +13,7 @@ import pytest
 import test_tracking_fakes as fk
 
 import cellsam3.video as tracking
-from cellsam3.video import PRESETS, LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video import PRESETS, TrackingConfig, Weights, preset
 from cellsam3.video.config import prompt_for
 from cellsam3.video.run import build_parser, config_from_args, main
 
@@ -34,9 +34,13 @@ def test_the_package_imports_without_torch():
 def test_every_module_imports_without_the_model_stack():
     names = all_modules()
     assert len(names) >= 15
-    for name in names:
-        importlib.import_module(name)
-    assert "sam3" not in sys.modules  # sam3 is only imported when a model is built
+    code = (
+        "import importlib, sys\n"
+        f"for name in {names!r}:\n"
+        "    importlib.import_module(name)\n"
+        "assert 'sam3' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=fk.ROOT)
 
 
 def test_package_exports():
@@ -49,8 +53,8 @@ def test_package_exports():
         "TrackedVideo",
         "track",
         "TrackingConfig",
-        "LineageConfig",
         "Weights",
+        "objects_and_lineage",
     }
 
 
@@ -72,23 +76,12 @@ def test_defaults_match_the_standard_ctc_command_line():
         384,
         0,
     )
-    lc = LineageConfig()
-    assert (
-        lc.bias == -1.0
-        and lc.min_cycle == 2
-        and lc.solver == "milp"
-        and lc.time_limit == 60.0
-    )
-    assert lc.cand == dict(
-        K=8,
-        adj_diam=5.0,
-        gap=2,
-        max_pairs=28,
-        min_area=20.0,
-        orphan=False,
-        ambig_window=2,
-        oracle_slack=2,
-    )
+    # the v6 lineage config ships with the package: greedy decode ("highs" is not "milp")
+    from cellsam3.video.lineage.p5_cands import load_config, params_key
+
+    lc = load_config()
+    assert params_key(lc["cand"]) == "a33373fa51cb"
+    assert lc["decode"]["solver"] == "highs" and lc["decode"]["event_bias"] == 0.0
 
 
 def test_validation():
@@ -112,7 +105,18 @@ def test_presets_cover_the_nine_ctc_sets():
         hsc.max_num_objects,
         hsc.chunk_frames,
         hsc.chunk_when_capped,
-    ) == (18.3, 384, 441, 0)
+        hsc.offload_video,
+        hsc.offload_state,
+    ) == (18.3, 768, 294, 0, True, True)
+    musc = preset("BF-C2DL-MuSC")
+    assert (
+        musc.diameter,
+        musc.max_num_objects,
+        musc.chunk_frames,
+        musc.chunk_when_capped,
+        musc.offload_video,
+        musc.offload_state,
+    ) == (32.0, 768, 100, 0, True, True)
     hela = preset("Fluo-N2DL-HeLa")
     assert (
         hela.diameter,
@@ -153,7 +157,7 @@ def test_with_overrides_ignores_none():
 
 
 # ------------------------------------------------------------------ CLI -------------------
-REQ = ["--output", "o", "--weights", "w", "--backbone-ckpt", "b", "--tracker-ckpt", "t"]
+REQ = ["--output", "o", "--weights", "w", "--tracker-ckpt", "t"]
 
 
 def parse(*argv):
@@ -163,15 +167,58 @@ def parse(*argv):
 def test_cli_requires_the_paths():
     with pytest.raises(SystemExit):
         parse("--input", "x")
+    with pytest.raises(SystemExit):
+        parse("--output", "o")
+    # --tracker-ckpt is optional when --weights is an assembled checkpoint; --weights defaults to 'video'
+    minimal = parse("--input", "x", "--output", "o")
+    assert minimal.weights == "video" and minimal.tracker_ckpt is None
     a = parse("--input", "x", *REQ)
-    assert a.lineage_ckpt is None and a.lineage_bias == -1.0
+    assert (
+        a.lineage_ckpt is None and a.backbone_ckpt is None and a.lineage_config is None
+    )
+    # None = not given: the dataset's setting (config.df_no_det_for)
+    assert a.objects is True and a.df_no_det is None and a.strict_objects is False
+    a = parse("--input", "x", *REQ, "--no-objects", "--df-no-det", "--strict-objects")
+    assert a.objects is False and a.df_no_det is True and a.strict_objects is True
+    assert parse("--input", "x", *REQ, "--no-df-no-det").df_no_det is False
+
+
+def test_df_no_det_presets_are_the_two_brightfield_sets():
+    from cellsam3.video.config import DF_NO_DET_PRESETS, df_no_det_for
+
+    assert DF_NO_DET_PRESETS == {"BF-C2DL-HSC", "BF-C2DL-MuSC"} <= set(PRESETS)
+    assert df_no_det_for("BF-C2DL-HSC") and df_no_det_for("BF-C2DL-MuSC")
+    assert not df_no_det_for("Fluo-N2DL-HeLa") and not df_no_det_for(None)
+    assert df_no_det_for("BF-C2DL-HSC", False) is False  # the user's value wins
+    assert df_no_det_for("Fluo-N2DL-HeLa", True) is True
+
+
+def test_main_warns_but_exits_0_when_the_object_step_failed(
+    tmp_path, monkeypatch, capsys
+):
+    failed = {"objects": {"mode": "failed", "stage": "lineage", "error": "E: x"}}
+    monkeypatch.setattr("cellsam3.video.run.track", lambda *a, **k: failed)
+    rep = tmp_path / "report.json"
+    d = tmp_path / "mydata" / "01"
+    d.mkdir(parents=True)
+    rc = main(["--input", str(d), *REQ, "--diameter", "12", "--report", str(rep)])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "the object step failed at stage 'lineage' (E: x)" in err
+    assert json.loads(rep.read_text())["report"]["objects"]["mode"] == "failed"
 
 
 def test_cli_picks_a_preset_from_the_folder_layout(tmp_path):
     d = tmp_path / "BF-C2DL-HSC" / "02"
     d.mkdir(parents=True)
     cfg, ds = config_from_args(parse("--input", str(d), *REQ))
-    assert ds == "BF-C2DL-HSC" and cfg.diameter == 18.3 and cfg.chunk_frames == 441
+    assert (
+        ds == "BF-C2DL-HSC"
+        and cfg.diameter == 18.3
+        and cfg.chunk_frames == 294
+        and cfg.offload_video is True
+        and cfg.offload_state is True
+    )
     cfg, ds = config_from_args(
         parse("--input", str(d), "--dataset", "Fluo-N2DL-HeLa", *REQ)
     )
@@ -239,8 +286,9 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
             "tr.pt",
             "--lineage-ckpt",
             "ln.pt",
-            "--lineage-bias",
-            "-2",
+            "--lineage-config",
+            "cfg.json",
+            "--df-no-det",
             "--work-dir",
             str(tmp_path / "w"),
             "--report",
@@ -251,7 +299,9 @@ def test_main_wires_arguments_into_track(tmp_path, monkeypatch):
     )
     assert rc == 0
     assert captured["weights"] == Weights("det.pt", "bb.pt", "tr.pt", "ln.pt")
-    assert captured["lineage"].bias == -2.0
+    assert captured["lineage"] == "cfg.json"
+    assert captured["kw"]["objects"] is True and captured["kw"]["df_no_det"] is True
+    assert captured["kw"]["strict_objects"] is False
     assert (
         captured["cfg"].diameter == 12.0 and captured["kw"]["dataset"] == "PhC-C2DL-PSC"
     )
@@ -292,8 +342,69 @@ BANNED = [
 
 def test_sources_are_free_of_internal_references():
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
-    for p in PKG_DIR.rglob("*.py"):
-        text = p.read_text()
-        for pat in BANNED:
-            assert not re.search(pat, text), f"{p.name}: matches {pat!r}"
-        assert not emoji.search(text), f"{p.name}: contains an emoji or warning symbol"
+    root_pkg = PKG_DIR.parent
+    for ext in ("*.py", "*.json"):
+        for p in root_pkg.rglob(ext):
+            text = p.read_text()
+            for pat in BANNED:
+                assert not re.search(pat, text), f"{p}: matches {pat!r}"
+            assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "4"])
+def test_frame_batch_size_requires_positive_integer(value):
+    with pytest.raises(ValueError, match="frame_batch_size"):
+        TrackingConfig(frame_batch_size=value).validate()
+
+
+def test_both_tracking_commands_accept_frame_batch_size():
+    from cellsam3.video.run import build_movie_parser, movie_config_from_args
+
+    argv = ["--input", "x", "--output", "o", "--frame-batch-size", "4"]
+    folder, _ = config_from_args(parse(*argv))
+    movie = movie_config_from_args(build_movie_parser().parse_args(argv))
+    for cfg in (folder, movie):
+        assert cfg.frame_batch_size == 4
+        assert "frame_batch_size" in cfg.user_set
+
+
+@pytest.mark.parametrize("batch_size, fail", [(None, False), (4, False), (4, True)])
+def test_frame_batch_size_inside_window_and_after_run(monkeypatch, batch_size, fail):
+    import numpy as np
+
+    from cellsam3.video import sequence
+
+    demo = fk.FakeDemo(lambda f: [])
+    demo.batched_grounding_batch_size, demo.postprocess_batch_size = 16, 8
+    seen = []
+    track_window = sequence.track_window
+
+    def check_window(demo, *args, **kwargs):
+        seen.append((demo.batched_grounding_batch_size, demo.postprocess_batch_size))
+        if fail:
+            raise RuntimeError("window failed")
+        return track_window(demo, *args, **kwargs)
+
+    monkeypatch.setattr(sequence, "track_window", check_window)
+    monkeypatch.setattr(sequence, "gpu_budget_gib", lambda cfg: 0)
+    cfg = TrackingConfig(diameter=2, auto_fit=False, frame_batch_size=batch_size)
+    frames = [np.zeros((16, 16, 3), dtype="uint8")]
+    if fail:
+        with pytest.raises(RuntimeError, match="window failed"):
+            sequence.run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    else:
+        sequence.run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert seen == ([(batch_size, batch_size)] if batch_size else [(16, 8)])
+    assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 8)
+
+
+def test_preserve_conditioning_cli_opt_in_and_default():
+    from cellsam3.video.run import build_movie_parser, movie_config_from_args
+
+    for args, expected in (([], False), (["--preserve-conditioning"], True)):
+        argv = ["--input", "x", "--output", "o", *args]
+        folder, _ = config_from_args(parse(*argv))
+        movie = movie_config_from_args(build_movie_parser().parse_args(argv))
+        for cfg in (folder, movie):
+            assert cfg.preserve_conditioning is expected
+            assert ("preserve_conditioning" in cfg.user_set) is expected

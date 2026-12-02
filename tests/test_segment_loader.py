@@ -239,10 +239,10 @@ def test_channel_first_three_channel_input(stub):
 # Real model (skipped without sam3 and weights)
 # ---------------------------------------------------------------------------
 def test_real_model_smoke():
-    pytest.importorskip("sam3")
     ckpt = os.environ.get("CELLSAM3_TEST_CHECKPOINT")
     if not ckpt or not os.path.exists(ckpt) or not torch.cuda.is_available():
         pytest.skip("set CELLSAM3_TEST_CHECKPOINT and use a CUDA host to run this test")
+    pytest.importorskip("sam3")
     model = loader.load_model(ckpt, device="cuda")
     img = disks(512, 512, grid_centres(512, 512, 64, 32), 12)
     lab = loader.segment(model, img)

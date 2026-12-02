@@ -1,9 +1,7 @@
 # Deploying the latest CellSAM3 model
 
-This package does inference only. It has two modes: segmentation of one image, and tracking of
-a movie with lineage. The source code comes from `vanvalenlab/cellsam3-training` at commit
-`ee6072d3` (see `cellsam3/deploy_manifest.json`). To refresh the code, port it again from a newer
-commit and update the manifest.
+The image model segments 2D microscopy images. The video model tracks cells over time
+and combines detector and tracker masks. Add the lineage checkpoint to identify divisions.
 
 ## Requirements
 
@@ -11,8 +9,10 @@ commit and update the manifest.
 - PyTorch, built for your CUDA version.
 - The SAM 3 package (`sam3`) at commit `9f22cb9` (the SAM 3.1 release). SAM 3 is not on PyPI.
   If you use a source checkout without installing it, set `CELLSAM3_SAM3_PATH` to that checkout.
-- The weights. This repository does not include them. `cellsam3 manifest` prints their names,
-  sizes and sha256 checksums. Meta's SAM 3 license terms apply to the weights.
+- The weights, hosted at [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3)
+  and downloaded automatically into `~/.cache/cellsam3` (`CELLSAM3_CACHE` overrides), or passed
+  as local `.pt` files. `cellsam3 manifest` prints their names, byte sizes and sha256 checksums.
+  Meta's SAM License (`licenses/SAM_LICENSE.txt`, see `NOTICE`) applies to the weights.
 
 ## Install
 
@@ -28,13 +28,13 @@ uv venv --python 3.10 .venv && source .venv/bin/activate
 uv pip install "torch==2.10.0" "torchvision==0.25.0" --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
 git clone https://github.com/facebookresearch/sam3.git ../sam3 && git -C ../sam3 checkout 9f22cb9
 uv pip install -e ../sam3
-uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git@deploy-latest-model"
+uv pip install "cellsam3[local] @ git+https://github.com/vanvalenlab/cellsam3.git"
 ```
 
 To install from a clone, use an editable install:
 
 ```bash
-git clone -b deploy-latest-model https://github.com/vanvalenlab/cellsam3.git && cd cellsam3
+git clone https://github.com/vanvalenlab/cellsam3.git && cd cellsam3
 uv pip install -e ".[local]"        # add ",dev" for pytest and ruff
 ```
 
@@ -53,25 +53,42 @@ requires `numpy<2`. It also installs the packages that SAM 3 imports but does no
 The `overlay` extra installs `imageio[ffmpeg]`. `write_overlay` and `cellsam3 track-movie
 --overlay` need it to write an `.mp4`. Without it, they write a `.gif` with Pillow.
 
-`sam3.1_multiplex.pt` is gated. Only tracking needs it. To get it:
-
-1. Accept the license at huggingface.co/facebook/sam3.1.
-2. Run `hf auth login`.
-3. Run `hf download facebook/sam3.1 sam3.1_multiplex.pt --local-dir .`.
+To download from Hugging Face Hub, accept the terms on the repository page
+and run `hf auth login` (or set `HF_TOKEN`) once before auto-downloading weights.
 
 ## Weights
 
-The manifest uses different names than the Python API. This table gives the mapping.
+The manifest names three release checkpoints for [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3).
+Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 
-| manifest key | file | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |
-|---|---|---|---|---|---|
-| `detector` | `soup_15_34.pt` | `path` | `backbone=` | `--checkpoint` | `--backbone-ckpt` |
-| `tracker` | `ckpt_final_step03500.pt` | - | `detector=` | - | `--weights` |
-| `sam3_multiplex` | `sam3.1_multiplex.pt` (gated, from `facebook/sam3.1`) | - | `tracker=` | - | `--tracker-ckpt` |
-| `lineage` (optional) | `final_transformer/ckpt.pt` | - | `lineage=` | - | `--lineage-ckpt` |
+| manifest key | public file | alias | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |
+|---|---|---|---|---|---|---|
+| `image` | `cellsam3.pt` | `"image"` | default `checkpoint` | `backbone=` (optional) | `--checkpoint` (default) | `--backbone-ckpt` (optional) |
+| `weights` | `cellsam3_video.pt` | `"video"` | `checkpoint` | `weights=` (default) | `--checkpoint video` | `--weights` (default) |
+| `lineage` (optional) | `cellsam3_lineage.pt` | `"lineage"` | - | `lineage=` | - | `--lineage-ckpt` |
+| `sam3_multiplex` (optional) | `sam3.1_multiplex.pt` (from `facebook/sam3.1`) | - | - | `tracker=` (optional) | - | `--tracker-ckpt` (optional) |
 
-Note: the manifest key `detector` is the `backbone=` argument, and the manifest key `tracker` is
-the `detector=` argument. Use the file names to make sure that you give the correct file.
+- `cellsam3.pt` (3.49 GB) is the primary 55-dataset 2D segmentation model on SAM 3.1's
+  Tri neck (1024 queries). `load_model` detects SAM 3.1 Tri-neck checkpoints automatically from
+  their state dict and builds `SAM3VLBackboneTri`.
+- `cellsam3_video.pt` (3.68 GB) is one assembled file in tracker
+  format (keys `detector.*` and `tracker.model.*`): the cell detector paired with
+  the fine-tuned SAM 3.1 tracker. Because it already contains all `tracker.*` and `detector.*`
+  weights, **no separate `sam3.1_multiplex.pt` (`tracker=` / `--tracker-ckpt`) is needed**.
+  `load_model` (`cellsam3 segment`) can also load `cellsam3_video.pt` by mapping its `detector.*`
+  keys to the image model. If a combined video checkpoint embeds a `"lineage_bundle"` entry,
+  `load_video_model` attaches it automatically.
+- `cellsam3_lineage.pt` (107 MB) is the lineage bundle (15
+  models). Its `params_key` (`a33373fa51cb`) must agree with the candidate settings of the
+  packaged `cellsam3/video/lineage/lineage_p5.json`, checked before the lineage runs.
+- `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
+  `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
+
+All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
+manifest`). `cellsam3.resolve_weights()` handles local paths, `hf://<owner>/<repo>/<file>`,
+`https://` URLs, and manifest aliases (`"image"`, `"video"`, `"lineage"`), caching downloads in
+`~/.cache/cellsam3` (override with `CELLSAM3_CACHE`, or point at local files via
+`CELLSAM3_WEIGHTS`, `CELLSAM3_VIDEO_WEIGHTS`, `CELLSAM3_LINEAGE_WEIGHTS`).
 
 ## Python API
 
@@ -80,7 +97,7 @@ the `detector=` argument. Use the file names to make sure that you give the corr
 ```python
 import cellsam3
 
-model  = cellsam3.load_model("soup_15_34.pt")
+model  = cellsam3.load_model()                                   # cellsam3.pt (or pass a local .pt path)
 labels = cellsam3.segment(model, image, cell_diameter="auto")    # (H, W) int32
 ```
 
@@ -141,10 +158,8 @@ is a `.tif`, `.tiff` or `.npy` file.
 from cellsam3.video import load_video_model, track_video, write_ctc
 
 demo = load_video_model(
-    detector="ckpt_final_step03500.pt",
-    backbone="soup_15_34.pt",
-    tracker="sam3.1_multiplex.pt",
-    lineage="lineage.pt",            # optional
+    weights="video",       # cellsam3_video.pt
+    lineage="lineage",     # optional: cellsam3_lineage.pt
 )
 result = track_video(demo, frames, text_prompt="nuclear")   # or cell_diameter=30, or preset=NAME
 result.labels    # (T, H, W) int32, the ids stay the same across frames
@@ -158,8 +173,8 @@ The full signature is:
 
 ```python
 track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, config=None,
-            lineage=None, lineage_config=None, points=None, detect=False, verbose=True,
-            **overrides)
+            lineage=None, lineage_config=None, objects=True, df_no_det=None,
+            strict_objects=False, points=None, detect=False, verbose=True, **overrides)
 ```
 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
@@ -170,9 +185,19 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   `offload_state` and `auto_fit`.
 - A field that you set is final: the GPU fitter does not change it (see
   [Which GPU do I need](#which-gpu-do-i-need)).
-- Lineage runs when you give `lineage=` (a lineage checkpoint) to `track_video`, or when you
-  load `demo` with a `lineage` checkpoint. The `track_video` argument has priority. Without a
-  checkpoint, every track has parent 0. `lineage_config` is a `LineageConfig`.
+- The run has four stages (see [The four stages](#the-four-stages)). `objects=False` stops
+  after the tracking: the result is the tracker labels, and every track has parent 0.
+- The lineage stage runs when you give `lineage=` (the lineage bundle) to `track_video`, or when you
+  load `demo` with a `lineage` bundle. The `track_video` argument has priority. Without a
+  bundle, the result is the detection-fusion objects, and every track has parent 0.
+- `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
+  packaged `lineage_p5.json`.
+- `df_no_det=True` fuses with empty detection maps (see the stages below). The default
+  (`None`) uses the setting of the preset: on for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, off for the other presets and without a preset. `True` or `False` overrides it.
+- If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
+  `WARNING: object step failed at stage ...` line and returns the tracker labels (every parent
+  0), and `report["objects"]` is `{"mode": "failed", "stage": ..., "error": ...}`. Give
+  `strict_objects=True` to raise the error instead.
 - The run uses the object pool of the config (`max_num_objects`; a preset can set it). After
   the run, the model gets its initial pool again.
 - `points` gives clicks. Then the function tracks only the clicked cells (see
@@ -184,6 +209,78 @@ Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
 `Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
 `PhC-C2DH-U373`, `BF-C2DL-HSC` and `BF-C2DL-MuSC`. For other data, give `text_prompt`. The
 function then estimates the diameter, or you give `cell_diameter`.
+
+#### The four stages
+
+1. **Tracking.** The windowed SAM 3.1 tracker gives the tracker labels (TRK). During the
+   tracking, the package also records the detections that the detector keeps on each frame of
+   each window (`TrackingConfig.save_detections`, on by default). The recording does not
+   change the tracks.
+2. **Objects.** The detections of the windows become one detection map per frame (DET).
+   Terminal-frame admission adds DET objects to the last two frames of TRK (the term stack).
+   Plain detection fusion (DF) fuses TRK and DET on every frame.
+3. **Lineage.** On the term stack: the division candidates (a hypergraph with image crops),
+   the 15 models of the bundle (on the CPU, one thread), and the decode, which selects the
+   divisions and makes a legal CTC lineage.
+4. **Output.** The hybrid: the DF objects everywhere, and the term objects with the decoded
+   lineage at the division sites. The package checks the result with the CTC rules
+   (`objects.validate_ctc`). A FATAL problem raises `RuntimeError`.
+
+Stages 2 to 4 are `cellsam3.video.objects_and_lineage(trk, trk_rows, det, raw, bundle=...)`,
+for arrays that you already have. Some facts:
+
+- Without a lineage bundle, the output is the plain DF objects, and every parent is 0. On the
+  test sequences, this has the same objects and tracks as the hybrid with no division (only
+  the label numbers are different), so the package does not run the admission and the
+  hybrid then.
+- The default lineage decoder uses greedy packing with an event bias of 0.0.
+- `df_no_det=True` (`--df-no-det`) gives empty detection maps to the plain DF and the hybrid.
+  The admission and the lineage use the real maps. Thus no object that only the detector
+  found goes into the output. The package uses this for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, and these
+  two presets turn it on by default (`--no-df-no-det`, or `df_no_det=False`, turns it off).
+- The object stages need the recorded detections. `objects=True` with
+  `save_detections=False` raises `ValueError` before the tracking.
+- The click runs (`points`, with or without `detect=True`) do not run stages 2 to 4: the
+  detection fusion replaces masks and changes every label, so the map from a clicked cell to
+  its labels has no value after it. Their result is the tracker labels, every parent 0.
+- `result.report["objects"]` holds the record of the stages (no arrays): the mode
+  (`hybrid`, `plain_df`, `skipped` or `failed`), the admission, the DF, the lineage counts, the hybrid
+  counts, the CTC check and the times.
+- The lineage stage runs on the CPU. It sets torch to one thread (`P4_BUNDLE_THREADS`, default
+  1) and, when `threadpoolctl` is installed, BLAS to one thread. `cellsam3` (the
+  CLI) also sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` before numpy and torch
+  load, so that the CPU numbers are the same on different CPUs. In your own Python
+  process, set these two variables before you import numpy if you need that.
+
+#### Recovery during text tracking
+
+SAM 3.1 can raise `No points are provided` during propagation even while cells remain
+visible. CellSAM3 retains the masks already emitted for the window and tries to seed a fresh
+tracker on subsequent frames. A successful restart increments `result.report["restarts_total"]`.
+The new state assigns fresh local track IDs, so check identity continuity around a restart.
+If all remaining seeds fail, `result.report["windows_truncated"]` lists the window and the
+last frame it emitted. Its later frames contribute no tracker masks.
+
+For forward text tracking, `preserve_conditioning=True` (CLI `--preserve-conditioning`)
+can preserve the IDs of cells that shared a conditioning frame with a removed cell. Before
+SAM removes the last anchor, CellSAM3 looks for a recent non-input frame with encoded memory
+and a nonempty mask for every survivor in the same multiplex bucket. If none qualifies,
+SAM uses its usual restart behavior. The option defaults to off. With `detect=True` it
+applies only to the text pass. A click-only run requires the option to be off.
+
+When enabled, `result.report["conditioning"]` lists removal events at risk of losing an
+anchor, including attempted passes that were later retried. Each record gives the window,
+removed owner, surviving object IDs, and previous and new anchor indices. The indices use
+the tracker state's frame coordinates (relative to the chunk for a chunked pass).
+`new_anchor_local=None` means the existing recovery path was retained.
+
+In a paired L40S diagnostic on Fluo-N2DL-HeLa/01 window 16 (92 frames, release weights),
+preserving conditioning reduced restarts from two to zero. All four IDs present at the two
+protected removals remained visible five frames later. The detection maps matched on every
+frame. The tracker masks changed, with aggregate foreground IoU 0.9697 between arms.
+Across the full 24-window movie, `track_video` recorded four restarts with defaults
+and zero with preservation enabled. Both runs completed every window. No ground
+truth was used to score segmentation or identity accuracy in this comparison.
 
 #### Cell diameter
 
@@ -238,7 +335,12 @@ estimate_diameter(demo, frames, text_prompt, n_frames=2, verbose=True, *, prepar
   - Float frames are not changed if their maximum is 1.5 or less. Otherwise they are divided
     by 255, or by 65535 if the maximum is more than 255.
 - A frame with more than two dimensions causes a `ValueError`. Give one channel per frame.
-- The lineage step uses the raw frames, not the scaled frames, for its node features.
+- The object and lineage stages use the raw frames, not the scaled frames: each frame as
+  float32 (a 3-D frame is averaged over its last axis), with no normalisation. `cellsam3 track`
+  reads the same `t*.tif` files again for this, in the same order as the tracker (name order).
+  A folder whose name order is not its frame-number order (for example the unpadded names
+  `t1.tif, t2.tif, t10.tif`) causes a `ValueError` before the model loads: zero-pad the
+  numbers.
 
 #### Output files
 
@@ -267,7 +369,15 @@ write_overlay(frames, result, "overlay.mp4")       # outlines and track ids on t
 #### Host memory
 
 `result.labels` holds the full volume in host memory. For example, 1000 frames of 1024 x 1024
-need approximately 4 GB as int32. The CLI has the same cost.
+need approximately 4 GB as int32. The CLI has the same cost. The object stages hold more
+volumes of the same size at the same time: the tracker labels, the detection maps, the raw
+frames (float32), the term stack, the plain DF and the hybrid. Plan for approximately five
+times the size of `result.labels`.
+
+During the tracking, the recorded detections are a second label store of the same size as the
+windows' label stores (the label store guard `max_store_gib` counts both). The windows' label
+stores are freed after the assembly; only the detections are kept until the detection maps
+are made. The detection maps are assembled into one preallocated volume, frame by frame.
 
 For GPU memory, read [Which GPU do I need](#which-gpu-do-i-need).
 
@@ -360,8 +470,8 @@ cell,frame,y,x,label
   label after the gap.
 - The function never joins two cells into one track.
 - A cell that has no mask on any frame gets `[]`. The run prints a warning for it.
-- Lineage runs as with a text prompt, if you give a checkpoint. If lineage changes a label,
-  `result.prompt_labels` shows the new label.
+- The object and lineage stages do not run (see [The four stages](#the-four-stages)). The
+  result is the tracker labels, and every parent is 0, also when you give a lineage bundle.
 
 #### The report
 
@@ -386,8 +496,7 @@ strings, because JSON keys are strings.
 Give `--points FILE.csv` to `cellsam3 track` or `cellsam3 track-movie`:
 
 ```bash
-cellsam3 track-movie fov1.tiff fov1_out --weights ckpt_final_step03500.pt \
-    --backbone-ckpt soup_15_34.pt --tracker-ckpt sam3.1_multiplex.pt \
+cellsam3 track-movie fov1.tiff fov1_out --weights video \
     --channel 0 --diameter 23.3 --points clicks.csv
 ```
 
@@ -418,8 +527,9 @@ labels: it joins the text tracks across short gaps and fills the gaps as in a ru
 points. Then it tracks the clicked cells as in click-only mode, but forward only: from the
 first click of each cell to the last frame. Then it merges the clicked cells onto the text
 labels, one frame at a time. After the merge, the function does not join tracks across gaps.
-Thus a text label that no clicked mask touches keeps the same masks as in a run without
-points, before lineage runs. Lineage can cut the tracks in a different way.
+Thus a text label that no clicked mask touches keeps the same masks as the tracker labels of
+a run without points. (A run without points then runs the object stages, which change the
+masks and the labels; this mode does not.)
 
 The function does not track a clicked cell backward in this mode. With `detect=True` you
 usually click the cells that the text tracking misses, and many of these cells have just
@@ -486,7 +596,8 @@ The merge has these rules:
   not match it. The fill holds the last mask of the text label only on pixels that no other
   label holds. Usually the clicked mask also covers these pixels. Then the fill writes
   nothing, and the text label splits into two labels.
-- Lineage runs on all tracks, as in a run without points.
+- The object and lineage stages do not run: the result is the merged tracker labels, and
+  every parent is 0.
 
 `result.report` has the fields of a run without points (`stitch`, `write`, `windows_*` and
 the others) and the `prompts` fields of click-only mode. `report["write"]` is the record of
@@ -558,8 +669,8 @@ otherwise.
   longer than `bridge_max_gap` frames. With `detect=True`, the frames on which a text label
   continues the cell are not part of the gap.
 - In click-only mode there are no daughter cells: the tracker starts no new track. The track
-  of a clicked cell ends when the cell divides, and lineage normally finds no parents. With
-  `detect=True`, the text tracks find the daughter cells as in a run without points.
+  of a clicked cell ends when the cell divides. With `detect=True`, the text tracks find the
+  daughter cells as in a run without points. The click runs give no parent links.
 - The mask of a clicked cell can grow over an adjacent cell, most often a sister cell soon
   after a division. The ids do not merge, but on those frames one label covers two cells. On
   `Fluo-N2DL-HeLa/01` this occurred for 2 of 35 cells clicked on frame 45 (5 frames), and for
@@ -595,13 +706,13 @@ The package installs one command, `cellsam3`. It has four subcommands.
 ### `cellsam3 segment`
 
 ```bash
-cellsam3 segment image.tif --checkpoint soup_15_34.pt --diameter 30
+cellsam3 segment image.tif --diameter auto -o image_labels.tif
 ```
 
 | flag | meaning |
 |---|---|
-| `--checkpoint` | detector checkpoint (`soup_15_34.pt`), required |
-| `--diameter` | cell diameter in pixels, if known |
+| `--checkpoint` | local `.pt` path, `hf://` URI, or alias (`image` default -> `cellsam3.pt`; `video` -> `cellsam3_video.pt`) |
+| `--diameter` | cell diameter in pixels, or `auto` to estimate from the image; omitted keeps native scale |
 | `--prompt` | `wholecell` (default) or `nuclear` |
 | `--device` | torch device, default `cuda` |
 | `-o`, `--output` | output path |
@@ -609,36 +720,38 @@ cellsam3 segment image.tif --checkpoint soup_15_34.pt --diameter 30
 The input can be a `.npy` file or an image file. The output is an int32 label map. By default
 the command writes `IMAGE_labels.npy`. If `-o` ends in `.tif` or `.tiff`, it writes a TIFF.
 
-This `--diameter` takes a number only. Without it, the command segments at the native scale. To
-estimate the diameter of an image, use `segment(..., cell_diameter="auto")` in Python.
-
 ### `cellsam3 track`
 
 ```bash
 cellsam3 track DATA/Fluo-N2DL-HeLa/01 DATA/Fluo-N2DL-HeLa/01_RES \
-    --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-    --tracker-ckpt sam3.1_multiplex.pt --lineage-ckpt lineage.pt --dataset Fluo-N2DL-HeLa
+    --weights video --lineage-ckpt lineage --dataset Fluo-N2DL-HeLa
 ```
 
 The input is a folder of `t*.tif` frames. The output is a CTC RES folder. The command reads the
-folder, runs the same code as `track_video` and writes the result with `write_ctc`.
+folder, runs the same code as `track_video` (the four stages) and writes the result with
+`write_ctc`.
 
 | flag | meaning |
 |---|---|
-| `--weights` | `ckpt_final_step03500.pt`, required |
-| `--backbone-ckpt` | `soup_15_34.pt`, required |
-| `--tracker-ckpt` | `sam3.1_multiplex.pt`, required |
-| `--lineage-ckpt` | lineage checkpoint; enables parent links |
-| `--lineage-bias` | decode bias for the lineage scorer |
+| `--weights` | assembled video checkpoint (`video` default -> `cellsam3_video.pt`, or local `cellsam3_video.pt`) |
+| `--tracker-ckpt` | optional stock `sam3.1_multiplex.pt` (needed only when `--weights` is a bare image-format detector) |
+| `--backbone-ckpt` | optional; an image-format checkpoint loaded first (it sets only the query count) |
+| `--lineage-ckpt` | `lineage` (`cellsam3_lineage.pt`) or local `cellsam3_lineage.pt`; enables parent links |
+| `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
+| `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
+| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets; `--no-df-no-det` turns it off |
+| `--strict-objects` | stop with the error when the object stages fail. Without it, the command prints a warning, writes the tracker labels, exits 0, and the report records `objects.mode = "failed"` with the stage and the error |
 | `--dataset` | CTC dataset name that selects a preset. Default: the name of the input folder's parent, if it is a preset name |
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |
 | `--max-num-objects` | tracker object pool |
+| `--frame-batch-size` | frames per detector and postprocessing batch (default uses the model setting). Smaller batches reduce GPU memory while allowing continuous tracking. |
+| `--preserve-conditioning` | preserve eligible surviving cell tracks during forward text tracking (opt-in; see [recovery](#recovery-during-text-tracking)) |
 | `--chunk-frames` | start the tracker again every N frames in every window |
 | `--chunk-when-capped` | track a window again in chunks of N frames when its object pool fills |
 | `--capped-pool` | object pool for that second pass |
 | `--limit-frames` | debug: track only the first N frames |
-| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of device 0) |
+| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of available GPU capacity) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
 | `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)). With `--detect`, it also tracks the cells that the text prompt finds |
@@ -654,8 +767,12 @@ The diameter:
   frames.
 - `--diameter auto` always estimates the diameter, also when a preset applies.
 
-For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, every track has
-parent 0.
+For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, the output is the
+detection-fusion objects and every track has parent 0.
+
+The command sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` (if they are not set)
+before numpy and torch load for its CPU lineage step. It does not set the thread
+counts, because one thread would make the tracking slow.
 
 The `config` in the `--report` file is the config before the estimate and the GPU fit. The
 estimated diameter is in `report.scale`, and the levers that the fitter applied are in
@@ -665,8 +782,7 @@ estimated diameter is in `report.scale`, and the levers that the fitter applied 
 
 ```bash
 cellsam3 track-movie fov1.tiff fov1_out \
-    --weights ckpt_final_step03500.pt --backbone-ckpt soup_15_34.pt \
-    --tracker-ckpt sam3.1_multiplex.pt --channel 0 --prompt wholecell --overlay
+    --weights video --lineage-ckpt lineage --channel 0 --prompt wholecell --overlay
 ```
 
 The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `read_movie`, runs
@@ -680,8 +796,9 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 | `OUT_DIR/overlay.mp4` | with `--overlay` only (`write_overlay`); `overlay.gif` without `imageio[ffmpeg]` |
 
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
-`--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-bias`, `--diameter`,
-`--max-num-objects`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
+`--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
+`--df-no-det`, `--no-df-no-det`, `--strict-objects`, `--diameter`,
+`--max-num-objects`, `--frame-batch-size`, `--preserve-conditioning`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
 
@@ -711,8 +828,92 @@ sizes and their sha256 checksums.
 
 ## Which GPU do I need
 
+### Release image checkpoint
+
+On an NVIDIA L40S with PyTorch 2.8.0+cu129, `cellsam3.pt` segmented the 700 × 1100
+HeLa/01 frame `t000.tif` under 8, 12 and 16 GiB CUDA allocator caps and uncapped. Peak memory including loading was 4.55 GiB allocated and 4.72 GiB
+reserved. The full label images matched the uncapped pre-change implementation for
+normal inference, a dense stress test accepting all 1,024 queries, and automatic
+diameter estimation (66, 384 and 79 instances respectively). Batching masks reduced
+the dense test's peak from 12.44 GiB allocated. These are allocator measurements on
+one GPU and image. CUDA context and driver memory sit outside these allocator counters.
+Use `scripts/verify_image_memory.py` to check the target GPU and workload.
+
+### Full tracking on a smaller GPU
+
+Keep the measured cell diameter when tuning memory for a dense field or large cells.
+The tracker chooses a native window side near `1008 × diameter / 80` and resizes that
+window to 1008 pixels. A 99.2 px cell therefore calls for a roughly 1250 px window.
+Shrinking the window by giving a smaller diameter magnifies the cells the detector sees.
+`--frame-batch-size` changes how many frames the detector and postprocessor handle
+together while preserving both the native field of view and the apparent cell size.
+
+For a 24 GB-class machine, start with four frames per detector and mask postprocessing
+batch. Explicitly setting `--chunk-frames 0` keeps the fitter from shortening the
+tracking pass in advance. It can still retry an individual window after a CUDA OOM.
+Set the checkpoint paths as described in the README. For a movie of nuclei:
+
+```bash
+cellsam3 track-movie movie.tif results --prompt nuclear --diameter auto \
+    --frame-batch-size 4 --chunk-frames 0 --lineage-ckpt lineage --strict-objects
+```
+
+The equivalent Python overrides to `track_video` are `frame_batch_size=4`,
+`chunk_frames=0`, and `strict_objects=True`, with the lineage bundle loaded. A known
+diameter in native pixels avoids the scale probe. The fitter's historical estimate
+does not account for detector batch size.
+
+The following runs used the video and lineage checkpoints, all 92 HeLa/01
+frames, and the preset diameter of 23.3 px. The uncapped, pre-change H200 reference
+produced 771 tracks and 260 parent links. Matched links are counted after mapping
+track IDs one-to-one by the number of matched frames.
+
+| L40S configuration | Peak allocated / reserved (GiB) | Tracks | Matched links / predicted links | Mean matched mask IoU |
+|---|---:|---:|---:|---:|
+| Uncapped, default batch | 34.36 / 38.95 | 774 | 258 / 264 | 0.9965 |
+| 30 GiB cap, automatic chunking | 24.84 / 27.35 | 818 | 218 / 234 | 0.9919 |
+| 23 GiB cap, automatic chunking | 22.27 / 22.47 | 897 | 180 / 204 | 0.9911 |
+| 23 GiB cap, batches of 4 and full passes | 15.12 / 15.99 | 768 | 254 / 260 | 0.9967 |
+
+These measurements include loading, tracking and any failed attempts. All runs used an
+L40S with 44.39 GiB visible to PyTorch. The three capped runs constrain its allocator.
+The process used about 7.7 GiB of host RAM for this sequence. Longer movies and larger
+fields also need space for the movie, detection maps and output labels on the host.
+For the full-pass L40S run, the window with two re-detections peaked at 33.4 GiB.
+
+With automatic diameter, the same 23 GiB L40S command estimated 25.68 px and completed
+without an OOM retry in 583 seconds. Peak allocated/reserved memory was
+15.32/16.29 GiB. Compared with uncapped L40S automatic diameter, mean matched mask IoU
+was 0.9971, with 702 versus 705 tracks and 255 matched parent links out of 258 predicted
+and 256 reference links. With the preset diameter, the public command took 737 seconds.
+On H200 at a 45 GiB allocator cap, both diameter modes reproduced all 92 decoded
+masks and the complete track table of their respective uncapped pre-change references. Peak allocated memory was 34.39 GiB with the preset
+diameter and 34.47 GiB with automatic diameter.
+
+#### Large cells at their measured diameter
+
+On macrophage movie `3t3_death_1/fov1`, the release weights tracked all 64 frames
+of 2867 × 2867 pixels at a native diameter of 99.2 px. Both L40S runs used the same
+16 windows of 1250 × 1250 pixels, with a median of 12 visible objects per window
+per frame. Both completed without OOM retries or temporal chunking.
+
+| L40S configuration | Peak allocated / reserved (GiB) | Peak host RAM during tracking and serialization (GiB) | Tracking and serialization time | Final tracks | Parent links |
+|---|---:|---:|---:|---:|---:|
+| Uncapped, default batch | 36.01 / 38.95 | 44.79 | 620 s | 531 | 0 |
+| 23 GiB allocator cap, batches of 4 | 16.81 / 17.71 | 20.71 | 607 s | 506 | 2 |
+
+The CPU object and lineage stages ran separately on the saved tracking outputs.
+Each took about 21 minutes and peaked near 14 GiB of host RAM. Across 3,880 matched
+instance pairs, mean mask IoU was 0.9814. Counting the 170 unmatched capped and
+169 unmatched reference instances as zero gave 0.9026. The capped run produced two
+daughter links for one division. Ground truth was unavailable for this comparison.
+Fields with substantially more cells per window still need measurement.
+
+### Tracking memory budget
+
 The run fits itself to the GPU that it runs on. This applies to `track_video`, `cellsam3 track`
-and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
+and `cellsam3 track-movie`. The fitter uses an October 2026 calibration of the earlier tracker.
+The macrophage figures below describe that checkpoint, movie and H200 allocator configuration.
 
 - The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
   frames. Each frame of one propagation pass adds approximately 0.02 GiB.
@@ -735,14 +936,13 @@ and `cellsam3 track-movie`. The numbers below were measured on 2026-10-23.
   movies it peaked at 11.5 to 41.7 GiB. Six movies have frames of approximately 2867 x 2867,
   and their first probe saw 101 to 240 cells (19.6 to 41.7 GiB). One movie
   (`3t3_death_2/fov3`) has frames of 1945 x 1946, and its first probe saw 82 cells
-  (11.5 GiB). On a GPU with less free memory than that, give the diameter (`--diameter`). If
-  the estimate runs out of GPU memory, the run stops with a message that tells you to give
-  `--diameter`.
+  (11.5 GiB). After a CUDA OOM the search skips larger probes and tries smaller crops.
+  Supply a known diameter with `--diameter` to bypass this step.
 
 ### The budget and the estimate
 
-The run tracks the windows one at a time, and it empties the CUDA cache between them. Thus the
-GPU peak of a run is the peak of one window. Before tracking, the run predicts that peak and
+The run tracks one window at a time and empties the CUDA cache between windows. The
+estimate covers one tracking window. Loading and diameter estimation have separate peaks. The run
 prints it:
 
 ```text
@@ -750,7 +950,7 @@ prints it:
 ```
 
 - The budget is `max_gpu_gib` (`--max-gpu-gib`). If it is 0 (the default), the budget is 95% of
-  the memory of CUDA device 0. If other processes use the same GPU, give `--max-gpu-gib`.
+  the current CUDA device’s free memory plus this process’s PyTorch-reserved memory.
 - The prediction is `BASE_GIB + FRAME_GIB x frames per pass`, with `BASE_GIB = 36.0` and
   `FRAME_GIB = 0.019` (`cellsam3/video/fit.py`). The frames per pass are the frames of the
   movie, or `chunk_frames` if that is smaller.
@@ -760,10 +960,9 @@ prints it:
 - Two windows that lost all their objects and detected them again peaked at 39.7 and 43.9 GiB.
   The prediction does not include such peaks. The out-of-memory retry below is for them.
 - The frame term comes from a long run of the training repository: 1764 frames per pass peaked
-  at 68.4 GiB. The record is
-  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
+  at 68.4 GiB.
 
-### What fits which GPU
+### Earlier tracker calibration on the macrophage movie
 
 | GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | source | longest pass without chunks (computed) |
 |---|---|---|---|---|
@@ -846,7 +1045,7 @@ line, both end with one line `<command>: stopped: <message>` and the exit code 1
 
 ### Measured sizes
 
-One H200 (141 GB), 2026-10-23, `scripts/calibrate_gpu.slurm` (jobs 5314795 and 5323475):
+One H200 (141 GB), 2026-10-23:
 
 | movie | frames per pass | pool | offload | window side | windows | peak per window, min / median / max (GiB) |
 |---|---|---|---|---|---|---|
@@ -854,7 +1053,7 @@ One H200 (141 GB), 2026-10-23, `scripts/calibrate_gpu.slurm` (jobs 5314795 and 5
 | macrophage | 64 | 384 | no | 1250 | 16 | 33.9 / 35.1 / 35.9 |
 | macrophage | 32 (chunks) | 768 | no | 1250 | 16 | 35.4 / 36.4 / 36.9 |
 | macrophage | 64 | 384 | yes | 1250 | 16 | 33.6 / 34.7 / 35.5 |
-| macrophage (jobs 5329629, 5331885) | 16 (chunks) | 768 | no | 1250 | 16 | 28.1 / 28.3 / 28.4 |
+| macrophage | 16 (chunks) | 768 | no | 1250 | 16 | 28.1 / 28.3 / 28.4 |
 | `Fluo-N2DL-HeLa/02` (`--diameter 23.3`) | 92 | 768 | no | 294 | 24 | 34.1 / 35.1 / 43.9 |
 | HeLa | 92 | 384 | no | 294 | 24 | 34.1 / 35.1 / 43.9 |
 | HeLa | 32 (chunks) | 768 | no | 294 | 24 | 35.4 / 35.9 / 36.8 |
@@ -880,66 +1079,8 @@ Without the cap, chunks of 16 frames peak at the same 28.1 to 28.4 GiB, and the 
 identical to those of the capped 30 GiB run. Thus the cap does not change the run; the short
 pass decreases the peak.
 
-## Verification status
+## Release checkpoint verification
 
-- The detector checkpoint `soup_15_34.pt` loads into the SAM 3.1 image model with no
-  missing-key warning. It segments a synthetic image. This is a smoke test only. We did not
-  measure accuracy.
-- On 2026-10-20 the install steps above ran in a new Python 3.10 venv (torch 2.10.0+cu128,
-  SAM 3 at `9f22cb9`, `cellsam3[local]`) on an RTX 6000 Ada. `cellsam3.segment` found 36 of 36
-  synthetic discs in a 512 x 512 image and 324 of 324 in a tiled 1536 x 1536 image.
-- On 2026-10-23 the folder tracker (`cellsam3 track`) ran with the real weights on one H200
-  (141 GB). It tracked the macrophage movie `3t3_death_1/fov1` (64 frames of 2867 x 2867,
-  `--diameter 99.2`, window side 1250, 16 windows) at the default pool 768, without chunks or
-  offload. The peak was 33.9 to 35.9 GiB per window. The run took 8.5 minutes.
-- `estimate_diameter` on the seven macrophage movies (job 5324408, code `fa96ab6`), against
-  the pre-polish reference of the training repo (gate: each within 10%, for the direct call
-  and for the path that `track_video` takes): **PASS**. The worst ratio is 0.950
-  (`3t3_death_2/fov3`, direct call); on the `track_video` path all seven estimates are equal to
-  the reference (ratio 0.9997 to 1.0003; the reference has one decimal). The table is in
-  [docs/examples/macrophages.md](examples/macrophages.md). Against the diameters that the
-  2026-10-06 run tracked at, the estimates are 0 to 22% larger, because that run also applied a
-  density polish, which this package does not have.
-- Parity of `cellsam3 track` on `3t3_death_1/fov1` (`--diameter 99.2`) with the stored result
-  of the training repo (gate: mean matched IoU per frame of 0.95 or more, and the same track
-  count within 5%): **PASS**. Mean matched IoU 1.0000 over 4288 pairs, 139 against 139 tracks,
-  64 of 64 frames identical pixel for pixel, `res_track.txt` identical. This is true for the
-  calibration run (code `aab8571`, job 5314795) and for a second run at `fa96ab6` (job
-  5324408). Both ran on an H200. Bit identity on other GPU types is not expected.
-- The same movie with `--max-gpu-gib 45` and the fitter on, on the H200 capped at 45 GiB (gate:
-  the run completes and matches the stored result): **PASS** (job 5329629, code `faa6deb`).
-  The fitter applied no lever, because the prediction (37.2 GiB) is less than 45 GiB:
-  `report["fit"]` has `levers` empty, `over_budget` false and no out-of-memory retry. Mean
-  matched IoU 1.0000, 139 against 139 tracks, 64 of 64 frames identical. The run with
-  `--no-auto-fit` also passes. Under a 30 GiB cap the run was expected to stop, but it
-  completed in chunks of 16 frames (see [Measured sizes](#measured-sizes)); under a 23 GiB cap
-  it stopped with one clear last line and exit code 1.
-- The GPU calibration (the tables in [Which GPU do I need](#which-gpu-do-i-need)): 8 runs, jobs
-  5314795 (runs 0-5, code `aab8571`) and 5323475 (runs 6-7, code `4356439`). The record is
-  [docs/superpowers/specs/2026-10-22-gpu-calibration.md](superpowers/specs/2026-10-22-gpu-calibration.md).
-  The reports of the real-model runs are in
-  [docs/superpowers/specs/2026-10-22-real-model-runs/](superpowers/specs/2026-10-22-real-model-runs/).
-- The unit tests use stub models and synthetic data (`tests/`). A parity test compares
-  `track_video` and `write_ctc` with saved outputs of the folder tracker before the package
-  change (`tests/fixtures/golden_tracking.npz`). These outputs also come from stub models.
-- Tracking parity with the training repo is verified on one movie (above). Segmentation parity
-  with `public-release` is verified (below).
-- SAM 3's batched forward is not independent across images. On four different tiles, one
-  batched pass moved single query scores by up to 0.62 against four single passes. So
-  `segment` runs one tile per forward pass (`tile_batch_size` only groups the tiles).
-- Segmentation parity with `public-release` (`cellsam3/model.py`) was measured on 2026-10-20
-  with `soup_15_34.pt`, on crops of a real multiplexed tissue image (HOECHST1, and HOECHST1 +
-  CD45). The script is `tests/verify_segment_parity.py`.
-  - Single window (1008 px, one channel and two channels): the preprocessed window, all 1024
-    query scores, the mask logits and the label maps are identical. So the two-channel layout,
-    the CLAHE settings and the paint order agree.
-  - `soup_15_34.pt` is a SAM 3.1 (Tri neck) checkpoint. `load_model` builds SAM 3's Dual neck,
-    which leaves `backbone.vision_backbone.convs.3` (4 tensors) at random values. The outputs
-    above are identical to those of the public release's Tri-neck build, so detection does not
-    use that level.
-  - Tiled (2000 px): 668 against 669 cells. The only cause is paint order. The public release
-    paints a tile's masks in query order. `segment` paints the higher score first in both paths,
-    as the public release does for one window.
-  - The default score threshold is different: 0.5 here and 0.6 in `public-release`. The
-    public-release value was tuned for its own flagship model. No threshold was tuned for
-    `soup_15_34.pt`. Give `score_threshold=` to change it.
+On an NVIDIA H200, tracking the 92 frames of Fluo-N2DL-HeLa/01 with the video and lineage
+checkpoints reproduced the reference segmentation masks pixel for pixel. The track table
+also matched, with 771 tracks, 260 parent links and 130 divisions.

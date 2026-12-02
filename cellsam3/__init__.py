@@ -2,8 +2,8 @@
 
     import cellsam3
 
-    model = cellsam3.load_model("soup_15_34.pt")
-    labels = cellsam3.segment(model, image, cell_diameter=30)  # (H, W) int32
+    model = cellsam3.load_model()  # downloads cellsam3.pt from vanvalenlab/cellsam3
+    labels = cellsam3.segment(model, image, cell_diameter="auto")  # (H, W) int32
 
     frames = cellsam3.read_movie("fov1.tiff", channel=0)  # (T, H, W), for track_video
 
@@ -18,6 +18,7 @@ _LAZY = {
     "segment": "cellsam3.model",
     "read_movie": "cellsam3.io",
     "read_points": "cellsam3.io",
+    "resolve_weights": "cellsam3._weights",
 }
 
 
@@ -33,4 +34,11 @@ def __dir__():
     return sorted(list(globals()) + list(_LAZY))
 
 
-__all__ = ["__version__", "load_model", "read_movie", "read_points", "segment"]
+__all__ = [
+    "__version__",
+    "load_model",
+    "read_movie",
+    "read_points",
+    "resolve_weights",
+    "segment",
+]

@@ -44,7 +44,7 @@ def read_gray01(path) -> np.ndarray:
 
 
 def read_raw(path) -> np.ndarray:
-    """One frame file as stored (all channels), for the lineage node features."""
+    """One frame file as stored (all channels)."""
     import tifffile
 
     try:
@@ -53,9 +53,60 @@ def read_raw(path) -> np.ndarray:
         return np.asarray(Image.open(str(path)))
 
 
+def _collapse_3d_gray(g: np.ndarray) -> np.ndarray:
+    """Average a 3-D multi-channel image over its channel axis (channel-last or planar)."""
+    if g.ndim != 3:
+        return g
+    if g.shape[0] in (1, 2, 3, 4) and g.shape[0] < min(g.shape[1], g.shape[2]) and g.shape[-1] > 4:
+        return g.mean(0)
+    return g.mean(-1)
+
+
+def read_gray_raw(path) -> np.ndarray:
+    """One frame file as the raw intensity that the object and lineage steps read: float32,
+    no normalisation; a 3-D image is averaged over its channel axis.
+
+    The reference's `read_gray`: `tifffile.imread`, and Pillow's decoder only when tifffile
+    needs `imagecodecs` for the file (e.g. LZW without it). Raises `ValueError` for an image
+    that is not 2-D after that.
+    """
+    import tifffile
+
+    try:
+        g = np.asarray(tifffile.imread(str(path)))
+    except ValueError as e:
+        if "imagecodecs" not in str(e):
+            raise
+        with Image.open(str(path)) as im:
+            if getattr(im, "n_frames", 1) != 1:
+                raise ValueError(f"{path}: {im.n_frames} pages") from None
+            g = np.asarray(im)
+    g = _collapse_3d_gray(g)
+    if g.ndim != 2:
+        raise ValueError(f"{path}: image of shape {g.shape}")
+    return g.astype(np.float32)
+
+
+def gray_raw(frame) -> np.ndarray:
+    """`read_gray_raw` for an in-memory frame: a 3-D frame averaged over its channel axis, float32."""
+    g = _collapse_3d_gray(np.asarray(frame))
+    if g.ndim != 2:
+        raise ValueError(f"frame of shape {g.shape}")
+    return g.astype(np.float32, copy=False)
+
+
 def frame_number(path) -> int:
     """Integer in the file name (t012.tif -> 12), so 't10' sorts after 't9'."""
-    return int(re.findall(r"\d+", Path(path).name)[-1])
+    matches = re.findall(r"\d+", Path(path).name)
+    if not matches:
+        raise ValueError(f"{path}: filename contains no frame number")
+    return int(matches[-1])
+
+
+def frame_digits(path) -> int:
+    """Zero-padding width of the frame number in `path` (minimum 3)."""
+    matches = re.findall(r"\d+", Path(path).stem)
+    return max(3, len(matches[-1]) if matches else 0)
 
 
 def _clahe_hwc(img_f32: np.ndarray) -> np.ndarray:

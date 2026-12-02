@@ -2,11 +2,13 @@
 
     from cellsam3.video import load_video_model, track_video, write_ctc
 
-    demo = load_video_model(detector=..., backbone=..., tracker=..., lineage=None)
+    demo = load_video_model(weights="video", lineage="lineage")  # or local .pt paths; lineage optional
     result = track_video(demo, frames, text_prompt="nuclear")  # diameter estimated
     write_ctc(result, "01_RES")
 
-Without `cell_diameter` (and no CTC preset) the diameter is measured from the frames by the
+`track_video` tracks (and records the detections), then runs the object stages: detection
+fusion, the division lineage (with a lineage bundle) and the hybrid output (`objects=False` skips
+them). Without `cell_diameter` (and no CTC preset) the diameter is measured from the frames by the
 detector (`estimate_diameter`); pass `cell_diameter=` when that fails, e.g. on a sparse field.
 `track_video(demo, frames, points=P, cell_diameter=d)` tracks only the cells clicked in `P`;
 with `detect=True` (and a text prompt) it also tracks the cells that the text prompt finds.
@@ -20,7 +22,6 @@ functions are imported lazily, so that `import cellsam3.video` needs no GPU stac
 
 from cellsam3.video.config import (
     PRESETS,
-    LineageConfig,
     TrackingConfig,
     Weights,
     preset,
@@ -35,6 +36,7 @@ _LAZY = {
     "load_video_model": "cellsam3.video.api",
     "track_video": "cellsam3.video.api",
     "write_ctc": "cellsam3.video.api",
+    "objects_and_lineage": "cellsam3.video.pipeline",
     "estimate_diameter": "cellsam3.video.scale",
     "ScaleEstimate": "cellsam3.video.scale",
 }
@@ -61,10 +63,10 @@ __all__ = [
     "track_movie",
     "write_overlay",
     "write_labels_tif",
+    "objects_and_lineage",
     "estimate_diameter",
     "ScaleEstimate",
     "TrackingConfig",
-    "LineageConfig",
     "Weights",
     "PRESETS",
     "preset",

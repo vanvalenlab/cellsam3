@@ -12,14 +12,23 @@ MODEL_INPUT = 1008
 
 @dataclass(frozen=True)
 class Weights:
-    """Checkpoint files. All three are required to build the model."""
+    """Checkpoint files for the video tracking pipeline.
 
-    detector: str | None = (
-        None  # full detector state dict, loaded over the overlaid model
-    )
-    backbone: str | None = None  # cell backbone (and detector head) checkpoint
-    tracker: str | None = None  # SAM 3.1 multiplex tracker checkpoint
-    lineage: str | None = None  # optional lineage scorer; enables parent links
+    `detector` (`cellsam3_video.pt`) is required. When `detector`
+    is an assembled checkpoint holding both `detector.*` and `tracker.model.*`, `tracker` is
+    optional (`None` builds the architecture directly and loads `detector` strictly). `tracker`
+    (`sam3.1_multiplex.pt`) is required only when `detector` is a bare image-format checkpoint.
+    `lineage` (`cellsam3_lineage.pt`) enables parent links.
+    """
+
+    # assembled tracker-format state dict (keys `detector.*`, `tracker.model.*`), or bare
+    # image-format detector when `tracker` is also provided
+    detector: str | None = None
+    # optional image-format checkpoint overlaid first; the strict load of `detector`
+    # overwrites it, so it only sets the query count (default: from `detector`)
+    backbone: str | None = None
+    tracker: str | None = None  # optional stock SAM 3.1 multiplex tracker checkpoint
+    lineage: str | None = None  # optional division lineage bundle; enables parent links
 
 
 @dataclass(frozen=True)
@@ -57,9 +66,12 @@ class TrackingConfig:
     min_area_canvas: int = 40  # area floor after windows are merged
     bridge_max_gap: int = 8  # join track fragments separated by <= N frames
     bridge_max_move: float = 0.5  # cell diameters per frame of gap
+    # record the detector's kept detections of every frame (text path) in `Shard.dets`, for the
+    # detection maps of the object step; doubles the host label store, never changes the tracks
+    save_detections: bool = True
 
     # --- guards ------------------------------------------------------------------------
-    max_gpu_gib: float = 0.0  # 0 = 95% of the visible device
+    max_gpu_gib: float = 0.0  # 0 = 95% of available GPU capacity
     max_store_gib: float = 48.0  # host label-store budget
     limit_frames: int | None = None  # debug: track only the first N frames
     offload_video: bool = False
@@ -67,6 +79,11 @@ class TrackingConfig:
     # True: `run_sequence` fits the run to the GPU (chunks; see fit.py) and
     # retries a window that runs out of memory. False: a run over budget is refused instead.
     auto_fit: bool = True
+
+    # Optional frame microbatch for grounding and mask postprocessing within a pass.
+    frame_batch_size: int | None = field(default=None, kw_only=True)
+
+    preserve_conditioning: bool = field(default=False, kw_only=True)
 
     # --- provenance --------------------------------------------------------------------
     # fields set through `with_overrides`; the GPU fitter never changes them (fit.user_fields)
@@ -84,6 +101,10 @@ class TrackingConfig:
             raise ValueError(
                 "chunk_frames and chunk_when_capped are exclusive; set one to 0"
             )
+        if self.frame_batch_size is not None and (
+            type(self.frame_batch_size) is not int or self.frame_batch_size < 1
+        ):
+            raise ValueError("frame_batch_size must be a positive integer")
         if self.reseed_every < 0:
             raise ValueError("reseed_every must be >= 0 (0 disables the re-seed scan)")
         if self.prompt not in (None, "wholecell", "nuclear"):
@@ -106,33 +127,16 @@ class TrackingConfig:
         return replace(self, **applied, user_set=self.user_set | frozenset(applied))
 
 
-@dataclass(frozen=True)
-class LineageConfig:
-    """Parent-link step. Candidate parameters must match the lineage checkpoint."""
-
-    bias: float = -1.0  # decode bias applied to the scorer's event logits
-    cand: dict = field(
-        default_factory=lambda: dict(
-            K=8,
-            adj_diam=5.0,
-            gap=2,
-            max_pairs=28,
-            min_area=20.0,
-            orphan=False,
-            ambig_window=2,
-            oracle_slack=2,
-        )
-    )
-    min_cycle: int = 2  # minimum frames between two divisions of one mother
-    solver: str = "milp"  # "milp" or "greedy"
-    time_limit: float = 60.0  # seconds per MILP solve
-
-
 # Per-dataset settings for the 2D Cell Tracking Challenge sets: diameter in pixels, tracker
 # pool size and chunking. "std" sets use the capped-window re-track; the two brightfield sets
-# with thousands of frames chunk every window.
+# with thousands of frames chunk every window and offload video/state to host RAM.
 _STD = dict(max_num_objects=768, chunk_frames=0, chunk_when_capped=441, capped_pool=384)
-_BF = dict(max_num_objects=384, chunk_frames=441, chunk_when_capped=0)
+_BF_BASE = dict(
+    max_num_objects=768,
+    chunk_when_capped=0,
+    offload_video=True,
+    offload_state=True,
+)
 PRESETS: dict[str, dict] = {
     "Fluo-N2DL-HeLa": dict(diameter=23.3, **_STD),
     "Fluo-N2DH-SIM+": dict(diameter=47.0, **_STD),
@@ -141,9 +145,22 @@ PRESETS: dict[str, dict] = {
     "DIC-C2DH-HeLa": dict(diameter=123.6, **_STD),
     "Fluo-C2DL-MSC": dict(diameter=98.9, **_STD),
     "PhC-C2DH-U373": dict(diameter=48.3, **_STD),
-    "BF-C2DL-HSC": dict(diameter=18.3, **_BF),
-    "BF-C2DL-MuSC": dict(diameter=32.0, **_BF),
+    "BF-C2DL-HSC": dict(diameter=18.3, chunk_frames=294, **_BF_BASE),
+    "BF-C2DL-MuSC": dict(diameter=32.0, chunk_frames=100, **_BF_BASE),
 }
+
+#: Presets that the tracker runs with `df_no_det` (detection fusion on all-zero detection
+#: maps). It is a run setting of the object step, not a `TrackingConfig` field; see
+#: `df_no_det_for`.
+DF_NO_DET_PRESETS = frozenset({"BF-C2DL-HSC", "BF-C2DL-MuSC"})
+
+
+def df_no_det_for(name: str | None, df_no_det: bool | None = None) -> bool:
+    """The `df_no_det` of a run: `df_no_det` when given (the user's value wins), else True
+    for the presets in `DF_NO_DET_PRESETS` and False for any other name or None."""
+    if df_no_det is not None:
+        return bool(df_no_det)
+    return name in DF_NO_DET_PRESETS
 
 
 def preset(name: str) -> TrackingConfig:
@@ -168,9 +185,10 @@ def prompt_for(dataset_name: str) -> str:
 
 __all__ = [
     "TrackingConfig",
-    "LineageConfig",
     "Weights",
     "PRESETS",
+    "DF_NO_DET_PRESETS",
+    "df_no_det_for",
     "preset",
     "prompt_for",
     "TARGET_DIAM",

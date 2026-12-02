@@ -45,6 +45,7 @@ MASK_THRESHOLD = 0.5
 LOGIT_CLAMP = 10.0
 DEFAULT_HALO = 128
 DEFAULT_TILE_BATCH = 4
+_MASK_BATCH_SIZE = 16  # 62 MiB per full-resolution float32 buffer at 1008 x 1008
 CLAHE_CLIP_LIMIT = 2.0
 CLAHE_TILE_GRID = (64, 64)
 ZOOM_RANGE = (0.1, 8.0)
@@ -98,15 +99,18 @@ def _apply_fused_mlp_dtype() -> None:
     vitdet = importlib.import_module("sam3.model.vitdet")
     if getattr(fused, "_cellsam3_dtype_patched", False):
         return
-    original = fused.addmm_act
 
-    def addmm_act_dtype_safe(activation, linear, mat1):
-        out = original(activation, linear, mat1)
-        return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
+    def _wrap_dtype_safe(fn):
+        def addmm_act_dtype_safe(activation, linear, mat1):
+            out = fn(activation, linear, mat1)
+            return out.to(mat1.dtype) if out.dtype != mat1.dtype else out
 
-    fused.addmm_act = addmm_act_dtype_safe
-    # vitdet imported the name directly, so rebinding the module attribute is not enough.
-    vitdet.addmm_act = addmm_act_dtype_safe
+        return addmm_act_dtype_safe
+
+    fused.addmm_act = _wrap_dtype_safe(fused.addmm_act)
+    # vitdet imported the name directly (and may already hold the video grad-fallback wrapper),
+    # so wrap its current binding independently rather than overwriting it with fused.addmm_act.
+    vitdet.addmm_act = _wrap_dtype_safe(vitdet.addmm_act)
     fused._cellsam3_dtype_patched = True
 
 
@@ -141,6 +145,34 @@ def _extract_state_dict(checkpoint: dict) -> dict:
     return sd
 
 
+def tracker_to_image_state_dict(state_dict: dict) -> dict:
+    """Map a tracker-format state dict to image-model keys; return others unchanged.
+
+    A tracker-format checkpoint (the detector slot of the video model, e.g.
+    ``cellsam3_video.pt``) holds the detector under ``detector.*`` and the tracker
+    under ``tracker.*``. This is the inverse of ``cellsam3.video.model._ROUTES``: each
+    ``detector.<root>...`` key whose root is routed there becomes ``<root>...``. All other
+    keys (the tracker) are dropped. A state dict without ``detector.*`` keys is returned as is.
+    """
+    from cellsam3.video.model import _ROUTES
+
+    if not any(k.startswith("detector.") for k in state_dict):
+        return state_dict
+    routes = [(dst + src, src) for src, _group, dst in _ROUTES]
+    out = {}
+    for k, v in state_dict.items():
+        for tracker_prefix, image_prefix in routes:
+            if k.startswith(tracker_prefix):
+                out[image_prefix + k[len(tracker_prefix) :]] = v
+                break
+    logger.info(
+        "tracker-format checkpoint: %d detector tensors mapped, %d other tensors dropped",
+        len(out),
+        len(state_dict) - len(out),
+    )
+    return out
+
+
 def _query_count(state_dict: dict, default: int = 200) -> int:
     w = state_dict.get("transformer.decoder.query_embed.weight")
     return int(w.shape[0]) if w is not None else default
@@ -162,19 +194,87 @@ def _resize_queries(model, num_queries: int) -> None:
         decoder.num_o2m_queries = num_queries
 
 
+def _is_sam31_state_dict(state_dict: dict) -> bool:
+    """True when ``state_dict`` carries SAM 3.1's Tri-neck weights rather than SAM 3's Dual neck."""
+    return any(
+        "propagation_convs" in k or "interactive_convs" in k for k in state_dict
+    )
+
+
+def _remap_interactive(backbone) -> None:
+    """Route ``sam2_backbone_out`` to the ``interactive`` feature stream on a Tri-neck backbone."""
+    orig = backbone.forward_image
+
+    def forward_image(*args, **kwargs):
+        out = orig(*args, **kwargs)
+        if isinstance(out, dict):
+            inter = out.get("interactive")
+            if inter is not None:
+                out["sam2_backbone_out"] = {
+                    "vision_features": inter["vision_features"],
+                    "vision_mask": inter["vision_mask"],
+                    "vision_pos_enc": inter["vision_pos_enc"],
+                    "backbone_fpn": inter["backbone_fpn"],
+                }
+        return out
+
+    backbone.forward_image = forward_image
+
+
+def _build_tri_image_model(
+    bpe_path: Optional[str] = None,
+    interactive: bool = False,
+):
+    """Build a single-image detector on SAM 3.1's Tri neck (``SAM3VLBackboneTri``)."""
+    import sam3.model_builder as mb
+    from sam3.model.vl_combiner import SAM3VLBackboneTri
+
+    from cellsam3 import _fa3
+
+    if bpe_path is None:
+        bpe_path = _default_bpe_path()
+
+    with _fa3.helper_patch_context():
+        tri_neck = mb._create_multiplex_tri_backbone(compile_mode=None)
+        text_encoder = mb._create_text_encoder(bpe_path)
+        backbone = SAM3VLBackboneTri(scalp=0, visual=tri_neck, text=text_encoder)
+        if interactive:
+            from sam3.model.sam1_task_predictor import SAM3InteractiveImagePredictor
+
+            inst_predictor = SAM3InteractiveImagePredictor(
+                mb.build_tracker(apply_temporal_disambiguation=False)
+            )
+            _remap_interactive(backbone)
+        else:
+            inst_predictor = None
+        model = mb._create_sam3_model(
+            backbone,
+            mb._create_sam3_transformer(),
+            mb._create_geometry_encoder(),
+            mb._create_segmentation_head(compile_mode=None),
+            mb._create_dot_product_scoring(),
+            inst_predictor,
+            True,
+        )
+    return model
+
+
 def load_model(
-    checkpoint: Union[str, os.PathLike],
+    checkpoint: Optional[Union[str, os.PathLike]] = "image",
     device: str = "cuda",
     patches: Iterable = DEFAULT_PATCHES,
     num_queries: Optional[int] = None,
     sam3_path: Optional[Union[str, os.PathLike]] = None,
     bpe_path: Optional[Union[str, os.PathLike]] = None,
+    interactive: bool = False,
 ):
-    """Build the SAM 3 image model and load CellSAM3 weights into it.
+    """Build the SAM 3 / SAM 3.1 image model and load CellSAM3 weights into it.
 
     Args:
-        checkpoint: Path to a ``.pt`` file with a ``model_state_dict`` entry or a bare
-            state dict.
+        checkpoint: Local ``.pt`` path, ``hf://`` URI, URL, or manifest alias
+            (``"image"`` = ``cellsam3.pt``, ``"video"`` = ``cellsam3_video.pt``), in
+            image-model format or assembled tracker format (``detector.*`` keys; see
+            ``tracker_to_image_state_dict``).
         device: Torch device for the model.
         patches: Runtime patches, applied before the model is built. ``"fa3"`` enables
             FlashAttention 3 and skips itself on GPUs older than sm_90.
@@ -182,33 +282,43 @@ def load_model(
         num_queries: Decoder query count. Read from the checkpoint when None.
         sam3_path: Directory of a SAM 3 source checkout to add to ``sys.path``.
         bpe_path: Tokenizer vocabulary file.
+        interactive: Attach the click/box interactive predictor head.
 
     Returns:
         The model in eval mode on ``device``.
     """
     import torch
 
+    from cellsam3._weights import resolve_weights
+
     _add_sam3_path(sam3_path)
     apply_patches(patches)
-    from sam3.model_builder import build_sam3_image_model
 
-    ckpt = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
-    state_dict = _extract_state_dict(ckpt)
+    ckpt_path = resolve_weights(checkpoint, kind="image")
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    state_dict = tracker_to_image_state_dict(_extract_state_dict(ckpt))
     nq = num_queries or _query_count(state_dict)
 
-    model = build_sam3_image_model(
-        bpe_path=_default_bpe_path(bpe_path),
-        device="cpu",
-        eval_mode=True,
-        load_from_HF=False,
-        enable_segmentation=True,
-    )
+    resolved_bpe = _default_bpe_path(bpe_path)
+    if _is_sam31_state_dict(state_dict):
+        model = _build_tri_image_model(bpe_path=resolved_bpe, interactive=interactive)
+    else:
+        from sam3.model_builder import build_sam3_image_model
+
+        model = build_sam3_image_model(
+            bpe_path=resolved_bpe,
+            device="cpu",
+            eval_mode=True,
+            load_from_HF=False,
+            enable_segmentation=True,
+            enable_inst_interactivity=interactive,
+        )
     _resize_queries(model, nq)
 
     result = model.load_state_dict(state_dict, strict=False)
     n_loaded = len(state_dict) - len(result.unexpected_keys)
     if n_loaded == 0:
-        raise RuntimeError(f"no checkpoint tensor matched the model: {checkpoint}")
+        raise RuntimeError(f"no checkpoint tensor matched the model: {ckpt_path}")
     if result.missing_keys:
         logger.warning(
             "%d model tensors are absent from the checkpoint", len(result.missing_keys)
@@ -432,7 +542,7 @@ def make_predict_fn(
     absent and non-finite mask logits are set to zero.
 
     Each image gets its own forward pass. SAM 3's forward is not independent across a batch:
-    on four different 1008 px tiles of one real image (soup_15_34.pt), one batched pass moved
+    on four different 1008 px tiles of one real image, one batched pass moved
     single query scores by up to 0.62 against four single passes, and the tiled label map
     agreed with the public-release ``segment_large`` (which runs one tile at a time) only to
     F1 0.980. With one image per pass it is identical.
@@ -440,51 +550,45 @@ def make_predict_fn(
     import torch
     import torch.nn.functional as F
 
+    def predict_tile(image, text_prompt):
+        size = tuple(image.shape[-2:])
+        x = (image.to(device).float() - 0.5) / 0.5
+        ctx = (
+            torch.autocast(device_type=torch.device(device).type, dtype=torch.bfloat16)
+            if amp
+            else contextlib.nullcontext()
+        )
+        with ctx:
+            class_logits, mask_logits = _run_model(model, x, text_prompt, device)
+        if mask_logits is None:
+            return np.empty((0,) + size, bool), np.empty(0, np.float32)
+        cl = torch.nan_to_num(
+            class_logits[0].float(),
+            nan=-LOGIT_CLAMP,
+            posinf=LOGIT_CLAMP,
+            neginf=-LOGIT_CLAMP,
+        )
+        scores = cl.clamp(-LOGIT_CLAMP, LOGIT_CLAMP).sigmoid().max(dim=-1)[0]
+        keep = torch.nonzero(scores >= score_threshold).flatten()
+        keep = keep[torch.argsort(scores[keep], descending=True)]
+
+        # Preserve global score order for painting. Only a bounded group of masks
+        # is upsampled on the GPU, including on dense tiles with all queries kept.
+        masks = np.empty((keep.numel(),) + size, dtype=bool)
+        for start in range(0, keep.numel(), _MASK_BATCH_SIZE):
+            rows = slice(start, start + _MASK_BATCH_SIZE)
+            ml = torch.nan_to_num(mask_logits[0][keep[rows]].float(), nan=0.0)
+            ml = ml.clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
+            if ml.shape[-2:] != size:
+                ml = F.interpolate(
+                    ml[None], size=size, mode="bilinear", align_corners=False
+                )[0]
+            masks[rows] = (ml.sigmoid() > mask_threshold).cpu().numpy()
+        return masks, scores[keep].cpu().numpy()
+
+    @torch.no_grad()
     def predict_fn(images, text_prompt):
-        size = tuple(images.shape[-2:])
-        x = (images.to(device).float() - 0.5) / 0.5
-        with torch.no_grad():
-            ctx = (
-                torch.autocast(
-                    device_type=torch.device(device).type, dtype=torch.bfloat16
-                )
-                if amp
-                else contextlib.nullcontext()
-            )
-            results = []
-            for i in range(x.shape[0]):
-                with ctx:
-                    class_logits, mask_logits = _run_model(
-                        model, x[i : i + 1], text_prompt, device
-                    )
-                if mask_logits is None:
-                    results.append(
-                        (np.zeros((0,) + size, bool), np.zeros(0, np.float32))
-                    )
-                    continue
-                cl = torch.nan_to_num(
-                    class_logits[0].float(),
-                    nan=-LOGIT_CLAMP,
-                    posinf=LOGIT_CLAMP,
-                    neginf=-LOGIT_CLAMP,
-                )
-                scores = cl.clamp(-LOGIT_CLAMP, LOGIT_CLAMP).sigmoid().max(dim=-1)[0]
-                keep = torch.nonzero(scores >= score_threshold).flatten()
-                if keep.numel() == 0:
-                    results.append(
-                        (np.zeros((0,) + size, bool), np.zeros(0, np.float32))
-                    )
-                    continue
-                keep = keep[torch.argsort(scores[keep], descending=True)]
-                ml = torch.nan_to_num(mask_logits[0][keep].float(), nan=0.0)
-                ml = ml.clamp(-LOGIT_CLAMP, LOGIT_CLAMP)
-                if ml.shape[-2:] != size:
-                    ml = F.interpolate(
-                        ml[None], size=size, mode="bilinear", align_corners=False
-                    )[0]
-                masks = (ml.sigmoid() > mask_threshold).cpu().numpy()
-                results.append((masks, scores[keep].cpu().numpy()))
-        return results
+        return [predict_tile(image.unsqueeze(0), text_prompt) for image in images]
 
     return predict_fn
 

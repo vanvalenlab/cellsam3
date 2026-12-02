@@ -1,53 +1,66 @@
 {
-  "source_repo": "vanvalenlab/cellsam3-training",
-  "source_commit": "ee6072d3",
-  "ported_on": "2026-10-07",
+  "system": "Cell segmentation, tracking and division lineage",
   "weights_included": false,
-  "license_note": "Weights derive from Meta SAM 3; its license terms apply.",
+  "hf_repo": "vanvalenlab/cellsam3",
+  "license_note": "Weights derive from Meta SAM 3 / SAM 3.1; Meta's SAM License (licenses/SAM_LICENSE.txt) applies alongside the repository license.",
   "checkpoints": {
-    "tracker": {
-      "file": "ckpt_final_step03500.pt",
-      "bytes": 3681350925,
-      "sha256": "6e1c9d20549ec55796bcf8b51ebee2c6ab8c78961c5b4707d660186c7d459e84",
-      "note": "Final-tier run (train+validation, 12,248 clips), step 3500, includes tracker.model.* weights. Passed as `--weights` to `track`.",
+    "image": {
+      "file": "cellsam3.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "format": "image (SAM 3.1 Tri neck, 1024 queries)",
+      "bytes": 3489209613,
+      "sha256": "5f35f2db027ba00b0976fdc08979f4bcd1d792aa826f2d8c91fc1a97c151017f",
+      "sha256_prefix": "5f35f2db",
+      "sha256_suffix": "151017f",
+      "note": "Primary 55-dataset 2D cell segmentation model (CellSAM 3.1). Default checkpoint for `load_model()` and `cellsam3 segment`.",
       "used_by": [
-        "track"
+        "segment"
       ],
-      "load_video_model_kwarg": "detector"
+      "load_model_arg": "checkpoint"
     },
-    "detector": {
-      "file": "soup_15_34.pt",
-      "bytes": 3489203611,
-      "sha256": "a3f0443cd9f0af5c1349a84b07fe84ba4fdce0d4c31ed60abf7f5d0a9725a6a8",
-      "note": "Weight average of epochs 15-34. Passed as `--backbone-ckpt` to `track` and `--checkpoint` to `segment`.",
+    "weights": {
+      "file": "cellsam3_video.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "format": "tracker (assembled keys detector.* and tracker.model.*)",
+      "bytes": 3681325685,
+      "sha256": "e280d8aba5c79e2a91aaa67c4890ad6b179e4916f5b764fe98be547e17e79592",
+      "sha256_prefix": "e280d8ab",
+      "sha256_suffix": "e79592",
+      "note": "Combined detector and tracker. Default checkpoint for video tracking.",
       "used_by": [
-        "segment",
-        "track"
+        "track",
+        "segment"
       ],
-      "load_video_model_kwarg": "backbone",
-      "load_model_arg": "path"
-    },
-    "sam3_multiplex": {
-      "file": "sam3.1_multiplex.pt",
-      "source": "huggingface.co/facebook/sam3.1 (gated; accept Meta's license)",
-      "sha256": null,
-      "note": "Stock SAM 3.1 multiplex checkpoint. Passed as `--tracker-ckpt` to `track`.",
-      "used_by": [
-        "track"
-      ],
-      "load_video_model_kwarg": "tracker"
+      "load_video_model_kwarg": "weights",
+      "load_model_arg": "checkpoint"
     },
     "lineage": {
-      "file": "final_transformer/ckpt.pt",
-      "bias": -1.0,
-      "version": "v3 fold F",
-      "sha256": null,
-      "note": "Optional. Without it every track has parent 0.",
+      "file": "cellsam3_lineage.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "kind": "p4_vis_dag_milp_bundle",
+      "params_key": "a33373fa51cb",
+      "config": "lineage_p5.json",
+      "bias_split": 0.0,
+      "bias_clump": 0.0,
+      "version": "15-member ensemble (5 folds x 3 seeds)",
+      "bytes": 107243904,
+      "sha256": "904140d4ee5c946ba15b782e616a5caf0b27b565a26cfcf135fd143b1623a363",
+      "note": "Optional ensemble for assigning parent tracks at cell divisions.",
       "used_by": [
         "track"
       ],
       "load_video_model_kwarg": "lineage"
+    },
+    "sam3_multiplex": {
+      "file": "sam3.1_multiplex.pt",
+      "source": "huggingface.co/facebook/sam3.1 (gated; optional)",
+      "bytes": 3502755717,
+      "sha256": "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6",
+      "note": "Optional tracker for use with a separate image-format detector.",
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "tracker"
     }
-  },
-  "naming_note": "Manifest keys name the training role; load_video_model kwargs name the slot in the deployed graph. They differ: see load_video_model_kwarg."
+  }
 }

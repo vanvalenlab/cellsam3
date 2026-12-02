@@ -52,14 +52,8 @@ from pathlib import Path
 
 import numpy as np
 
-RAW = Path(
-    "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death"
-)
-#: The gate reference: the 2026-10-06 run's refine fixed point BEFORE its density polish (the
-#: last `refine side=... d_native=...` line before the first `polish` line of
-#: `$MYOUT/_adhoc/msk_20260911/logs/msk0911_4042994_<0-6>.out`, training repo bb776e4). The
-#: approved spec ports the estimator without the polish (training log 40 adopted no-polish
-#: later that day, commit 0b17a31: the polish mis-scales sparse fields).
+RAW = Path("datasets/macrophages")
+# Reference diameters before density refinement.
 REFERENCE = {
     "3t3_death_1/fov1": 117.8,
     "3t3_death_1/fov2": 125.4,
@@ -69,8 +63,7 @@ REFERENCE = {
     "no_death/fov1": 103.7,
     "no_death/fov2": 117.2,
 }
-#: The diameters that 2026-10-06 run tracked at, after the polish (`_adhoc/msk_20260911/
-#: REPORT.md` section 4). Informational only: the package has no polish.
+# Historical diameters after density refinement.
 RECORDED_POLISHED = {
     "3t3_death_1/fov1": 99.2,
     "3t3_death_1/fov2": 108.9,
@@ -80,9 +73,7 @@ RECORDED_POLISHED = {
     "no_death/fov1": 97.2,
     "no_death/fov2": 117.2,
 }
-PROD_LOGS = Path(
-    "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/_adhoc/msk_20260911/logs"
-)
+PROD_LOGS = Path("reference/logs")
 DIAM_TOL = 0.10
 IOU_GATE = 0.95
 TRACK_TOL = 0.05
@@ -526,6 +517,18 @@ def cmd_parity(a) -> int:
     n_pairs = sum(pair_count.values())
     identity = sum(max(v) for v in dom.values()) / n_pairs if n_pairs else None
     n_tn, n_tp = len(new["tracks"]), len(prod["tracks"])
+    new_parents = {(int(c), int(p)) for c, _, _, p in new["tracks"] if p != "0"}
+    prod_parents = {(int(c), int(p)) for c, _, _, p in prod["tracks"] if p != "0"}
+    # Pair each track to at most one reference ID using matched-frame support.
+    # Keep unmapped parent links in the precision/recall denominators.
+    id_map, used_ref = {}, set()
+    for (c, r), _ in sorted(pair_count.items(), key=lambda item: (-item[1], item[0])):
+        if c not in id_map and r not in used_ref:
+            id_map[c] = r
+            used_ref.add(r)
+    matched_parents = sum(
+        (id_map.get(c), id_map.get(p)) in prod_parents for c, p in new_parents
+    )
     mean_matched = float(np.mean(all_ious)) if all_ious else 0.0
     denom = len(all_ious) + un_new + un_prod
     track_rel = (n_tn - n_tp) / n_tp if n_tp else None
@@ -546,6 +549,16 @@ def cmd_parity(a) -> int:
         unmatched_prod=int(un_prod),
         n_tracks_new=n_tn,
         n_tracks_prod=n_tp,
+        n_parent_links_new=len(new_parents),
+        n_parent_links_prod=len(prod_parents),
+        parent_links_identical_by_id=new_parents == prod_parents,
+        matched_parent_links=matched_parents,
+        parent_link_precision=matched_parents / len(new_parents)
+        if new_parents
+        else None,
+        parent_link_recall=matched_parents / len(prod_parents)
+        if prod_parents
+        else None,
         track_count_rel_diff=None if track_rel is None else round(track_rel, 4),
         n_labels_new=len(labels_new),
         n_labels_prod=len(labels_prod),
@@ -578,9 +591,9 @@ def main(argv=None) -> int:
     sp = ap.add_subparsers(dest="cmd", required=True)
     d = sp.add_parser("diameters", help="(a) estimate_diameter on the seven MSK movies")
     d.add_argument("--out", required=True, help="diameters.json to write")
-    d.add_argument("--weights", required=True)
-    d.add_argument("--backbone-ckpt", required=True)
-    d.add_argument("--tracker-ckpt", required=True)
+    d.add_argument("--weights", default="video")
+    d.add_argument("--backbone-ckpt", default=None)
+    d.add_argument("--tracker-ckpt", default=None)
     d.add_argument("--prompt", default="wholecell")
     d.add_argument(
         "--movies", nargs="*", default=None, help=f"default: {' '.join(REFERENCE)}"

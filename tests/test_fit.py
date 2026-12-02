@@ -233,7 +233,7 @@ def test_run_sequence_reports_fit(frames, capsys):
     json.dumps(fit)
     # the run used the fitted config: chunks of 16, the pool unchanged
     assert demo.seen_pool == 768 and demo.max_num_objects == 768
-    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 16), (16, 14)]
+    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 16), (0, 14)]
     assert len(rows) == 3
     out = capsys.readouterr().out
     assert "fit: chunk_frames 0 -> 16 (est " in out
@@ -363,8 +363,8 @@ def test_cli_lets_a_host_memory_error_through(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "n_oom, retries, passes",
     [
-        (1, [15], [(0, 15), (15, 15)]),
-        (2, [15, 8], [(0, 8), (8, 8), (16, 8), (24, 6)]),
+        (1, [15], [(0, 15), (0, 15)]),
+        (2, [15, 8], [(0, 8), (0, 8), (0, 8), (0, 6)]),
         (3, [15, 8], None),
     ],
 )
@@ -463,3 +463,19 @@ def test_run_sequence_recovers_from_a_window_oom(frames):
             "nuclear",
             verbose=False,
         )
+
+
+def test_shared_gpu_budget_includes_own_reserved_memory(monkeypatch):
+    import torch
+
+    gib = 2**30
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+
+    def mem_info(device):
+        assert device == 1
+        return 8 * gib, 24 * gib
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", mem_info)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 4 * gib)
+    assert fit.gpu_budget_gib(TrackingConfig()) == pytest.approx(12 * 0.95)

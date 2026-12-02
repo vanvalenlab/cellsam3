@@ -183,9 +183,10 @@ def _open_series(series):
     except (OSError, ValueError):  # data that cannot be mapped: zarr, else read whole
         try:
             import zarr
-        except ImportError:
+
+            return zarr.open(series.aszarr(), mode="r")
+        except (ImportError, TypeError, ValueError):
             return series.asarray()
-        return zarr.open(series.aszarr(), mode="r")
 
 
 def _read_tiff(path: Path, channel: int | None, time_axis: str | None, verbose: bool):

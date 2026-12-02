@@ -11,7 +11,7 @@ import test_tracking_fakes as fk
 import tifffile
 from test_tracking_fakes import ImageDemo
 
-from cellsam3.video import LineageConfig, TrackingConfig, Weights, fit, track_video
+from cellsam3.video import TrackingConfig, Weights, fit, track_video
 from cellsam3.video.frames import preprocess_grays, to_gray01
 from cellsam3.video.run import track
 from cellsam3.video.sequence import (
@@ -264,7 +264,7 @@ def test_chunk_frames_mode(frames):
     demo = ImageDemo()
     cfg = TrackingConfig(**CFG, chunk_frames=12)
     _, rows, _ = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
-    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 12), (12, 12), (24, 6)]
+    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 12), (0, 12), (0, 6)]
     rows = [tuple(r) for r in rows.tolist()]
     # identities survive the seams, so still three tracks
     assert sorted((b, e) for _, b, e, _ in rows) == [(0, 29), (0, 29), (15, 29)]
@@ -311,7 +311,6 @@ def test_report_is_json_serialisable(frames):
         ImageDemo(), frames, TrackingConfig(**CFG), "nuclear", verbose=False
     )
     json.dumps(rep, default=str)
-    assert LineageConfig().bias == -1.0
 
 
 # ------------------------------------------------------------------ array API -------------
@@ -404,3 +403,176 @@ def test_track_video_runs_at_the_config_pool_and_restores_the_model(seq):
         demo, frames, config=TrackingConfig(**CFG, max_num_objects=384), verbose=False
     )
     assert demo.seen_pool == 384 and demo.max_num_objects == 768
+
+
+# ------------------------------------------- frame order, df_no_det default, object failure --
+def test_unpadded_frame_names_are_refused_before_the_model(tmp_path):
+    # t1, t10, t2 in name order (the tracker's) is not the time order t1, t2, t10
+    d = tmp_path / "DS" / "01"
+    d.mkdir(parents=True)
+    for n, f in zip((1, 2, 10), fk.blob_frames(3)):
+        tifffile.imwrite(d / f"t{n}.tif", f)
+    with pytest.raises(ValueError, match=r"t10\.tif before t2\.tif"):
+        # demo=None: the check comes before the model build, so no model is needed
+        track(d, tmp_path / "o", Weights(), TrackingConfig(**CFG), verbose=False)
+
+
+def test_the_tracker_and_the_object_step_read_one_list_of_files(tmp_path, monkeypatch):
+    import cellsam3.video.api as api
+
+    d = tmp_path / "DS" / "01"
+    d.mkdir(parents=True)
+    imgs = fk.blob_frames(5)
+    for n, f in zip((1, 2, 3, 7, 12), imgs):  # padded, with gaps
+        tifffile.imwrite(d / f"t{n:03d}.tif", f)
+    seen = {}
+    real = api._track
+
+    def spy(demo, prepared, raw, *a, **kw):
+        seen["n_prepared"] = len(prepared)
+        seen["raw"] = [raw[t] for t in range(len(raw))]
+        return real(demo, prepared, raw, *a, **kw)
+
+    monkeypatch.setattr(api, "_track", spy)
+    cfg = TrackingConfig(**CFG, limit_frames=4)
+    track(d, tmp_path / "o", Weights(), cfg, demo=ImageDemo(), verbose=False)
+    assert seen["n_prepared"] == len(seen["raw"]) == 4
+    for t in range(4):
+        np.testing.assert_array_equal(seen["raw"][t], imgs[t].astype(np.float32))
+
+
+def _spy_df_no_det(monkeypatch):
+    import cellsam3.video.api as api
+
+    seen = []
+    real = api._track
+
+    def spy(*a, **kw):
+        seen.append(kw["df_no_det"])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(api, "_track", spy)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "name, given, expected",
+    [
+        ("BF-C2DL-HSC", None, True),
+        ("BF-C2DL-MuSC", None, True),
+        ("BF-C2DL-HSC", False, False),
+        ("Fluo-N2DL-HeLa", None, False),
+        ("Fluo-N2DL-HeLa", True, True),
+    ],
+)
+def test_df_no_det_follows_the_preset_unless_given(
+    tmp_path, monkeypatch, name, given, expected
+):
+    seen = _spy_df_no_det(monkeypatch)
+    frames = np.stack(fk.blob_frames(4))
+    kw = {} if given is None else {"df_no_det": given}
+    r = track_video(
+        ImageDemo(), frames, preset=name, cell_diameter=12.0, verbose=False,
+        chunk_frames=0, chunk_when_capped=0, reseed_every=0, **kw,
+    )  # fmt: skip
+    assert seen[-1] is expected
+    assert r.report["objects"]["df_no_det"] is expected
+    # the folder runner: the dataset name (here from the folder layout) gives the default
+    d = tmp_path / name / "01"
+    fk.write_sequence(d, fk.blob_frames(4))
+    cfg = TrackingConfig(diameter=12.0, chunk_when_capped=0, reseed_every=0)
+    track(d, tmp_path / "o", Weights(), cfg, demo=ImageDemo(), verbose=False, **kw)
+    assert seen[-1] is expected
+
+
+def test_track_movie_has_no_preset_so_df_no_det_is_off(tmp_path, monkeypatch):
+    from cellsam3.video.run import track_movie
+
+    seen = _spy_df_no_det(monkeypatch)
+    movie = tmp_path / "m.tif"
+    tifffile.imwrite(movie, np.stack(fk.blob_frames(6)))
+    track_movie(
+        movie, tmp_path / "out", Weights(), TrackingConfig(**CFG), demo=ImageDemo(),
+        verbose=False,
+    )  # fmt: skip
+    assert seen == [False]
+
+
+def test_an_object_step_error_keeps_the_tracker_labels(tmp_path, monkeypatch, capsys):
+    from test_v6_detections import DetDemo
+
+    from cellsam3.video import objects as ob
+
+    frames = np.stack(fk.blob_frames(8))
+    cfg = TrackingConfig(**CFG)
+    trk = track_video(DetDemo(), frames, config=cfg, objects=False, verbose=False)
+
+    def boom(*a, **k):
+        raise RuntimeError("plain DF broke")
+
+    monkeypatch.setattr(ob, "plain_df", boom)
+    r = track_video(DetDemo(), frames, config=cfg, verbose=False)
+    o = r.report["objects"]
+    assert o["mode"] == "failed" and o["stage"] == "plain_df"
+    assert o["error"] == "RuntimeError: plain DF broke"
+    np.testing.assert_array_equal(r.labels, trk.labels)
+    np.testing.assert_array_equal(r.rows, trk.rows)
+    assert "WARNING: object step failed at stage 'plain_df'" in capsys.readouterr().out
+    json.dumps(r.report, default=str)
+    with pytest.raises(RuntimeError, match="plain DF broke"):
+        track_video(DetDemo(), frames, config=cfg, verbose=False, strict_objects=True)
+    # the folder runner writes the tracker RES and returns the report with the failure
+    d = tmp_path / "DS" / "01"
+    fk.write_sequence(d, fk.blob_frames(8))
+    out = tmp_path / "RES"
+    rep = track(d, out, Weights(), cfg, demo=DetDemo(), verbose=False)
+    assert rep["objects"]["mode"] == "failed"
+    rows, masks = parse(out)
+    np.testing.assert_array_equal(np.stack(masks), trk.labels)
+    assert rows == [tuple(x) for x in trk.rows.tolist()]
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_track_video_reports_no_points_on_nonempty_frames(recover):
+    # Both cells stay visible. Inject the multiplex propagation error independently
+    # of the image content, either once or on every remaining re-seeding attempt.
+    class Demo(ImageDemo):
+        def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
+            if not recover and start_frame_idx >= 3:
+                raise RuntimeError("No points are provided; please add points first")
+            return super().propagate_in_video(
+                state, start_frame_idx, max_frame_num_to_track
+            )
+
+    result = track_video(
+        Demo(lose_at={3}),
+        fk.blob_frames(8),
+        config=TrackingConfig(**CFG, bridge_max_gap=0),
+        objects=False,
+        verbose=False,
+    )
+    assert result.labels[:3, 90, 90].all()
+    assert result.report["restarts_total"] == int(recover)
+    if recover:
+        assert result.report["windows_truncated"] == []
+        assert result.labels[3:, 90, 90].all()
+        assert result.labels[2, 90, 90] != result.labels[3, 90, 90]
+    else:
+        assert result.report["windows_truncated"] == [{"index": 0, "after_frame": 2}]
+        assert not result.labels[3:].any()
+
+
+def test_other_multiplex_propagation_errors_surface():
+    class BrokenDemo(ImageDemo):
+        def propagate_in_video(self, *args, **kwargs):
+            yield next(super().propagate_in_video(*args, **kwargs))
+            raise RuntimeError("unexpected tracker failure")
+
+    with pytest.raises(RuntimeError, match="unexpected tracker failure"):
+        track_video(
+            BrokenDemo(),
+            fk.blob_frames(4),
+            config=TrackingConfig(**CFG),
+            objects=False,
+            verbose=False,
+        )

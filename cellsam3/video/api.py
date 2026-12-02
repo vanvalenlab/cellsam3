@@ -2,21 +2,36 @@
 
     from cellsam3.video import load_video_model, track_video, write_ctc
 
-    demo = load_video_model(detector="ckpt_final_step03500.pt", backbone="soup_15_34.pt",
-                            tracker="sam3.1_multiplex.pt", lineage="lineage.pt")  # optional
-    result = track_video(demo, frames, text_prompt="nuclear")  # diameter estimated
+    demo = load_video_model(weights="video", lineage="lineage")  # or local .pt paths
+    result = track_video(demo, frames, text_prompt="nuclear")    # diameter estimated
     result.labels   # (T, H, W) int32, ids persistent over time
     write_ctc(result, "01_RES")
+
+`track_video` runs four stages:
+
+1. tracking: the windowed SAM 3.1 tracker, which also records the detector's kept detections
+   of every frame (`TrackingConfig.save_detections`);
+2. objects: one detection map per frame (`detections.detection_maps`), terminal-frame
+   admission and plain detection fusion (DF) (`cellsam3.video.objects`);
+3. lineage: division inference on the admitted (term) stack: candidates, the 15-member bundle,
+   the greedy decode (`cellsam3.video.lineage`);
+4. output: the hybrid of the DF objects and the term objects at the division sites, checked
+   with the CTC rules (`objects.validate_ctc`).
+
+`pipeline.objects_and_lineage` runs stages 2-4. `objects=False` returns the tracker labels
+(stage 1 only, every parent 0). Without a lineage bundle the output is the plain DF objects,
+every parent 0 (stage 3 and the hybrid do not run).
 
 Without `cell_diameter` (or a preset) the diameter is measured from the frames by the same
 detector that tracks (`scale.estimate_diameter`); `cell_diameter=30` skips that step.
 `track_video(demo, frames, points=P, cell_diameter=30)` tracks only the cells clicked in `P`;
 `result.prompt_labels` maps each clicked cell to its labels. `detect=True` (with a text prompt)
-tracks every cell the text prompt finds, plus the clicked cells.
+tracks every cell the text prompt finds, plus the clicked cells. The click-point runs (with or
+without `detect`) skip stages 2-4: their output is the tracker labels.
 
-The lineage checkpoint passed to `load_video_model` is kept on the returned model as the
-attribute `lineage_ckpt` (None = no parent links); `track_video(..., lineage=...)` overrides
-it for one call. The model and SAM 3 are imported only when a function needs them.
+The lineage bundle passed to `load_video_model` is kept on the returned model as the
+attribute `lineage_ckpt` (None = no lineage); `track_video(..., lineage=...)` overrides it for
+one call. The model and SAM 3 are imported only when a function needs them.
 """
 
 from __future__ import annotations
@@ -27,7 +42,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cellsam3.video.config import LineageConfig, TrackingConfig, Weights, preset
+from cellsam3.video.config import TrackingConfig, Weights, preset
 
 #: CTC masks are uint16, so a sequence can carry at most this many track labels.
 MAX_CTC_LABEL = int(np.iinfo(np.uint16).max)
@@ -77,26 +92,50 @@ class TrackedVideo:
 
 
 def load_video_model(
-    detector: str,
-    backbone: str,
-    tracker: str,
-    lineage: str | None = None,
+    weights: str | None = None,
+    tracker: str | None = None,
+    lineage: str | dict | None = None,
+    *,
+    backbone: str | None = None,
+    detector: str | None = None,
     max_num_objects: int = 768,
     use_fa3: bool = False,
 ):
     """Build the tracking model from its checkpoints (see `cellsam3.video.model.build_model`).
 
-    `lineage` is the optional lineage scorer checkpoint; it is stored on the returned model as
-    `lineage_ckpt`, and `track_video` then adds parent links. Requires SAM 3 and a CUDA GPU.
+    `weights` defaults to `"video"` (`cellsam3_video.pt` on `vanvalenlab/cellsam3`) when called
+    with no weight arguments; `detector=` is the old name of the same argument. Because
+    `cellsam3_video.pt` is an assembled checkpoint holding both
+    `detector.*` and `tracker.model.*`, `tracker` is optional (`None`). `tracker`
+    (`sam3.1_multiplex.pt`) is needed only when `weights` is a bare image-format detector.
+    `backbone` (optional) is an image-format cell checkpoint overlaid first; the strict load of
+    an assembled `weights` overwrites all of it. `lineage` is the optional division lineage bundle
+    (`"lineage"`, `cellsam3_lineage.pt`, `cellsam3_lineage.pt`, or a loaded bundle
+    dict); it is stored on the returned model as `lineage_ckpt`, and `track_video` then runs
+    the lineage stage. If `weights` embeds a `"lineage_bundle"` entry, it is used automatically
+    unless `lineage` overrides it. Requires SAM 3 and a CUDA GPU.
     """
     from cellsam3.video.model import build_model
 
+    if detector is not None:
+        if weights is not None and str(weights) != str(detector):
+            raise ValueError("pass weights= or its old name detector=, not both")
+        weights = detector
+    if weights is None:
+        if tracker is not None or backbone is not None:
+            raise ValueError("weights (the video or detector checkpoint) is required")
+        weights = "video"
+    if not weights:
+        raise ValueError("weights (the video or detector checkpoint) is required")
     demo = build_model(
-        Weights(detector=detector, backbone=backbone, tracker=tracker),
+        Weights(detector=weights, backbone=backbone, tracker=tracker),
         max_num_objects=max_num_objects,
         use_fa3=use_fa3,
     )
-    demo.lineage_ckpt = str(lineage) if lineage else None
+    if lineage is not None:
+        demo.lineage_ckpt = lineage if isinstance(lineage, dict) else (str(lineage) if lineage else None)
+    elif not hasattr(demo, "lineage_ckpt"):
+        demo.lineage_ckpt = None
     return demo
 
 
@@ -125,7 +164,10 @@ def track_video(
     text_prompt: str | None = None,
     config: TrackingConfig | None = None,
     lineage: str | None = None,
-    lineage_config: LineageConfig | None = None,
+    lineage_config=None,
+    objects: bool = True,
+    df_no_det: bool | None = None,
+    strict_objects: bool = False,
     points=None,
     detect: bool = False,
     verbose: bool = True,
@@ -147,8 +189,28 @@ def track_video(
     field), `ValueError` says what was searched and asks for `cell_diameter`; there is no
     default diameter, because a guessed scale produces masks that look like a result.
 
-    Parent links are added when `lineage` (a lineage scorer checkpoint) is given, else when
-    `demo.lineage_ckpt` is set (see `load_video_model`); `lineage_config` sets that step.
+    After tracking, `objects=True` (the default) runs the object stages
+    (`pipeline.objects_and_lineage`): the detection maps of the recorded detections, the
+    terminal-frame admission, the plain detection fusion (DF), the division lineage and the hybrid
+    output, checked with the CTC rules (a FATAL problem raises `RuntimeError`). The lineage
+    runs when `lineage` (a lineage bundle path) is given, else when `demo.lineage_ckpt` is set (see
+    `load_video_model`); without one the result is the plain DF objects with every parent 0.
+    `lineage_config` is the lineage config (a dict or a JSON path; None = the packaged
+    `lineage_p5.json`), whose candidate parameters must give the bundle's `params_key`.
+    `df_no_det=True` fuses with all-zero detection maps (plain DF and hybrid; the admission
+    and the lineage read the real maps), so no detection-only object enters the output (the
+    default setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
+    preset's setting: True for the presets in `config.DF_NO_DET_PRESETS`, else False; an
+    explicit True or False wins. `objects=False` returns the tracker labels,
+    every parent 0. The object stages need the recorded detections
+    (`config.save_detections`, the default); `objects=True` with it off raises `ValueError`.
+    `report["objects"]` holds the stages' record (no arrays). The raw frames that the stages
+    read are `frames` as float32 (a 3-D frame averaged over its last axis), not normalised.
+
+    An error in the object stages does not lose the tracking: a warning line names the stage
+    and the error, and the result is the tracker labels (every parent 0) with
+    `report["objects"] = {"mode": "failed", "stage": ..., "error": ...}`. `strict_objects=True`
+    raises the error instead.
 
     `points` are clicks: an `(N, 5)` array-like of `(cell, frame, y, x, label)`, or `(N, 4)`
     with label 1 (`cellsam3.read_points` reads them from a CSV file). `cell` is the user's id
@@ -167,11 +229,10 @@ def track_video(
     merged onto these labels (`merge.merge_click_volume`): a clicked cell replaces the text
     label that is the same cell (the masks agree, or one of its positive click points is on
     the text label), and a cell that the detector missed is added. No bridging runs after the
-    merge, so a text label that no clicked mask touches keeps its masks (before the lineage
-    step; lineage can cut tracks differently). The frames before a cell's first click come
-    from the text labels. A clicked cell keeps the earlier frames of the first text label
-    that it replaces, under its own id (adoption), when that text label ends before the
-    cell's first frame and no other clicked cell replaced it before
+    merge, so a text label that no clicked mask touches keeps its masks. The frames before a
+    cell's first click come from the text labels. A clicked cell keeps the earlier frames of
+    the first text label that it replaces, under its own id (adoption), when that text label
+    ends before the cell's first frame and no other clicked cell replaced it before
     (`report["prompts"]["per_cell"][cell]["adopted_text_track"]` gives the frames,
     `why_not_adopted` the reason when there are none, `clipped` the clips of the cell's mask
     on other cells). It needs the text prompt
@@ -179,13 +240,19 @@ def track_video(
     `report["prompts"]["merge"]` has the merge's counters and `report["prompts"]["text_write"]`
     the text tracking's assembly record. Without `points` it raises `ValueError`.
 
+    The click-point runs (`points`, with or without `detect`) skip the object stages and the
+    lineage: their result is the tracker labels, every parent 0, and `report["objects"]`
+    says so. The detection fusion replaces masks and renumbers every track, so the map from
+    a clicked cell to its labels (`prompt_labels`) has no defined value after it.
+
     The result holds the whole label volume in memory (T x H x W x 4 bytes, about 4 GB for
     1000 frames of 1024 x 1024). `detect=True` holds three such volumes at the merge: the text
     labels, the click labels and the result.
     """
-    from cellsam3.video.config import prompt_for
+    from cellsam3.video.config import df_no_det_for, prompt_for
     from cellsam3.video.frames import preprocess_grays, to_gray01
 
+    df_no_det = df_no_det_for(preset, df_no_det)
     if detect and points is None:
         raise ValueError(
             "detect=True needs points: it adds the clicked cells to the text-prompt result"
@@ -210,8 +277,13 @@ def track_video(
             raise ValueError("text_prompt ('wholecell' or 'nuclear') is required")
     else:
         prompt = cfg.prompt
+    _check_objects(cfg, objects, points)
+    ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
+    loaded_bundle = None
+    if bool(objects) and points is None:
+        loaded_bundle, lineage_config = _validate_lineage_inputs(ckpt, lineage_config)
     if not isinstance(frames, np.ndarray):
-        frames = list(frames)  # an iterator is read twice: here and by the lineage step
+        frames = list(frames)  # an iterator is read twice: here and by the object step
     if cfg.limit_frames:
         frames = frames[: cfg.limit_frames]
     if not len(frames):
@@ -224,7 +296,6 @@ def track_video(
     # the [0, 1] grays are needed only to preprocess; do not hold them through the run
     prepared = preprocess_grays([to_gray01(f) for f in frames])
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
-    ckpt = lineage if lineage is not None else getattr(demo, "lineage_ckpt", None)
     result = _track(
         demo,
         prepared,
@@ -236,6 +307,10 @@ def track_video(
         verbose,
         points,
         detect,
+        objects=objects,
+        df_no_det=df_no_det,
+        strict_objects=strict_objects,
+        loaded_bundle=loaded_bundle,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -249,8 +324,7 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
     the tracker will see. A set diameter is returned untouched with estimate None. Raises
     `ValueError` ending in `scale.MISSING_DIAMETER_HINT` when the estimate fails, and
     `sequence.OutOfGPUMemory` naming the diameter flags when it runs out of GPU memory: the
-    first probe is the whole frame, the estimate runs before the GPU fit, and no retry covers
-    it, so a given diameter is the way out.
+    search probes progressively smaller crops after a CUDA OOM.
     """
     from cellsam3.video.scale import MISSING_DIAMETER_HINT, estimate_diameter
     from cellsam3.video.sequence import OutOfGPUMemory, _is_oom
@@ -280,6 +354,31 @@ def _fill_diameter(demo, prepared, cfg, prompt, verbose):
     return replace(cfg, diameter=est.d_native), est
 
 
+def _check_objects(cfg, objects: bool, points) -> None:
+    """Refuse, before tracking, an object step that cannot run: it needs the detections."""
+    if objects and points is None and not cfg.save_detections:
+        raise ValueError(
+            "the object step needs the recorded detections: set save_detections=True, or "
+            "objects=False for the tracker labels only"
+        )
+
+
+def _validate_lineage_inputs(lineage_ckpt, lineage_config):
+    """Validate and load `lineage_config` and `lineage_ckpt` before GPU tracking begins."""
+    from cellsam3.video.lineage.p5_cands import params_key
+    from cellsam3.video.lineage.p5_predict import load_bundle
+    from cellsam3.video.pipeline import _lineage_config
+
+    has_bundle = lineage_ckpt is not None and lineage_ckpt != ""
+    if not has_bundle and lineage_config is None:
+        return None, None
+    cfg = _lineage_config(lineage_config)
+    if not has_bundle:
+        return None, cfg
+    key = params_key(dict(cfg["cand"]))
+    return load_bundle(lineage_ckpt, params_key=key), cfg
+
+
 def _track(
     demo,
     prepared,
@@ -291,36 +390,95 @@ def _track(
     verbose,
     points=None,
     detect=False,
+    *,
+    objects=True,
+    df_no_det=False,
+    strict_objects=False,
+    loaded_bundle=None,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
     `prepared` are the frames the tracker sees (`frames.preprocess_grays` output); `raw_frames`
-    the images the lineage node features read (the folder runner reads them from the files, as
-    stored). `points` makes the run click-only, and with `detect` adds the clicked cells to the
-    text-prompt result (`sequence.run_sequence`).
+    the raw images that the object and lineage stages read (`frames.gray_raw` of each: the
+    folder runner reads them from the files with `frames.read_gray_raw`). `points` makes the
+    run click-only, and with `detect` adds the clicked cells to the text-prompt result
+    (`sequence.run_sequence`); both skip the object stages. `objects` runs them
+    (`pipeline.objects_and_lineage`) with the lineage bundle `lineage_ckpt` (None = no lineage).
+    An error in them gives the tracker result with `report["objects"]["mode"] == "failed"`
+    (see `track_video`), or is raised with `strict_objects`.
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
 
+    _check_objects(cfg, objects, points)
+    run_objects = bool(objects) and points is None
+    if run_objects and loaded_bundle is None and (
+        (lineage_ckpt is not None and lineage_ckpt != "") or lineage_config is not None
+    ):
+        loaded_bundle, lineage_config = _validate_lineage_inputs(
+            lineage_ckpt, lineage_config
+        )
     t0 = time.time()
     prepare_model(demo, cfg)
+    capture = {} if run_objects else None
     # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
     labels, rows, report = run_sequence(
-        demo, prepared, cfg, prompt, verbose=verbose, points=points, detect=detect
+        demo,
+        prepared,
+        cfg,
+        prompt,
+        verbose=verbose,
+        points=points,
+        detect=detect,
+        capture=capture,
     )
+    # Free the preprocessed RGB uint8 frames before allocating object/lineage volumes.
+    if isinstance(prepared, list):
+        prepared.clear()
     clicked = "prompts" in report
-    if lineage_ckpt:
-        from cellsam3.video.lineage import add_parent_links
-
-        probes = _label_probes(labels) if clicked else None
-        labels, rows, report["lineage"] = add_parent_links(
-            labels,
-            raw_frames,
-            Path(lineage_ckpt),
-            lineage_config or LineageConfig(),
-            verbose=verbose,
-        )
-        if clicked:
-            _relabel_prompts(report["prompts"], labels, probes)
+    if run_objects:
+        t_obj = time.time()
+        stage = ["setup"]  # the stage that runs; `_objects` and the pipeline advance it
+        try:
+            labels, rows, report["objects"] = _objects(
+                labels,
+                rows,
+                capture,
+                raw_frames,
+                lineage_ckpt,
+                lineage_config,
+                df_no_det,
+                verbose,
+                stage=stage,
+                loaded_bundle=loaded_bundle,
+            )
+        except MemoryError:
+            raise
+        except Exception as e:
+            if strict_objects:
+                raise
+            report["objects"] = {
+                "mode": "failed",
+                "stage": stage[0],
+                "error": f"{type(e).__name__}: {e}",
+                "df_no_det": bool(df_no_det),
+            }
+            print(
+                f"WARNING: object step failed at stage {stage[0]!r} "
+                f"({type(e).__name__}: {e}); the output is the tracker labels "
+                "(every parent 0)",
+                flush=True,
+            )
+            report["seconds"]["objects"] = round(time.time() - t_obj, 1)
+        else:
+            report["seconds"]["objects"] = round(
+                sum(report["objects"]["seconds"].values()), 1
+            )
+        del capture
+    else:
+        why = "objects=False" if not objects else "click-point run"
+        report["objects"] = {"mode": "skipped", "why": why}
+        if lineage_ckpt is not None and verbose:
+            print(f"lineage: not run ({why}); every parent is 0", flush=True)
     report["seconds"]["total"] = round(time.time() - t0, 1)
     prompt_labels = (
         {c: list(v["labels"]) for c, v in report["prompts"]["per_cell"].items()}
@@ -332,38 +490,93 @@ def _track(
     )
 
 
-def _label_probes(labels) -> list:
-    """Per frame, `(labels, flat index of one pixel of each)`.
+def _objects(
+    labels,
+    rows,
+    capture,
+    raw_frames,
+    lineage_ckpt,
+    lineage_config,
+    df_no_det,
+    verbose,
+    *,
+    stage=None,
+    loaded_bundle=None,
+):
+    """Stages 2-4 on a text run: detection maps -> `pipeline.objects_and_lineage`.
 
-    The lineage step relabels the volume in place and moves no pixel: a mother track cut at a
-    division continues under a new label. Reading the probes again after it gives each old
-    label's new label on every frame. Only the nonzero pixels are sorted, which is cheap for a
-    click-only volume (mostly background). With `detect=True` the volume holds every text track
-    too, so this is one sort of all the foreground pixels of each frame: about 40 ms for a
-    1024 x 1024 frame with 30% foreground (one CPU core, measured 2026-10-29), so about 40 s
-    for 1000 frames. The probes are small: two ints for each label on each frame.
-    """
-    out = []
-    for lab in labels:
-        flat = lab.ravel()
-        nz = np.flatnonzero(flat)
-        ids, first = np.unique(flat[nz], return_index=True)
-        out.append((ids, nz[first]))
-    return out
+    Returns `(labels int32, rows int64, info)`; `info["detections"]` is added. `stage`, a
+    one-item list, receives the name of the stage that runs ("detections", "raw_frames", then
+    those of `objects_and_lineage`), so a caller can name the stage of an error."""
+    if stage is None:
+        stage = [""]
+    from cellsam3.video.detections import detection_maps
+    from cellsam3.video.frames import gray_raw
+    from cellsam3.video.pipeline import objects_and_lineage
 
-
-def _relabel_prompts(prompts: dict, labels, probes) -> None:
-    """Map `prompts["per_cell"][cell]["labels"]` through the lineage relabel, in time order."""
-    per_cell = prompts["per_cell"]
-    cell_of = {lab: c for c, v in per_cell.items() for lab in v["labels"]}
-    new = {c: [] for c in per_cell}
-    for t, (ids, at) in enumerate(probes):
-        for old, lab in zip(ids.tolist(), labels[t].ravel()[at].tolist()):
-            c = cell_of.get(old)
-            if c is not None and lab not in new[c]:
-                new[c].append(int(lab))
-    for c, labs in new.items():
-        per_cell[c]["labels"] = labs
+    T, H, W = labels.shape
+    plan = capture["plan"]
+    if (int(plan.native_h), int(plan.native_w)) != (H, W):
+        raise RuntimeError(f"plan {plan.native_h}x{plan.native_w} vs labels {H}x{W}")
+    dets_list = capture.pop("detections", None)
+    if dets_list is None:
+        raise RuntimeError("no detections were recorded (save_detections is off)")
+    n_windows = len(dets_list)
+    t0 = time.time()
+    stage[0] = "detections"
+    det = detection_maps(dets_list, H, W, T)
+    del dets_list
+    t_det = round(time.time() - t0, 2)
+    bundle_arg = (
+        loaded_bundle
+        if loaded_bundle is not None
+        else (
+            lineage_ckpt
+            if lineage_ckpt is not None and lineage_ckpt != ""
+            else None
+        )
+    )
+    raw = None
+    if bundle_arg is not None:
+        stage[0] = "raw_frames"
+        raw = np.empty((T, H, W), dtype=np.float32)
+        float_input = False
+        for t in range(T):
+            f_t = raw_frames[t]
+            if t == 0 and np.issubdtype(np.asarray(f_t).dtype, np.floating):
+                float_input = True
+            gray = gray_raw(f_t)
+            if gray.shape != (H, W):
+                raise ValueError(
+                    f"raw frame {t} has shape {gray.shape}, expected {(H, W)}"
+                )
+            raw[t] = gray
+        if float_input and raw.size:
+            finite = raw[np.isfinite(raw)]
+            if finite.size and float(finite.min()) >= -0.5 and 0.0 < float(finite.max()) <= 1.5:
+                raw *= 255.0
+    out, out_rows, info = objects_and_lineage(
+        labels,
+        rows,
+        det,
+        raw,
+        bundle=bundle_arg,
+        lineage_cfg=lineage_config,
+        df_no_det=df_no_det,
+        verbose=verbose,
+        stage=stage,
+    )
+    info["detections"] = {
+        "n_windows": n_windows,
+        "empty_frames": int(sum(1 for t in range(T) if not det[t].any())),
+    }
+    info["seconds"] = {"detections": t_det, **info["seconds"]}
+    info["lineage_ckpt"] = (
+        str(lineage_ckpt)
+        if isinstance(lineage_ckpt, (str, Path)) and lineage_ckpt
+        else ("<embedded>" if isinstance(lineage_ckpt, dict) else None)
+    )
+    return out.astype(np.int32), np.asarray(out_rows, np.int64).reshape(-1, 4), info
 
 
 def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
@@ -394,5 +607,5 @@ def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
             compression="zlib",
         )
     lines = [f"{lab} {b} {e} {par}" for lab, b, e, par in rows.tolist()]
-    (out_dir / "res_track.txt").write_text("\n".join(lines) + "\n")
+    (out_dir / "res_track.txt").write_text(("\n".join(lines) + "\n") if lines else "")
     return out_dir

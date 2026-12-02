@@ -5,6 +5,11 @@ code (commit 19541dd). Each case is checked three ways: `track_video` on the arr
 `write_ctc` output read back, and the folder runner `run.track`, which the CLI uses.
 `make_golden_tracking.py` imports the removed `tracking` package, so its case settings are
 repeated here; the frames come from the fixture.
+
+The fixture holds the tracker labels, so the runs here have `objects=False` (no object stages).
+Its `blob_lineage` case holds the output of the removed v3 lineage step on the `blob` frames;
+the v3 step is not in the package any more, so that case is not checked (the fixture is kept
+unchanged). The `blob` case has the same frames without the lineage step.
 """
 
 import numpy as np
@@ -12,10 +17,8 @@ import pytest
 import test_tracking_fakes as fk
 import tifffile
 from test_tracking_fakes import ImageDemo
-from test_tracking_lineage import tiny_ckpt
 
 from cellsam3.video import (
-    LineageConfig,
     TrackingConfig,
     Weights,
     track_video,
@@ -25,17 +28,16 @@ from cellsam3.video.run import track
 
 GOLDEN = np.load(fk.ROOT / "tests" / "fixtures" / "golden_tracking.npz")
 
-# as in make_golden_tracking.py: name -> (lineage, config extras)
+# as in make_golden_tracking.py: name -> config extras (without the v3 `blob_lineage` case)
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
 CASES = {
-    "blob": (False, {}),
-    "blob_lineage": (True, {}),
-    "grid": (False, {}),
-    "grid_chunked": (False, dict(chunk_frames=5)),
-    "gap_short": (False, {}),
-    "gap_long": (False, {}),
-    "gap_bridge": (False, dict(chunk_frames=10)),
-    "gap_split": (False, dict(chunk_frames=10)),
+    "blob": {},
+    "grid": {},
+    "grid_chunked": dict(chunk_frames=5),
+    "gap_short": {},
+    "gap_long": {},
+    "gap_bridge": dict(chunk_frames=10),
+    "gap_split": dict(chunk_frames=10),
 }
 
 
@@ -51,7 +53,7 @@ def golden(name):
 
 
 def config(name):
-    return TrackingConfig(**CFG, **CASES[name][1])
+    return TrackingConfig(**CFG, **CASES[name])
 
 
 def read_res(res):
@@ -66,30 +68,18 @@ def read_res(res):
     return masks, rows
 
 
-@pytest.fixture(scope="module")
-def ckpt(tmp_path_factory):
-    return tiny_ckpt(tmp_path_factory.mktemp("ck") / "ck.pt")
-
-
 @pytest.mark.parametrize("name", list(CASES))
-def test_track_video_and_write_ctc_match_the_golden_outputs(name, ckpt, tmp_path):
+def test_track_video_and_write_ctc_match_the_golden_outputs(name, tmp_path):
     frames, masks, rows = golden(name)
-    lineage = str(ckpt) if CASES[name][0] else None
     result = track_video(
-        GoldenDemo(),
-        frames,
-        config=config(name),
-        lineage=lineage,
-        lineage_config=LineageConfig(bias=-1e4),
-        verbose=False,
+        GoldenDemo(), frames, config=config(name), objects=False, verbose=False
     )
     assert result.labels.dtype == np.int32 and result.labels.shape == masks.shape
     np.testing.assert_array_equal(result.labels, masks)
     np.testing.assert_array_equal(result.rows, rows)
     assert result.tracks == {int(i): (int(b), int(e)) for i, b, e, _ in rows}
     assert result.parents == {int(i): int(p) for i, _, _, p in rows}
-    # the lineage case has divisions, the others none
-    assert bool((rows[:, 3] > 0).any()) == bool(lineage)
+    assert not (rows[:, 3] > 0).any()
 
     out = write_ctc(result, tmp_path / "RES")
     got_masks, got_rows = read_res(out)
@@ -100,35 +90,29 @@ def test_track_video_and_write_ctc_match_the_golden_outputs(name, ckpt, tmp_path
 
 
 @pytest.mark.parametrize("name", list(CASES))
-def test_the_list_input_matches_the_array_input(name, ckpt):
+def test_the_list_input_matches_the_array_input(name):
     frames, masks, rows = golden(name)
     result = track_video(
-        GoldenDemo(),
-        list(frames),
-        config=config(name),
-        lineage=str(ckpt) if CASES[name][0] else None,
-        lineage_config=LineageConfig(bias=-1e4),
-        verbose=False,
+        GoldenDemo(), list(frames), config=config(name), objects=False, verbose=False
     )
     np.testing.assert_array_equal(result.labels, masks)
     np.testing.assert_array_equal(result.rows, rows)
 
 
 @pytest.mark.parametrize("name", list(CASES))
-def test_the_folder_runner_matches_the_golden_outputs(name, ckpt, tmp_path):
+def test_the_folder_runner_matches_the_golden_outputs(name, tmp_path):
     frames, masks, rows = golden(name)
     seq = tmp_path / name / "01"
     fk.write_sequence(seq, list(frames))
     res = tmp_path / name / "RES"
-    weights = Weights(lineage=str(ckpt) if CASES[name][0] else None)
     track(
         seq,
         res,
-        weights,
+        Weights(),
         config(name),
-        LineageConfig(bias=-1e4),
         demo=GoldenDemo(),
         verbose=False,
+        objects=False,
     )
     got_masks, got_rows = read_res(res)
     np.testing.assert_array_equal(got_masks, masks)

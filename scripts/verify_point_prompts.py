@@ -36,7 +36,7 @@ Outputs in OUT, rewritten after every run: <run>.json (metrics), <run>_report.js
 report), <run>_labels.npz (the label volume), <run>_clicks.csv, summary.json (the gate checks
 as booleans, `all_pass` last).
 
-    python scripts/verify_point_prompts.py OUT --weights D --backbone-ckpt B --tracker-ckpt T
+    python scripts/verify_point_prompts.py OUT --weights D [--backbone-ckpt B] --tracker-ckpt T
     python scripts/verify_point_prompts.py OUT --rescore   # metrics again from OUT, no GPU
 
 `--pr 2`: the gate for text tracking plus clicks (spec "Real-model gate (PR 2)"), one model
@@ -102,7 +102,7 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage
 
-DATA = Path("/resnick/groups/vanvalenlab/etsou/datasets/ctc/Fluo-N2DL-HeLa")
+DATA = Path("datasets/ctc/Fluo-N2DL-HeLa")
 PRESET = "Fluo-N2DL-HeLa"
 DIAM = 23.3
 COVER = 0.5  # a mask is on its cell when it covers this fraction of the TRA marker
@@ -1287,7 +1287,9 @@ def pr2_runs(attempt, runs, demo, gt, out, meta, text, compare) -> None:
     else:
         res = attempt(
             TEXT_B,
-            lambda: track_video(demo, gt.frames, preset=PRESET, verbose=True),
+            lambda: track_video(
+                demo, gt.frames, preset=PRESET, objects=False, verbose=True
+            ),
             lambda result: {
                 **text_metrics(result),
                 "vs_run0": text_repeat(text.labels, result.labels),
@@ -1412,7 +1414,9 @@ def run_all(args, gt: GT, out: Path, meta: dict) -> dict:
 
     res = attempt(
         TEXT,
-        lambda: track_video(demo, gt.frames, preset=PRESET, verbose=True),
+        lambda: track_video(
+            demo, gt.frames, preset=PRESET, objects=False, verbose=True
+        ),
         (
             (
                 lambda result: {
@@ -1559,9 +1563,21 @@ def main(argv=None) -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--seq", default="01")
-    ap.add_argument("--weights", help="detector checkpoint")
-    ap.add_argument("--backbone-ckpt")
-    ap.add_argument("--tracker-ckpt")
+    ap.add_argument(
+        "--weights",
+        default="video",
+        help="assembled video or detector checkpoint (default: 'video')",
+    )
+    ap.add_argument(
+        "--backbone-ckpt",
+        default=None,
+        help="optional: the strict load of --weights overwrites it",
+    )
+    ap.add_argument(
+        "--tracker-ckpt",
+        default=None,
+        help="optional stock SAM 3.1 tracker checkpoint (only for bare image-format --weights)",
+    )
     ap.add_argument("--commit", default="?")
     ap.add_argument("--code", default=None, help="checkout cellsam3 must import from")
     ap.add_argument("--rescore", action="store_true", help="metrics from OUT, no model")
@@ -1622,8 +1638,8 @@ def main(argv=None) -> int:
             else rescore(gt, args.out, meta)
         )
     else:
-        if not (args.weights and args.backbone_ckpt and args.tracker_ckpt):
-            ap.error("--weights, --backbone-ckpt and --tracker-ckpt are required")
+        if not args.weights:
+            ap.error("--weights is required")
         runs = run_all(args, gt, args.out, meta)
     meta["finished"] = time.strftime("%Y-%m-%d %H:%M:%S %Z")
     write_summary(args.out, runs, meta)

@@ -187,3 +187,20 @@ def test_cli_diameter_auto_equals_omitted(tmp_path):
     p = tmp_path / "PhC-C2DL-PSC" / "01"
     p.mkdir(parents=True)
     assert cfg(p).diameter == 12.0 and cfg(p, "--diameter", "AUTO").diameter == 0.0
+
+
+def test_diameter_search_retries_smaller_crops_after_cuda_oom():
+    attempted = []
+
+    def prober(frame, window):
+        attempted.append(window.side)
+        prober.calls += 1
+        if window.side >= 384:
+            raise RuntimeError("CUDA out of memory")
+        return np.full(8, np.pi * 6**2)
+
+    prober.calls = 0
+    result = estimate(prober, [np.zeros((384, 384, 3), np.uint8)], verbose=False)
+    assert result["ok"] and result["d_native"] == pytest.approx(12)
+    assert result["trail"][0] == {"phase": "oom", "side": 384}
+    assert max(attempted[1:]) < attempted[0]

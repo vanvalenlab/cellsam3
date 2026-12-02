@@ -29,7 +29,7 @@ from scipy import ndimage
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from inference import HaloTiledPredictor, HaloTileGenerator
+from cellsam3.tiling import HaloTiledPredictor, HaloTileGenerator
 
 VAL_IMAGES = "/data1/cellsam/compiled/wholecell_val_images.npy"
 
@@ -40,8 +40,11 @@ DISK_RADIUS = 15
 MOSAIC = 2               # 2x2 real images -> 2048x2048
 
 
-def build_real_mosaic():
-    """2x2 mosaic of real images -> (H, W, 3) float32 in [0,1]."""
+def build_real_mosaic(rng):
+    """2x2 mosaic -> (H, W, 3) float32 in [0,1] (synthetic when VAL_IMAGES is absent)."""
+    if not os.path.exists(VAL_IMAGES):
+        side = MOSAIC * 1024
+        return rng.random((side, side, 3), dtype=np.float32)
     imgs = np.load(VAL_IMAGES, mmap_mode="r")
     tiles = [np.asarray(imgs[i]) for i in range(MOSAIC * MOSAIC)]  # each (3,1024,1024)
     rows = [np.concatenate(tiles[r * MOSAIC:(r + 1) * MOSAIC], axis=2) for r in range(MOSAIC)]
@@ -100,10 +103,9 @@ def make_perfect_predict_fn():
 
 
 def run():
-    assert os.path.exists(VAL_IMAGES), f"missing {VAL_IMAGES}"
     rng = np.random.default_rng(0)
 
-    image = build_real_mosaic()
+    image = build_real_mosaic(rng)
     H, W = image.shape[:2]
     gt, centres = place_disks(H, W, rng)
     n_gt = len(centres)
