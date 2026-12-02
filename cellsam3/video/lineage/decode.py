@@ -250,11 +250,15 @@ def solve_dag_milp(
     time_limit: float = 60.0,
     min_redivide: int | None = None,
 ) -> tuple[list[dict], dict]:
-    """Pack the positive-weight events: `scipy.optimize.milp` only for `solver == "milp"`, else `_greedy`."""
+    """Pack positive-weight events with the selected solver."""
+    if solver == "highs":  # historical name for the greedy configuration
+        solver = "greedy"
+    if solver not in {"milp", "greedy"}:
+        raise ValueError(f"Unknown lineage solver {solver!r}")
     evs = [e for e in events if e["w"] > 0]
     info: dict = {"n_positive": len(evs)}
     if not evs:
-        info["solver"] = solver if solver == "greedy" else "milp"
+        info["solver"] = solver
         info["n_chosen"] = 0
         info["by_type"] = {}
         return [], info
@@ -820,7 +824,7 @@ def decode(
         evs,
         {k: int(v["e"]) for k, v in stats.items()},
         min_cycle=int(dcfg["min_cycle"]),
-        solver=str(dcfg.get("solver", "highs")),
+        solver=str(dcfg.get("solver", "greedy")),
         time_limit=float(dcfg.get("time_limit", 60.0)),
     )
     dag, dag_info = apply_dag_events(stats, chosen)

@@ -77,7 +77,7 @@ def test_predict_bundle_is_finite_and_chunk_free():
 
 
 def test_packaged_config_takes_greedy():
-    assert load_config()["decode"]["solver"] == "highs"
+    assert load_config()["decode"]["solver"] == "greedy"
     evs = [
         {
             "etype": "split",
@@ -114,3 +114,9 @@ def test_lineage_api():
     assert len(fm) == n_frames and all(
         fm[t][b] == b for t in range(len(fm)) for b in fm[t]
     )
+
+
+def test_solver_validates_names_and_reports_legacy_greedy_without_events():
+    assert decode.solve_dag_milp([], {}, solver="highs")[1]["solver"] == "greedy"
+    with pytest.raises(ValueError, match="Unknown lineage solver"):
+        decode.solve_dag_milp([], {}, solver="typo")

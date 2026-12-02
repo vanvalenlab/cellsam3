@@ -3,7 +3,8 @@
 `fixtures/golden_tracking.npz` was written by an earlier folder-based version of the
 tracker. Each case is checked three ways: `track_video` on the arrays, its
 `write_ctc` output read back, and the folder runner `run.track`, which the CLI uses.
-The case settings are repeated here; the frames come from the fixture.
+The fixture frames are synthetic moving disks painted into integer arrays. A stand-in
+model generated the reference outputs. The case settings are repeated here.
 
 The fixture holds the tracker labels, so the runs here have `objects=False` (no object stages).
 Its `blob_lineage` case holds the output of a removed lineage step on the `blob` frames;

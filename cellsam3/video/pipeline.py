@@ -25,8 +25,7 @@ numbers: with no division there is no protected site, so the hybrid takes the DF
 everywhere. The plain DF is that result without the admission and the hybrid's second DF pass.
 A term stack with no object (nothing to divide) also gives the plain DF.
 
-The decode is greedy: the default configuration has `"solver": "highs"`, and only `"milp"` selects the MILP
-(see `decode`).
+The default lineage decoder uses the greedy solver.
 """
 
 from __future__ import annotations

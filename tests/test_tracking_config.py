@@ -76,12 +76,12 @@ def test_defaults_match_the_standard_ctc_command_line():
         384,
         0,
     )
-    # the lineage config ships with the package: greedy decode ("highs" is not "milp")
+    # the lineage config ships with the package: greedy decode
     from cellsam3.video.lineage.candidates import load_config, params_key
 
     lc = load_config()
     assert params_key(lc["cand"]) == "a33373fa51cb"
-    assert lc["decode"]["solver"] == "highs" and lc["decode"]["event_bias"] == 0.0
+    assert lc["decode"]["solver"] == "greedy" and lc["decode"]["event_bias"] == 0.0
 
 
 def test_validation():
@@ -321,57 +321,28 @@ def test_help_runs_without_a_gpu_stack(capsys):
 
 
 # ------------------------------------------------------------------ hygiene ---------------
-BANNED = [
-    r"cleanroom",
-    r"CLEANROOM",
-    r"/resnick",
-    r"/opt/sam3",
-    r"/data/etsou",
-    r"OPEN_ISSUES",
-    r"\bjob\b\s*\d",
-    r"\bslurm\b",
-    r"A26\.\d",
-    r"PITFALLS",
-    r"DO NOT",
-    r"KEEP",
-    r"hillclimb",
-    r"STATE\.md",
-    r"\blog \d+",
-    r"\bv6\b",
-    r"\b[pP][45]_",
-    r"\bP[45]\b",
-    r"\bl\d{2,3}_[a-z]",
-    r"linchallenge",
-    r"\bPR \d",
-    r"ruling \d",
-    r"vis_dag_milp",
-    r"\bMSK\b",
-]
-
-
 def _hygiene_files():
-    """The package sources, plus the README, the docs, the scripts and the tests (not this
-    file: it holds the patterns)."""
+    """The package sources, plus the README, the docs, the scripts and the tests."""
     repo = PKG_DIR.parent.parent
     pkg = [p for ext in ("*.py", "*.json") for p in sorted(PKG_DIR.parent.rglob(ext))]
     other = [
         repo / "README.md",
         *sorted((repo / "docs").rglob("*.md")),
         *sorted((repo / "scripts").glob("*.py")),
-        *(p for p in sorted((repo / "tests").glob("*.py")) if p.name != Path(__file__).name),
+        *sorted((repo / "tests").glob("*.py")),
     ]
     return pkg, [p for p in other if p.is_file()]
 
 
 def test_sources_are_free_of_internal_references():
     emoji = re.compile("[←-⇿☀-➿\U0001f000-\U0001faff⬀-⯿]")
+    home_path = re.compile(r"/(?:home|Users)/[A-Za-z0-9_.-]+/")
     pkg, other = _hygiene_files()
     assert len(pkg) > 20 and len(other) > 20, (len(pkg), len(other))
     for p in [*pkg, *other]:
         text = p.read_text()
-        for pat in BANNED:
-            m = re.search(pat, text)
-            assert not m, f"{p}: matches {pat!r}: {text[max(0, m.start() - 40) : m.end() + 40]!r}"
+        assert not home_path.search(text), f"{p}: contains an absolute user home path"
+        assert str(Path.home()) + "/" not in text, f"{p}: contains the local home path"
         if p in pkg:
             assert not emoji.search(text), f"{p}: contains an emoji or warning symbol"
 

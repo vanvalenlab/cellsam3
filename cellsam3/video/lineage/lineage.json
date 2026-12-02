@@ -19,7 +19,7 @@
   "event_bias": 0.0,
   "bias_clump": 0.0,
   "min_cycle": 2,
-  "solver": "highs",
+  "solver": "greedy",
   "time_limit": 60.0
  }
 }
