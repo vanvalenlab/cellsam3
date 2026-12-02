@@ -5,17 +5,15 @@ Nothing in the package is specific to these movies. Read
 [docs/DEPLOYMENT.md](../DEPLOYMENT.md) first for the install steps and the weights.
 
 The commands below use the release weights (`cellsam3_video.pt`).
-The measurements in this file (the diameters, the GPU peaks and the 2026-10-06 comparisons) were
-made on 2026-10-23 with the older weights and
-the tracker output only, before the package had the object step. With the release weights the
-diameter estimates and the masks can be different. The object step (detection fusion, on by
-default) also changes the masks: it adds objects that only the detector found and replaces
-tracker masks. Give `--no-objects` (`objects=False`) to get the tracker output.
+The measurements in this file (the diameters and the GPU peaks) were made on one H200 with an
+earlier video checkpoint and the tracker output only, before the package had the object step.
+With the release weights the diameter estimates and the masks can be different. The object
+step (detection fusion, on by default) also changes the masks: it adds objects that only the
+detector found and replaces tracker masks. Give `--no-objects` (`objects=False`) to get the tracker output.
 
 ## The movies
 
-Each movie is one TIFF file. On 2026-10-23, `read_movie` read all seven files and found the
-same layout:
+Each movie is one TIFF file. `read_movie` reads all seven files and finds the same layout:
 
 - tifffile reports the axes as `QYXS`, with shape `(64, H, W, 3)`. `Q` is the page stack,
   which `read_movie` reads as time. `S` is the sample axis (3 samples), which `read_movie`
@@ -36,32 +34,25 @@ same layout:
 
 ### The cell diameters
 
-The estimates of this package (`estimate_diameter`, on one H200, 2026-10-23), in
-native pixels. "Direct call" is `estimate_diameter(demo, frames, "wholecell")`; "track path" is
+The estimates of this package (`estimate_diameter`, on one H200), in native pixels.
+"Direct call" is `estimate_diameter(demo, frames, "wholecell")`; "track path" is
 what `track_video` and `cellsam3 track-movie` do before they track (the whole movie is
 normalized first), and it is the number that they print.
 
-| movie | reference: pre-polish, 2026-10-06 | estimate, direct call | estimate, track path | ratio to the reference (direct / track) | tracked at on 2026-10-06 (polished) |
-|---|---|---|---|---|---|
-| `3t3_death_1/fov1` | 117.8 | 117.8 | 117.8 | 1.000 / 1.000 | 99.2 |
-| `3t3_death_1/fov2` | 125.4 | 124.1 | 125.4 | 0.989 / 1.000 | 108.9 |
-| `3t3_death_2/fov1` | 105.8 | 107.6 | 105.8 | 1.017 / 1.000 | 93.0 |
-| `3t3_death_2/fov2` | 106.1 | 106.1 | 106.1 | 1.000 / 1.000 | 98.7 |
-| `3t3_death_2/fov3` | 119.6 | 113.6 | 119.6 | 0.950 / 1.000 | 98.3 |
-| `no_death/fov1` | 103.7 | 101.6 | 103.7 | 0.979 / 1.000 | 97.2 |
-| `no_death/fov2` | 117.2 | 118.7 | 117.2 | 1.013 / 1.000 | 117.2 |
+| movie | estimate, direct call | estimate, track path |
+|---|---|---|
+| `3t3_death_1/fov1` | 117.8 | 117.8 |
+| `3t3_death_1/fov2` | 124.1 | 125.4 |
+| `3t3_death_2/fov1` | 107.6 | 105.8 |
+| `3t3_death_2/fov2` | 106.1 | 106.1 |
+| `3t3_death_2/fov3` | 113.6 | 119.6 |
+| `no_death/fov1` | 101.6 | 103.7 |
+| `no_death/fov2` | 118.7 | 117.2 |
 
-- The reference is the result of the training repository's estimator on 2026-10-06 before its
-  last step, a density polish. This package ports the estimator without the polish (the
-  training repository also removed it later that day, because it mis-scales sparse fields).
-  The 2026-10-06 run tracked these movies at the polished diameters in the last column.
-- The verification gate is that each estimate is within 10% of the reference, in both columns.
-  It passes: the worst ratio is 0.950. On the track path, the estimates are the reference.
-- Thus a run without `--diameter` tracks `3t3_death_1/fov1` at approximately 118 px, not at
-  99.2 px. The masks are then not the same as the masks of the 2026-10-06 run. With the older
-  weights, the tracker output only and `--diameter 99.2`, the masks were identical pixel for
-  pixel to those of the 2026-10-06 run (H200, 2026-10-23). The release weights and the object step
-  give other masks.
+- The two estimates differ by 5% or less.
+- Thus a run without `--diameter` tracks `3t3_death_1/fov1` at approximately 118 px.
+- The GPU measurements below use a fixed diameter, `--diameter 99.2`, for
+  `3t3_death_1/fov1`. This diameter gives a window side of 1250 px.
 
 ## One command
 
@@ -86,9 +77,9 @@ movie: axes QYXS shape (64, 2867, 2867, 3) -> 64 frames of 2867x2867, channel 0
 ```
 
 Later, it prints the estimated diameter (`scale: d_native=...`). For this movie, compare it with
-the track-path estimate in the table above (117.8 px, measured with the older weights). To skip
-the estimate, give a diameter, for example `--diameter 99.2`, the diameter of the 2026-10-06
-run. Add `--no-objects` to write the tracker output only (no detection fusion).
+the track-path estimate in the table above (117.8 px, measured with the earlier checkpoint). To skip
+the estimate, give a diameter, for example `--diameter 99.2`, the diameter of the GPU
+measurements below. Add `--no-objects` to write the tracker output only (no detection fusion).
 
 If you omit `--channel`, the command stops before it loads the model:
 
@@ -119,7 +110,7 @@ write_overlay(frames, result, "fov1_out/overlay.mp4")
 ## GPU
 
 At a diameter of 99.2 px, the window side is 1250 px, and a 2867 x 2867 frame has 16 windows.
-On one H200 (141 GB), on 2026-10-23, `3t3_death_1/fov1` at the default pool 768, without chunks
+On one H200 (141 GB), `3t3_death_1/fov1` at the default pool 768, without chunks
 or offload, peaked at 33.9 to 35.9 GiB per window. The run took 8.5 minutes: 2 minutes of
 tracking on the GPU and 6 minutes to assemble the label volume on the host.
 
@@ -137,7 +128,7 @@ card, give `--max-gpu-gib` the budget of that card.
 
 ## What a 48 GB run prints
 
-On 2026-10-23 the H200 was capped at 45 GiB (`scripts/run_capped.py`), which is the budget of a
+The H200 was capped at 45 GiB (`scripts/run_capped.py`), which is the budget of a
 48 GB card, and `cellsam3 track` ran on the CTC copy of `3t3_death_1/fov1` with
 `--diameter 99.2 --prompt wholecell --max-gpu-gib 45`. It printed (windows 1 to
 14 left out):
@@ -158,8 +149,8 @@ On 2026-10-23 the H200 was capped at 45 GiB (`scripts/run_capped.py`), which is 
   "estimate_gib_after": 37.216, "levers": [], "over_budget": false, "oom_retries": []}`
   (and `device`).
 - The peaks were 33.9 to 35.9 GiB per window. The run took 8.3 minutes.
-- The masks and the tracks are identical to those of the 2026-10-06 run (older weights, tracker
-  output only).
+- The masks and the tracks are identical to those of the uncapped run (earlier checkpoint,
+  tracker output only).
 - `cellsam3 track-movie` without `--diameter` first prints the `movie:` line and the
   `scale: d_native=...` line, and then tracks at approximately 118 px. That run was not done
   on the capped GPU.

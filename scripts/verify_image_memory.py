@@ -1,8 +1,8 @@
 """Measure release-weight image inference on CUDA, optionally with an allocator cap.
 
 Use --score-threshold 0 on one tile to exercise every mask query. To compare
-labels, run on the same input, threshold, and GPU with the reference checkout
-on PYTHONPATH and compare labels_sha256 in the two reports.
+labels, run two times on the same input, threshold, and GPU (for example with
+and without --cap-gib) and compare labels_sha256 in the two reports.
 """
 
 import argparse
