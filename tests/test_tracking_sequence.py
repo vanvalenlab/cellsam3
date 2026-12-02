@@ -499,7 +499,7 @@ def test_track_movie_has_no_preset_so_df_no_det_is_off(tmp_path, monkeypatch):
 
 
 def test_an_object_step_error_keeps_the_tracker_labels(tmp_path, monkeypatch, capsys):
-    from test_v6_detections import DetDemo
+    from test_detections import DetDemo
 
     from cellsam3.video import objects as ob
 

@@ -18,9 +18,9 @@ import pytest
 import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from v6_bundle import make_random_bundle, params_key  # noqa: E402
+from lineage_bundle import make_random_bundle, params_key  # noqa: E402
 
-from cellsam3.video.lineage import p5_decode, p5_model, p5_predict  # noqa: E402
+from cellsam3.video.lineage import decode, model as lineage_model, predict  # noqa: E402
 
 TR = Path(
     os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
@@ -166,7 +166,7 @@ def seq(ref, tmp_path_factory):
 def test_state_dict_keys_equal_reference(ref):
     from cleanroom.linmodel import EventScorer as RefScorer
 
-    ours = p5_model.build_vis_dag_model_v4(
+    ours = lineage_model.build_vis_dag_model(
         n_sources=5, source_dropout=0.0, use_d4_aug=False
     )
     theirs = ref["l137"].build_vis_dag_model_v4(
@@ -175,12 +175,12 @@ def test_state_dict_keys_equal_reference(ref):
     so, st = ours.state_dict(), theirs.state_dict()
     assert list(so) == list(st)
     assert all(so[k].shape == st[k].shape for k in so)
-    b_o = p5_model.EventScorer(14, 20, 5, max_tokens=96, n_sources=3)
+    b_o = lineage_model.EventScorer(14, 20, 5, max_tokens=96, n_sources=3)
     b_t = RefScorer(14, 20, 5, max_tokens=96, n_sources=3)
     assert list(b_o.state_dict()) == list(b_t.state_dict())
     # same RNG use in the constructors: same init at a given seed
     torch.manual_seed(3)
-    a = p5_model.build_vis_dag_model_v4(n_sources=4).state_dict()
+    a = lineage_model.build_vis_dag_model(n_sources=4).state_dict()
     torch.manual_seed(3)
     b = ref["l137"].build_vis_dag_model_v4(n_sources=4).state_dict()
     assert all(torch.equal(a[k], b[k]) for k in a)
@@ -190,7 +190,7 @@ def test_random_bundle_loads_strictly_in_reference(ref, tmp_path):
     cfg = json.loads(CFG_PATH.read_text())
     path = tmp_path / "b.pt"
     make_random_bundle(path, cfg["cand"], seed=1)
-    b = p5_predict.load_bundle(path, params_key="a33373fa51cb")
+    b = predict.load_bundle(path, params_key="a33373fa51cb")
     assert b["params_key"] == "a33373fa51cb" and len(b["members"]) == 15
     m = b["members"][0]
     ref["l139"]._build_base_scorer_from_member(m["base"])  # strict load
@@ -203,25 +203,25 @@ def test_random_bundle_loads_strictly_in_reference(ref, tmp_path):
 def test_load_bundle_checks(tmp_path):
     cfg = json.loads(CFG_PATH.read_text()) if CFG_PATH.exists() else {"cand": {"K": 8}}
     b = make_random_bundle(None, cfg["cand"], seed=2)
-    p5_predict.load_bundle(b, params_key=params_key(cfg["cand"]))
+    predict.load_bundle(b, params_key=params_key(cfg["cand"]))
     with pytest.raises(ValueError, match="params_key"):
-        p5_predict.load_bundle(b, params_key="000000000000")
+        predict.load_bundle(b, params_key="000000000000")
     with pytest.raises(ValueError, match="not a"):
-        p5_predict.load_bundle({**b, "kind": "other"})
+        predict.load_bundle({**b, "kind": "other"})
     with pytest.raises(ValueError, match="5 folds x 3 seeds"):
-        p5_predict.load_bundle({**b, "members": b["members"][:14]})
+        predict.load_bundle({**b, "members": b["members"][:14]})
     m = b["members"][0]
-    model = p5_model.build_vis_dag_model_v4(
+    model = lineage_model.build_vis_dag_model(
         n_sources=len(m["dag"]["sources"]), source_dropout=0.0, use_d4_aug=False
     )
     bad = dict(m["dag"]["state_dict"])
     bad["extra.weight"] = torch.zeros(1)
     with pytest.raises(RuntimeError, match="unexpected"):
-        p5_model.load_dag_state(model, bad)
+        lineage_model.load_dag_state(model, bad)
     bad = dict(m["dag"]["state_dict"])
     bad.pop("head_site.bias")
     with pytest.raises(RuntimeError, match="missing"):
-        p5_model.load_dag_state(model, bad)
+        lineage_model.load_dag_state(model, bad)
 
 
 # ---------------------------------------------------------------------------------------------- predict
@@ -256,7 +256,7 @@ def test_predict_equals_reference(ref, seq, kw, chunk):
     c = seq["c"]
     bundle = make_random_bundle(None, seq["cfg"]["cand"], seed=5, cands=c, **kw)
     prev = (torch.are_deterministic_algorithms_enabled(), torch.get_num_threads())
-    ours = p5_predict.predict_bundle(bundle, c, chunk_groups=chunk)
+    ours = predict.predict_bundle(bundle, c, chunk_groups=chunk)
     assert (
         torch.are_deterministic_algorithms_enabled(),
         torch.get_num_threads(),
@@ -272,7 +272,7 @@ def test_predict_equals_reference(ref, seq, kw, chunk):
 def test_predict_empty_cands(ref, seq):
     c = {k: (v[:0] if isinstance(v, np.ndarray) else v) for k, v in seq["c"].items()}
     bundle = make_random_bundle(None, seq["cfg"]["cand"], seed=6)
-    ours = p5_predict.predict_bundle(bundle, c)
+    ours = predict.predict_bundle(bundle, c)
     theirs = ref["l139"].predict_p4_bundle_cpu(bundle, c)
     _assert_logits_equal(ours, theirs)
 
@@ -283,7 +283,7 @@ def test_predict_empty_cands(ref, seq):
 def _logit_sets(seq, ref):
     c = seq["c"]
     bundle = make_random_bundle(None, seq["cfg"]["cand"], seed=5, cands=c)
-    pred = p5_predict.predict_bundle(bundle, c)
+    pred = predict.predict_bundle(bundle, c)
     rng = np.random.default_rng(0)
     # large random logits: many positive events, so the packer has conflicts to resolve
     big = {
@@ -319,10 +319,10 @@ def test_decode_equals_reference(ref, seq, solver):
             theirs = ref["lc"].p4_decode(seq["c"], lg, seq["stats"], dcfg, bias)
         except SystemExit as e:  # the reference refused: so must we
             with pytest.raises(RuntimeError):
-                p5_decode.decode(seq["c"], lg, seq["stats"], dcfg)
+                decode.decode(seq["c"], lg, seq["stats"], dcfg)
             pytest.fail(f"{name}: reference decode refused the synthetic input: {e}")
         assert ref["ld"].check_lineage(theirs["lin"], seq["stats"]) == []
-        ours = p5_decode.decode(seq["c"], lg, seq["stats"], dcfg)
+        ours = decode.decode(seq["c"], lg, seq["stats"], dcfg)
         _cmp_decode(ours, theirs)
         assert ours["lin"].frame_map(seq["n_frames"]) == theirs["lin"].frame_map(
             seq["n_frames"]
@@ -337,7 +337,7 @@ def test_decode_equals_reference(ref, seq, solver):
 
 
 def test_v6_config_takes_greedy():
-    from cellsam3.video.lineage.p5_cands import load_config
+    from cellsam3.video.lineage.candidates import load_config
 
     assert load_config()["decode"]["solver"] == "highs"
     evs = [
@@ -358,17 +358,17 @@ def test_v6_config_takes_greedy():
             "w": 2.0,
         },
     ]
-    chosen, info = p5_decode.solve_dag_milp(evs, {1: 2}, solver="highs")
+    chosen, info = decode.solve_dag_milp(evs, {1: 2}, solver="highs")
     assert info["solver"] == "greedy" and chosen == [evs[1]]
 
 
 def test_lineage_api():
-    from test_v6_cands import _seq_events
-    from cellsam3.video.lineage.p5_stats import stats_from_labels
+    from test_lineage_candidates import _seq_events
+    from cellsam3.video.lineage.stats import stats_from_labels
 
     lab, _, _ = _seq_events()
     stats, n_frames = stats_from_labels(lab)
-    lin = p5_decode.Lineage(stats)
+    lin = decode.Lineage(stats)
     rows = lin.comp_tracks()
     assert rows.shape[1] == 4 and (rows[:, 3] == 0).all()
     fm = lin.frame_map(n_frames)

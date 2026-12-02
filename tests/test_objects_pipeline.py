@@ -7,11 +7,11 @@ when it is absent). The inputs are synthetic: a tracker RES (moving, dividing, m
 appearing discs, a division in the last two frames, a TRK blob that the detections split at
 T-2 / T-1), detection windows with noise, dropped cells, overlapping windows and a frame with
 no detection (written with `detections.write_shard_npz`), raw `t*.tif` frames, and a lineage
-bundle of random weights (`v6_bundle.make_random_bundle`, with norms from the candidates). The
+bundle of random weights (`lineage_bundle.make_random_bundle`, with norms from the candidates). The
 reference runs as a subprocess, as the v6 package runs it, both with and without `--df-no-det`.
 
 A second test runs the same stages through `track_video` with a stand-in predictor
-(`test_v6_detections.DetDemo`) and checks that they run and that the output is a valid CTC
+(`test_detections.DetDemo`) and checks that they run and that the output is a valid CTC
 result.
 """
 
@@ -27,12 +27,12 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from v6_bundle import make_random_bundle  # noqa: E402
+from lineage_bundle import make_random_bundle  # noqa: E402
 
 from cellsam3.video import detections as dt  # noqa: E402
 from cellsam3.video import objects as ob  # noqa: E402
 from cellsam3.video.frames import read_gray_raw  # noqa: E402
-from cellsam3.video.lineage.p5_cands import build_cands, cands_view, load_config  # noqa: E402
+from cellsam3.video.lineage.candidates import build_cands, cands_view, load_config  # noqa: E402
 from cellsam3.video.pipeline import objects_and_lineage  # noqa: E402
 from cellsam3.video.window import Window, plan_windows  # noqa: E402
 from cellsam3.video.windowtrack import Shard  # noqa: E402
@@ -265,7 +265,7 @@ def case(tmp_path_factory):
     import torch
 
     torch.save(make_bundle(cfg, cands), str(ckpt))
-    cfg_path = root / "lineage_p5.json"
+    cfg_path = root / "lineage.json"
     cfg_path.write_text(json.dumps(cfg))
     return {
         "root": root,
@@ -343,7 +343,7 @@ def test_without_a_bundle_the_output_is_the_plain_df(case):
     assert np.array_equal(labels, df) and np.array_equal(rows, df_rows)
     assert (rows[:, 3] == 0).all()
     # = the hybrid with an event-free lineage, up to the label numbers
-    from cellsam3.video.lineage.p5_stats import Lineage, stats_from_labels
+    from cellsam3.video.lineage.stats import Lineage, stats_from_labels
 
     term, _r, _c = ob.admit_terminal(
         case["trk"], case["rows"], case["det"], case["raw"]
@@ -383,7 +383,7 @@ def test_pipeline_refuses_a_bundle_of_other_candidate_parameters(case, tmp_path)
 # ------------------------------------------------------------------ through track_video ------
 def test_track_video_runs_the_object_stages(tmp_path):
     pytest.importorskip("torch")
-    from test_v6_detections import CFG, DetDemo
+    from test_detections import CFG, DetDemo
     import test_tracking_fakes as fk
 
     from cellsam3.video import TrackingConfig, track_video, write_ctc

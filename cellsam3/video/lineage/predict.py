@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from cellsam3.video.lineage.p5_model import (
+from cellsam3.video.lineage.model import (
     EventScorer,
-    build_vis_dag_model_v4,
+    build_vis_dag_model,
     load_dag_state,
 )
 
@@ -231,7 +231,7 @@ def _slice_unit_groups(unit: dict, g0: int, g1: int, s_idx: int):
     return b_sub, (p0, p1), (c0, c1)
 
 
-def _slice_unit_groups_p4(unit: dict, g0: int, g1: int, s_idx: int):
+def _slice_unit_groups_vis(unit: dict, g0: int, g1: int, s_idx: int):
     """`_slice_unit_groups` + the visual arrays."""
     b_sub, (p0, p1), (c0, c1) = _slice_unit_groups(unit, g0, g1, s_idx)
     o_grp = unit["opt_meta"][:, 0] if len(unit["opt_meta"]) else np.zeros(0, np.int32)
@@ -346,7 +346,7 @@ def predict_member_dag(
 
     for g0 in range(0, G, chunk_groups):
         g1 = min(G, g0 + chunk_groups)
-        b_sub, (p0, p1), (c0, c1) = _slice_unit_groups_p4(unit, g0, g1, s_idx)
+        b_sub, (p0, p1), (c0, c1) = _slice_unit_groups_vis(unit, g0, g1, s_idx)
         pred = model(_move(to_model_batch(b_sub, norm, include_merges=False)))
         nl_out[g0:g1] = pred["null_logit"].detach().cpu().numpy().astype(np.float32)
         if p1 > p0:
@@ -357,7 +357,7 @@ def predict_member_dag(
             )
 
     if M > 0:
-        empty_g, _, _ = _slice_unit_groups_p4(unit, 0, 0, s_idx)
+        empty_g, _, _ = _slice_unit_groups_vis(unit, 0, 0, s_idx)
         for m0 in range(0, M, chunk_merges):
             m1 = min(M, m0 + chunk_merges)
             ms = _slice_unit_merges(unit, m0, m1, s_idx)
@@ -425,12 +425,12 @@ def predict_bundle(
 ) -> dict:
     """Ensemble logits of a lineage bundle on one candidate set (port of `predict_p4_bundle_cpu`).
 
-    `threads`: torch CPU threads; None = env `P4_BUNDLE_THREADS` (default 1, as the reference;
+    `threads`: torch CPU threads; None = env `CELLSAM3_LINEAGE_THREADS` (default 1, as the reference;
     the reference's bit-exactness across CPUs assumes 1 thread and `DNNL_MAX_CPU_ISA=AVX2`,
     `MKL_CBWR=AVX2,STRICT` set before torch loads). Returns float32 arrays `null_logit (G,)`,
     `pair_logit (P,)`, `clump_logit (C,)`, `merge_logit (M, 3)`."""
     if threads is None:
-        threads = int(os.environ.get("P4_BUNDLE_THREADS", "1"))
+        threads = int(os.environ.get("CELLSAM3_LINEAGE_THREADS", "1"))
     c = dict(cands)
     c["meta"] = _meta(cands)
     with _torch_settings(int(threads)), torch.no_grad(), torch.amp.autocast("cpu", enabled=False):
@@ -462,7 +462,7 @@ def predict_bundle(
 
             d_spec = mem["dag"]
             d_sources = list(d_spec["sources"])
-            dag_model = build_vis_dag_model_v4(
+            dag_model = build_vis_dag_model(
                 n_sources=len(d_sources), source_dropout=0.0, use_d4_aug=False
             ).to(dev)
             load_dag_state(dag_model, d_spec["state_dict"])

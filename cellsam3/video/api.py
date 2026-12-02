@@ -196,7 +196,7 @@ def track_video(
     runs when `lineage` (a lineage bundle path) is given, else when `demo.lineage_ckpt` is set (see
     `load_video_model`); without one the result is the plain DF objects with every parent 0.
     `lineage_config` is the lineage config (a dict or a JSON path; None = the packaged
-    `lineage_p5.json`), whose candidate parameters must give the bundle's `params_key`.
+    `lineage.json`), whose candidate parameters must give the bundle's `params_key`.
     `df_no_det=True` fuses with all-zero detection maps (plain DF and hybrid; the admission
     and the lineage read the real maps), so no detection-only object enters the output (the
     default setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
@@ -365,8 +365,8 @@ def _check_objects(cfg, objects: bool, points) -> None:
 
 def _validate_lineage_inputs(lineage_ckpt, lineage_config):
     """Validate and load `lineage_config` and `lineage_ckpt` before GPU tracking begins."""
-    from cellsam3.video.lineage.p5_cands import params_key
-    from cellsam3.video.lineage.p5_predict import load_bundle
+    from cellsam3.video.lineage.candidates import params_key
+    from cellsam3.video.lineage.predict import load_bundle
     from cellsam3.video.pipeline import _lineage_config
 
     has_bundle = lineage_ckpt is not None and lineage_ckpt != ""

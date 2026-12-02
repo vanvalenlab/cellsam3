@@ -84,7 +84,7 @@ include = ["cellsam3*"]
 
 [tool.setuptools.package-data]
 cellsam3 = ["napari.yaml", "deploy_manifest.json"]
-"cellsam3.video.lineage" = ["lineage_p5.json"]
+"cellsam3.video.lineage" = ["lineage.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

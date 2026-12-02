@@ -19,7 +19,7 @@ hybrid output (see `cellsam3.video.track_video`).
 Before numpy and torch load, this module sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2`
 unless they are set: the CPU settings that the reference lineage step runs with, so that the
 CPU lineage step gives the same numbers on different CPUs. The thread counts are not set (that
-would slow the tracking); the lineage model runs on one torch thread (`P4_BUNDLE_THREADS`,
+would slow the tracking); the lineage model runs on one torch thread (`CELLSAM3_LINEAGE_THREADS`,
 default 1), and on one BLAS thread when `threadpoolctl` is installed.
 
 Checkpoint names, sizes and checksums are listed in `deploy_manifest.json`; remote aliases and

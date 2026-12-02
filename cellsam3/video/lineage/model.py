@@ -552,7 +552,7 @@ class VisDAGModelV4(VisDAGModel):
         }
 
 
-def build_vis_dag_model_v4(
+def build_vis_dag_model(
     n_sources: int, source_dropout: float = 0.5, use_d4_aug: bool = True
 ) -> VisDAGModelV4:
     """The bundle's DAG model shape."""

@@ -1,4 +1,4 @@
-"""T4a equivalence: P5 candidates + crops (`p5_cands.build_cands`) vs the reference
+"""T4a equivalence: P5 candidates + crops (`candidates.build_cands`) vs the reference
 `cleanroom` lineage step 4 (`div_frontier.load_stats` + `linchallenge.p4_cands` + the
 `cands.npz` round trip of `l141_challenge.lineage`). Every array must be equal: same keys,
 dtypes, shapes and values (floats exactly)."""
@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cellsam3.video.lineage import p5_cands
-from cellsam3.video.lineage.p5_cands import build_cands, cands_view, load_config, params_key
+from cellsam3.video.lineage import candidates
+from cellsam3.video.lineage.candidates import build_cands, cands_view, load_config, params_key
 
 TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training"))
 
@@ -240,7 +240,7 @@ def test_random_sequences_equal(tmp_path, seed):
     ours = _check(tmp_path, seq, family="trk")
     assert len(ours["group_meta"]) > 0
     if seed == 3:   # this draw has cut options and physics-gated extra pairs
-        assert (ours["opt_meta"][:, 1] == p5_cands.CUT).any()
+        assert (ours["opt_meta"][:, 1] == candidates.CUT).any()
         assert (~ours["pair_is_base"]).any()
 
 
@@ -257,7 +257,7 @@ def test_label_dtype_free_and_float_rejected():
 
 def test_config_and_params_key():
     cfg = load_config()
-    assert cfg["kind"] == p5_cands.P4_KIND
+    assert cfg["kind"] == candidates.P4_KIND
     assert params_key(cfg["cand"]) == "a33373fa51cb"
     ref_cfg = TR / "cleanroom" / "lineage_p5.json"
     if ref_cfg.exists():

@@ -80,7 +80,7 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
   `load_video_model` attaches it automatically.
 - `cellsam3_lineage.pt` (107 MB) is the lineage bundle (15
   models). Its `params_key` (`a33373fa51cb`) must agree with the candidate settings of the
-  packaged `cellsam3/video/lineage/lineage_p5.json`, checked before the lineage runs.
+  packaged `cellsam3/video/lineage/lineage.json`, checked before the lineage runs.
 - `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
   `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
 
@@ -191,7 +191,7 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   load `demo` with a `lineage` bundle. The `track_video` argument has priority. Without a
   bundle, the result is the detection-fusion objects, and every track has parent 0.
 - `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
-  packaged `lineage_p5.json`.
+  packaged `lineage.json`.
 - `df_no_det=True` fuses with empty detection maps (see the stages below). The default
   (`None`) uses the setting of the preset: on for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, off for the other presets and without a preset. `True` or `False` overrides it.
 - If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
@@ -246,7 +246,7 @@ for arrays that you already have. Some facts:
 - `result.report["objects"]` holds the record of the stages (no arrays): the mode
   (`hybrid`, `plain_df`, `skipped` or `failed`), the admission, the DF, the lineage counts, the hybrid
   counts, the CTC check and the times.
-- The lineage stage runs on the CPU. It sets torch to one thread (`P4_BUNDLE_THREADS`, default
+- The lineage stage runs on the CPU. It sets torch to one thread (`CELLSAM3_LINEAGE_THREADS`, default
   1) and, when `threadpoolctl` is installed, BLAS to one thread. `cellsam3` (the
   CLI) also sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` before numpy and torch
   load, so that the CPU numbers are the same on different CPUs. In your own Python
@@ -737,7 +737,7 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--tracker-ckpt` | optional stock `sam3.1_multiplex.pt` (needed only when `--weights` is a bare image-format detector) |
 | `--backbone-ckpt` | optional; an image-format checkpoint loaded first (it sets only the query count) |
 | `--lineage-ckpt` | `lineage` (`cellsam3_lineage.pt`) or local `cellsam3_lineage.pt`; enables parent links |
-| `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
+| `--lineage-config` | lineage config JSON (default: the packaged `lineage.json`) |
 | `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
 | `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets; `--no-df-no-det` turns it off |
 | `--strict-objects` | stop with the error when the object stages fail. Without it, the command prints a warning, writes the tracker labels, exits 0, and the report records `objects.mode = "failed"` with the stage and the error |

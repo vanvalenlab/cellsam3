@@ -12,12 +12,12 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage as ndi
 
-from cellsam3.video.lineage.p5_crops import extract_vis_arrays
-from cellsam3.video.lineage.p5_stats import A, C, Lineage, diam, stats_from_labels
+from cellsam3.video.lineage.crops import extract_vis_arrays
+from cellsam3.video.lineage.stats import A, C, Lineage, diam, stats_from_labels
 
 P4_KIND = "p4_vis_dag_milp"
 P4_BUNDLE_KIND = "p4_vis_dag_milp_bundle"
-CONFIG_PATH = Path(__file__).with_name("lineage_p5.json")
+CONFIG_PATH = Path(__file__).with_name("lineage.json")
 
 # nodefeat
 FEATURE_NAMES = (
@@ -48,7 +48,7 @@ KYMO_L = 32
 
 
 def load_config(path: Path | str | None = None) -> dict:
-    """The lineage config (`lineage_p5.json` shipped with the package by default)."""
+    """The lineage config (`lineage.json` shipped with the package by default)."""
     return json.loads(Path(path or CONFIG_PATH).read_text())
 
 
@@ -941,7 +941,7 @@ def build_cands(term_labels, term_rows, raw_frames, cand_cfg: dict, *,
     `(N, 4)` `(label, first, last, parent)` table of it (NOT read: the reference derives every
     track from the masks, `div_frontier.load_stats` ignores `res_track.txt`; kept for the
     interface); `raw_frames` `(T, H, W)` float32 raw frames (as `l81_mit.read_gray`); `cand_cfg`
-    the `"cand"` dict of `lineage_p5.json`. `family` is the admission family (`"trk"` or
+    the `"cand"` dict of `lineage.json`. `family` is the admission family (`"trk"` or
     `"trk_term"`), `source` the config's `default_source` (`"CTC"`).
 
     Returns a dict with:

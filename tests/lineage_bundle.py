@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from cellsam3.video.lineage.p5_model import EventScorer, build_vis_dag_model_v4
+from cellsam3.video.lineage.model import EventScorer, build_vis_dag_model
 
 BUNDLE_KIND = "p4_vis_dag_milp_bundle"
 MODEL_CFG = {
@@ -108,7 +108,7 @@ def make_random_bundle(
                     max_tokens=96,
                     n_sources=len(BASE_SOURCES) if base_token else 0,
                 )
-                dag = build_vis_dag_model_v4(
+                dag = build_vis_dag_model(
                     n_sources=len(dag_sources), source_dropout=0.5, use_d4_aug=True
                 )
                 dag_sd = _random_state(dag, rng, scale)

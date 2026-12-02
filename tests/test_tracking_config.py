@@ -77,7 +77,7 @@ def test_defaults_match_the_standard_ctc_command_line():
         0,
     )
     # the v6 lineage config ships with the package: greedy decode ("highs" is not "milp")
-    from cellsam3.video.lineage.p5_cands import load_config, params_key
+    from cellsam3.video.lineage.candidates import load_config, params_key
 
     lc = load_config()
     assert params_key(lc["cand"]) == "a33373fa51cb"

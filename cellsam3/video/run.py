@@ -397,7 +397,7 @@ def add_weight_args(g) -> None:
     g.add_argument(
         "--lineage-config",
         default=None,
-        help="lineage config JSON (default: the packaged lineage_p5.json)",
+        help="lineage config JSON (default: the packaged lineage.json)",
     )
     g.add_argument(
         "--no-objects",

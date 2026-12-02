@@ -7,7 +7,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from cellsam3.video.lineage.p5_stats import Lineage
+from cellsam3.video.lineage.stats import Lineage
 
 KIND = {0: "self", 1: "new", 2: "cut"}
 
@@ -800,7 +800,7 @@ def decode(
 ) -> dict:
     """Logits -> chosen events -> `Lineage`.
 
-    `dcfg` is the `decode` block of `lineage_p5.json` (`min_cycle`, `solver`, `time_limit`,
+    `dcfg` is the `decode` block of `lineage.json` (`min_cycle`, `solver`, `time_limit`,
     `bias_clump`, `event_bias`); `bias_split` None = `dcfg["event_bias"]` (default 0.0). Merges are not decoded (`include_merges=False`).
 
     Returns `{"lin": Lineage, "split_chosen", "chosen", "milp_info", "apply_info", "dag_info",
