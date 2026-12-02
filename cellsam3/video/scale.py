@@ -147,6 +147,23 @@ def probe_offsets(h: int, w: int, side: int, n: int = 3) -> list:
     return outs
 
 
+def _resize_crop(crop: np.ndarray, side: int) -> np.ndarray:
+    """Area-downsample `crop` to `(side, side)`, returning `crop` when already that size."""
+    side = int(side)
+    if crop.shape[:2] == (side, side):
+        return crop
+    try:
+        import cv2
+
+        return cv2.resize(crop, (side, side), interpolation=cv2.INTER_AREA)
+    except ImportError:
+        from PIL import Image
+
+        return np.asarray(
+            Image.fromarray(crop).resize((side, side), Image.Resampling.BOX)
+        )
+
+
 class Prober:
     """Runs the detector on ONE square crop and returns its instance areas.
 
@@ -157,16 +174,18 @@ class Prober:
 
     `frame` is one `(H, W, 3)` uint8 frame as `frames.preprocess_grays` returns it, i.e. what
     `run_sequence` will see. The call returns the `(N,)` float64 area of each instance in
-    native pixels^2 (empty when nothing is detected). SAM 3 hands its masks back at crop size,
-    and one crop pixel is one native pixel, so the area is the mask's pixel count. Only the
-    areas outlive the call: the estimator needs nothing else, and the first probe is the
-    whole frame, where N full-size masks would not fit in host memory on a large image.
-    Any object with this call signature and a `calls` counter is a prober to `estimate`.
+    native pixels^2 (empty when nothing is detected). Crops wider than `max_side` (when
+    `max_side > 0`) are area-downsampled to `max_side x max_side` before calling the
+    predictor, and the returned mask pixel counts are scaled by `(w.side / max_side) ** 2` so
+    areas remain in native pixels^2 without allocating full-crop masks. Only the areas outlive
+    the call: the estimator needs nothing else. Any object with this call signature and a
+    `calls` counter is a prober to `estimate`.
     """
 
-    def __init__(self, demo, prompt: str):
+    def __init__(self, demo, prompt: str, max_side: int = MODEL_INPUT):
         self.demo = demo
         self.prompt = prompt
+        self.max_side = int(max_side)
         self.calls = 0
 
     def __call__(self, frame: np.ndarray, w: Window) -> np.ndarray:
@@ -174,11 +193,18 @@ class Prober:
 
         from cellsam3.video.windowtrack import _empty_cache
 
-        pil = Image.fromarray(read(frame, w))  # already 3-channel uint8
+        crop = read(frame, w)
+        area_scale = 1.0
+        if self.max_side > 0 and w.side > self.max_side:
+            crop = _resize_crop(crop, self.max_side)
+            area_scale = (w.side / self.max_side) ** 2
+        pil = Image.fromarray(crop)  # already 3-channel uint8
         state = self.demo.init_state(resource_path=[pil])
         try:
             _, out = self.demo.add_prompt(state, frame_idx=0, text_str=self.prompt)
             areas = mask_areas(out["out_binary_masks"])
+            if area_scale != 1.0:
+                areas = areas * area_scale
             del out  # the crop-size masks; drop them before the cache is emptied
         finally:
             del state
@@ -227,11 +253,11 @@ def estimate(
 
     `prober(frame, Window)` returns the `(N,)` instance areas in native pixels^2 (see
     `Prober`). On success the dict has `ok=True`, `d_native`, `side` (the next window side),
-    `apparent`, `n_instances`, `converged`, `converged_at_iter`, `residual`, `trail`,
-    `probe_calls` and `reason=None`; on failure only `ok=False`, `d_native=None`, `trail`,
-    `probe_calls` and `reason`. It carries the full trajectory because the trajectory is the
-    evidence: a scale that converged in one step from the whole frame and one found four rungs
-    out deserve different trust, and the report should say which.
+    `apparent`, `n_instances`, `max_per_window`, `converged`, `converged_at_iter`, `residual`,
+    `trail`, `probe_calls` and `reason=None`; on failure only `ok=False`, `d_native=None`,
+    `trail`, `probe_calls` and `reason`. It carries the full trajectory because the trajectory
+    is the evidence: a scale that converged in one step from the whole frame and one found four
+    rungs out deserve different trust, and the report should say which.
     """
     h, w = frames[0].shape[:2]
     frame_max = max(h, w)
@@ -246,7 +272,8 @@ def estimate(
                 )
                 n_seen += len(d)
                 diams.append(d)
-        return (np.concatenate(diams) if diams else np.zeros(0)), n_seen
+        max_win = max((len(d) for d in diams), default=0)
+        return (np.concatenate(diams) if diams else np.zeros(0)), n_seen, max_win
 
     # Exclude larger crops after a CUDA OOM. Leave the handler before retrying so
     # its traceback cannot keep the failed detector state alive.
@@ -281,7 +308,7 @@ def estimate(
             if MIN_SIDE not in ladder:
                 ladder.append(MIN_SIDE)
             continue
-        diams, n_seen = measured
+        diams, n_seen, max_win = measured
         most = max(most, len(diams))
         trail.append({"phase": "search", "side": int(cand), "n_instances": int(n_seen)})
         if verbose:
@@ -333,7 +360,7 @@ def estimate(
         measured = bounded_probe(side)
         if measured is None:
             break
-        diams, n_seen = measured
+        diams, n_seen, max_win = measured
         if len(diams) < min_instances:
             trail.append(
                 {
@@ -374,6 +401,7 @@ def estimate(
             "side": int(new_side),
             "apparent": apparent,
             "n_instances": int(n_seen),
+            "max_per_window": int(max_win),
             "converged_at_iter": it,
             "residual": resid,
         }
@@ -420,7 +448,8 @@ class ScaleEstimate:
     window offsets; `converged` whether the refine phase reached its fixed point (False = its
     best iterate); `probe_calls` the detector calls spent; `trail` the search/refine
     trajectory of every attempt; `reason` why it failed, or which fallback fired; `n_frames`
-    the frames the last attempt pooled.
+    the frames the last attempt pooled; `max_per_window` the peak instance count seen in any
+    single window/frame probe of the accepted iterate.
     """
 
     d_native: float | None
@@ -431,6 +460,7 @@ class ScaleEstimate:
     trail: list
     reason: str | None
     n_frames: int
+    max_per_window: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -501,6 +531,7 @@ def estimate_diameter(
         trail=trail,
         reason=reason,
         n_frames=int(used),
+        max_per_window=int(est.get("max_per_window", 0)) if est["ok"] else 0,
     )
 
 

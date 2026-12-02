@@ -576,3 +576,338 @@ def test_other_multiplex_propagation_errors_surface():
             objects=False,
             verbose=False,
         )
+
+
+# --------------------------- Phase 1 working-resolution scaling & density forwarding --
+
+
+def _mask_iou(a: np.ndarray, b: np.ndarray) -> float:
+    inter = int((a & b).sum())
+    union = int((a | b).sum())
+    return inter / union if union else 0.0
+
+
+def _large_dividing_movie(
+    n_frames: int,
+    size: int,
+    divide_at: int,
+    *,
+    cell_a_start: tuple[float, float],
+    cell_a_step: float,
+    r_a: float,
+    mother_pos: tuple[float, float],
+    r_mother: float,
+    daughter_sep: float,
+    r_daughter: float,
+) -> tuple[np.ndarray, list[dict[str, np.ndarray]]]:
+    """Synthetic uint16 movie + per-frame native ground-truth instance masks."""
+    frames = np.full((n_frames, size, size), 100, dtype=np.uint16)
+    gt_per_frame: list[dict[str, np.ndarray]] = []
+    ay0, ax0 = cell_a_start
+    my, mx = mother_pos
+    for t in range(n_frames):
+        gt: dict[str, np.ndarray] = {}
+        ma = fk.disc(size, ay0, ax0 + cell_a_step * t, r_a)
+        frames[t][ma] = 3000
+        gt["a"] = ma
+        if t < divide_at:
+            mm = fk.disc(size, my, mx, r_mother)
+            frames[t][mm] = 3000
+            gt["mother"] = mm
+        else:
+            ml = fk.disc(size, my, mx - daughter_sep, r_daughter)
+            mr = fk.disc(size, my, mx + daughter_sep, r_daughter)
+            frames[t][ml] = 3000
+            frames[t][mr] = 3000
+            gt["d_left"] = ml
+            gt["d_right"] = mr
+        gt_per_frame.append(gt)
+    return frames, gt_per_frame
+
+
+def _assert_gt_masks_matched(
+    labels: np.ndarray,
+    gt_per_frame: list[dict[str, np.ndarray]],
+    min_iou: float = 0.90,
+) -> dict[str, list[int]]:
+    """Assert every native GT disc on every frame matches a distinct predicted label > min_iou."""
+    matched: dict[str, list[int]] = {}
+    for t, gt in enumerate(gt_per_frame):
+        used: set[int] = set()
+        for name, gt_mask in gt.items():
+            cy, cx = (int(round(v.mean())) for v in np.nonzero(gt_mask))
+            lab = int(labels[t, cy, cx])
+            assert lab > 0, f"frame {t} {name}: background at center {(cy, cx)}"
+            assert lab not in used, f"frame {t} {name}: label {lab} merged two GT discs"
+            used.add(lab)
+            iou = _mask_iou(labels[t] == lab, gt_mask)
+            assert iou > min_iou, f"frame {t} {name}: IoU {iou:.4f} <= {min_iou}"
+            matched.setdefault(name, []).append(lab)
+    return matched
+
+
+def test_large_cell_default_cap_and_hybrid_lineage_end_to_end(tmp_path):
+    """4 frames of 1400 x 1400 with cell_diameter=160 (native side 2016 > 1008):
+    checks default max_window_side=1008 vs uncapped max_window_side=0, report metadata,
+    mask IoU > 0.90, and objects=False vs objects=True (DetDemo + random bundle hybrid lineage)."""
+    from lineage_bundle import make_random_bundle
+    from test_detections import DetDemo
+
+    from cellsam3.video.lineage.candidates import load_config
+
+    class SizeRecordingDetDemo(DetDemo):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.init_sizes: list[tuple[int, int]] = []
+
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            self.init_sizes.extend(img.size for img in resource_path)
+            return super().init_state(resource_path, offload_video_to_cpu)
+
+    T, H, W = 4, 1400, 1400
+    frames, gt = _large_dividing_movie(
+        T,
+        H,
+        divide_at=2,
+        cell_a_start=(220.0, 200.0),
+        cell_a_step=16.0,
+        r_a=80.0,
+        mother_pos=(1080.0, 1050.0),
+        r_mother=80.0,
+        daughter_sep=76.0,
+        r_daughter=56.0,
+    )
+    base_kw = dict(
+        cell_diameter=160.0,
+        text_prompt="nuclear",
+        chunk_when_capped=0,
+        reseed_every=0,
+        verbose=False,
+    )
+
+    # 1. Capped default (max_window_side=1008) with objects=False
+    demo_trk = SizeRecordingDetDemo()
+    trk = track_video(demo_trk, frames, objects=False, **base_kw)
+    assert demo_trk.init_sizes and all(
+        max(sz) <= 1008 for sz in demo_trk.init_sizes
+    )
+    assert trk.labels.shape == (T, H, W) and trk.labels.dtype == np.int32
+    assert trk.report["native"] == [H, W]
+    assert trk.report["plan"]["side"] <= 1008
+    assert trk.report["plan"]["native_side"] == 2016 > 1008
+    assert 0.0 < trk.report["plan"]["work_zoom"] < 1.0
+    assert trk.n_tracks == 3 and (trk.rows[:, 3] == 0).all()
+    assert sorted((b, e) for _, b, e, _ in trk.rows.tolist()) == [
+        (0, 3),
+        (0, 3),
+        (2, 3),
+    ]
+    matched_trk = _assert_gt_masks_matched(trk.labels, gt, min_iou=0.90)
+    assert len(set(matched_trk["a"])) == 1
+    assert len(set(matched_trk["d_right"])) == 1
+
+    # 2. Uncapped (max_window_side=0) passes native 2016 x 2016 images to demo.init_state
+    demo_uncapped = SizeRecordingDetDemo()
+    uncapped = track_video(
+        demo_uncapped, frames, objects=False, max_window_side=0, **base_kw
+    )
+    assert demo_uncapped.init_sizes and all(
+        sz == (2016, 2016) for sz in demo_uncapped.init_sizes
+    )
+    assert uncapped.report["plan"]["side"] == 2016
+    assert "work_zoom" not in uncapped.report["plan"]
+    assert "native_side" not in uncapped.report["plan"]
+    assert uncapped.labels.shape == (T, H, W)
+    _assert_gt_masks_matched(uncapped.labels, gt, min_iou=0.90)
+
+    # 3. Capped default with objects=True + DetDemo + lineage_bundle.make_random_bundle hybrid lineage
+    lc = json.loads(json.dumps(load_config()))
+    lc["decode"]["event_bias"] = -10.0  # ensure the candidate division split is chosen
+    bundle_path = tmp_path / "lineage_bundle.pt"
+    make_random_bundle(bundle_path, lc["cand"], seed=0)
+
+    demo_hyb = SizeRecordingDetDemo()
+    hyb = track_video(
+        demo_hyb,
+        frames,
+        objects=True,
+        lineage=str(bundle_path),
+        lineage_config=lc,
+        **base_kw,
+    )
+    assert demo_hyb.init_sizes and all(
+        max(sz) <= 1008 for sz in demo_hyb.init_sizes
+    )
+    assert hyb.labels.shape == (T, H, W) and hyb.labels.dtype == np.int32
+    assert hyb.report["native"] == [H, W]
+    assert hyb.report["plan"]["side"] <= 1008
+    assert hyb.report["plan"]["native_side"] == 2016 > 1008
+    assert 0.0 < hyb.report["plan"]["work_zoom"] < 1.0
+    assert hyb.report["objects"]["mode"] == "hybrid"
+    assert hyb.report["objects"]["output"]["n_dividing_parents"] == 1
+    assert hyb.n_tracks == 4
+    div_rows = [tuple(r) for r in hyb.rows.tolist() if r[3] > 0]
+    assert len(div_rows) == 2
+    mother_ids = {r[3] for r in div_rows}
+    assert len(mother_ids) == 1
+    (mother_id,) = mother_ids
+    assert hyb.tracks[mother_id] == (0, 1) and hyb.parents[mother_id] == 0
+    for d_lab, b, e, par in div_rows:
+        assert (b, e, par) == (2, 3, mother_id)
+    matched_hyb = _assert_gt_masks_matched(hyb.labels, gt, min_iou=0.90)
+    assert set(matched_hyb["mother"]) == {mother_id}
+    assert len(set(matched_hyb["d_left"])) == 1
+    assert len(set(matched_hyb["d_right"])) == 1
+    assert {matched_hyb["d_left"][0], matched_hyb["d_right"][0]} == {
+        r[0] for r in div_rows
+    }
+
+
+def test_large_cell_multiwindow_fallback_and_capture_upsampling(monkeypatch):
+    """6 frames of 600 x 600 with cell_diameter=40 (native side 504 > 256) and max_window_side=256:
+    verifies multi-window capped crops, strict_objects=False fallback upsampling to native (T, H, W),
+    and direct run_sequence(..., capture={'keep_shards': True}) native shard/plan geometry."""
+    from test_detections import DetDemo
+
+    from cellsam3.video import detections as dt
+    from cellsam3.video import objects as ob
+
+    class SizeRecordingDetDemo(DetDemo):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.init_sizes: list[tuple[int, int]] = []
+
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            self.init_sizes.extend(img.size for img in resource_path)
+            return super().init_state(resource_path, offload_video_to_cpu)
+
+    T, H, W = 6, 600, 600
+    frames, gt = _large_dividing_movie(
+        T,
+        H,
+        divide_at=3,
+        cell_a_start=(90.0, 90.0),
+        cell_a_step=12.0,
+        r_a=22.0,
+        mother_pos=(460.0, 440.0),
+        r_mother=26.0,
+        daughter_sep=28.0,
+        r_daughter=20.0,
+    )
+    cfg = TrackingConfig(
+        diameter=40.0,
+        prompt="nuclear",
+        max_window_side=256,
+        chunk_when_capped=0,
+        reseed_every=0,
+    )
+
+    # 1. Tracker baseline across 4 overlapping 256x256 working windows
+    demo_trk = SizeRecordingDetDemo()
+    trk = track_video(demo_trk, frames, config=cfg, objects=False, verbose=False)
+    assert trk.report["plan"]["n_windows"] == 4
+    assert trk.report["plan"]["side"] <= 256
+    assert trk.report["plan"]["native_side"] == 504 > 256
+    assert 0.0 < trk.report["plan"]["work_zoom"] < 1.0
+    assert demo_trk.init_sizes and all(
+        max(sz) <= 256 for sz in demo_trk.init_sizes
+    )
+    assert trk.labels.shape == (T, H, W)
+    _assert_gt_masks_matched(trk.labels, gt, min_iou=0.90)
+
+    # 2. Direct run_sequence(..., capture={"keep_shards": True}) upsamples shards & plan to native
+    prep = preprocess_grays([to_gray01(f) for f in frames])
+    cap = {"keep_shards": True}
+    seq_demo = SizeRecordingDetDemo()
+    prepare_model(seq_demo, cfg)
+    seq_labels, seq_rows, seq_rep = run_sequence(
+        seq_demo, prep, cfg, "nuclear", verbose=False, capture=cap
+    )
+    assert seq_demo.init_sizes and all(max(sz) <= 256 for sz in seq_demo.init_sizes)
+    assert seq_labels.shape == (T, H, W)
+    np.testing.assert_array_equal(seq_labels, trk.labels)
+    np.testing.assert_array_equal(seq_rows, trk.rows)
+    assert seq_rep["native"] == [H, W]
+    assert cap["native_shape"] == (H, W) and 0.0 < cap["work_zoom"] < 1.0
+    native_plan = plan_windows(H, W, 40.0, target=cfg.target, overlap=cfg.overlap)
+    assert cap["plan"] == native_plan
+    assert cap["plan"].native_h == H and cap["plan"].native_w == W
+    assert cap["plan"].side == 504
+    assert len(cap["shards"]) == native_plan.n_windows == 4
+    for sh, nw in zip(cap["shards"], native_plan.windows):
+        assert sh.window == nw
+        assert sh.labels.shape == (T, nw.side, nw.side)
+        assert sh.dets is not None and sh.dets.shape == (T, nw.side, nw.side)
+    det_maps = dt.detection_maps(
+        [(s.window, s.dets) for s in cap["shards"]], H, W, T
+    )
+    assert det_maps.shape == (T, H, W) and det_maps.any()
+
+    # 3. Object step failure (strict_objects=False) under work_zoom < 1.0 STILL upsamples fallback
+    def boom(*a, **k):
+        raise RuntimeError("plain DF broke at work scale")
+
+    monkeypatch.setattr(ob, "plain_df", boom)
+    fallback = track_video(
+        SizeRecordingDetDemo(),
+        frames,
+        config=cfg,
+        objects=True,
+        strict_objects=False,
+        verbose=False,
+    )
+    assert fallback.report["objects"]["mode"] == "failed"
+    assert fallback.report["objects"]["stage"] == "plain_df"
+    assert fallback.labels.shape == (T, H, W)
+    np.testing.assert_array_equal(fallback.labels, trk.labels)
+    np.testing.assert_array_equal(fallback.rows, trk.rows)
+
+    with pytest.raises(RuntimeError, match="plain DF broke at work scale"):
+        track_video(
+            SizeRecordingDetDemo(),
+            frames,
+            config=cfg,
+            objects=True,
+            strict_objects=True,
+            verbose=False,
+        )
+
+
+def test_track_video_auto_diameter_forwards_max_per_window_to_fit_config(monkeypatch):
+    """track_video with automatic diameter (cell_diameter=None and cell_diameter=0) forwards
+    est.max_per_window into fit_config(..., objects_per_window=...)."""
+    import cellsam3.video.sequence as seq_mod
+
+    H = W = 512
+    centers = (110, 256, 402)
+    frame = np.full((H, W), 100, dtype=np.uint16)
+    for cy in centers:
+        for cx in centers:
+            frame[fk.disc(H, cy, cx, 16)] = 3000
+    frames = np.stack([frame, frame])
+
+    seen_objects_per_window: list[float | None] = []
+    real_fit_config = fit.fit_config
+
+    def spy_fit_config(*args, **kwargs):
+        seen_objects_per_window.append(kwargs.get("objects_per_window"))
+        return real_fit_config(*args, **kwargs)
+
+    monkeypatch.setattr(seq_mod, "fit_config", spy_fit_config)
+
+    for cell_diam in (None, 0):
+        res = track_video(
+            ImageDemo(),
+            frames,
+            cell_diameter=cell_diam,
+            text_prompt="nuclear",
+            objects=False,
+            chunk_when_capped=0,
+            reseed_every=0,
+            verbose=False,
+        )
+        est_max = res.report["scale"]["max_per_window"]
+        assert est_max == 9
+        assert seen_objects_per_window[-1] == pytest.approx(float(est_max))
+    assert len(seen_objects_per_window) == 2
+

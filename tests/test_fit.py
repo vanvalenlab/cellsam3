@@ -106,6 +106,123 @@ def test_old_estimate_name_is_the_per_window_estimate():
     assert estimate_gpu_gib(MOVIE, 16, N, SIDE) == estimate_window_gib(MOVIE, N, SIDE)
 
 
+@pytest.mark.parametrize(
+    "n_frames,budget,explicit,expected",
+    [
+        (92, 45, None, None),
+        (92, 26, None, 8),
+        (92, 23, None, 4),
+        (93, 23, None, 4),
+        (120, 22, None, 4),
+        (92, 17, None, 2),
+        (92, 15, None, 1),
+        (92, 23, 8, 8),
+    ],
+)
+def test_batch_fit_envelope(n_frames, budget, explicit, expected):
+    cfg = MOVIE.with_overrides(frame_batch_size=explicit)
+    out, info = fit_config(
+        cfg,
+        n_frames=n_frames,
+        side=SIDE,
+        budget_gib=budget,
+        can_reduce_frame_batch=True,
+    )
+    assert out.frame_batch_size == expected
+    if explicit is not None:
+        assert "frame_batch_size" not in levers(info)
+    elif expected is None:
+        assert out.chunk_frames == 0
+        assert info["levers"] == [] and not info["over_budget"]
+    else:
+        assert out.chunk_frames == 0
+        assert levers(info) == ["frame_batch_size"]
+        assert info["estimate_gib_after"] <= budget and not info["over_budget"]
+
+
+def test_combined_batch_and_chunk_fit_on_long_movie():
+    out, info = fit_config(
+        MOVIE,
+        n_frames=500,
+        side=SIDE,
+        budget_gib=18.0,
+        can_reduce_frame_batch=True,
+    )
+    assert out.frame_batch_size == 1
+    assert out.chunk_frames > fit.MIN_CHUNK and out.chunk_frames % fit.CHUNK_STEP == 0
+    assert levers(info) == ["frame_batch_size", "chunk_frames", "chunk_when_capped"]
+    assert info["estimate_gib_after"] <= 18.0 and not info["over_budget"]
+
+
+def test_multiplex_density_scaling_and_native_upsampling():
+    cfg_b1 = MOVIE.with_overrides(frame_batch_size=1)
+    e12 = estimate_window_gib(cfg_b1, N, 1008, objects_per_window=12)
+    e50 = estimate_window_gib(cfg_b1, N, 1008, objects_per_window=50)
+    e160 = estimate_window_gib(cfg_b1, N, 1008, objects_per_window=160)
+    assert e12 < e50 < e160
+
+    # side <= 1008 adds no mask-upsampling overhead; side > 1008 with objects > 0 does
+    assert estimate_window_gib(
+        MOVIE, N, 512, objects_per_window=50
+    ) == estimate_window_gib(MOVIE, N, 1008, objects_per_window=50)
+    assert estimate_window_gib(
+        MOVIE, N, SIDE, objects_per_window=0
+    ) == estimate_window_gib(MOVIE, N, 1008, objects_per_window=0)
+    assert estimate_window_gib(
+        MOVIE, N, SIDE, objects_per_window=50
+    ) > estimate_window_gib(MOVIE, N, 1008, objects_per_window=50)
+
+    # 160 objects (10 buckets): reduces frame_batch_size for detector AND chunks for tracker
+    out, info = fit_config(
+        MOVIE,
+        n_frames=N,
+        side=SIDE,
+        budget_gib=36.5,
+        can_reduce_frame_batch=True,
+        objects_per_window=160,
+    )
+    assert out.frame_batch_size == 8
+    assert out.chunk_frames == 24
+    assert levers(info) == ["frame_batch_size", "chunk_frames", "chunk_when_capped"]
+    assert info["estimate_gib_after"] <= 36.5 and not info["over_budget"]
+
+
+def test_text_tracking_applies_and_restores_fitted_batch(frames):
+    demo = PoolDemo()
+    demo.batched_grounding_batch_size = demo.postprocess_batch_size = 16
+    cfg = TrackingConfig(**CFG, max_gpu_gib=23)
+    _, _, report = run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert levers(report["fit"]) == ["frame_batch_size"]
+    assert [p[2] for p in demo.propagations] == [len(frames)]
+    assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 16)
+
+
+def test_detect_tracking_applies_and_restores_fitted_batch(frames):
+    class BatchPointDemo(fk.PointDemo):
+        def __init__(self):
+            super().__init__()
+            self.seen_batches = []
+
+        def init_state(self, resource_path, offload_video_to_cpu=False):
+            self.seen_batches.append(
+                (self.batched_grounding_batch_size, self.postprocess_batch_size)
+            )
+            return super().init_state(resource_path, offload_video_to_cpu)
+
+    demo = BatchPointDemo()
+    demo.batched_grounding_batch_size = demo.postprocess_batch_size = 16
+    cfg = TrackingConfig(**CFG, max_gpu_gib=22)
+    points = [[1, 0, 40, 30, 1]]
+    _, _, report = run_sequence(
+        demo, frames, cfg, "nuclear", verbose=False, points=points, detect=True
+    )
+    assert levers(report["fit"]) == ["frame_batch_size"]
+    assert report["fit"]["levers"][0]["new"] == 4
+    assert demo.seen_batches and set(demo.seen_batches) == {(4, 4)}
+    assert demo.propagations[0][2] == len(frames)
+    assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 16)
+
+
 def test_fit_applies_only_the_chunk_lever():
     c32 = est(replace(MOVIE, chunk_frames=32, chunk_when_capped=0))
     c40 = est(replace(MOVIE, chunk_frames=40, chunk_when_capped=0))
@@ -270,6 +387,18 @@ def test_auto_fit_false_refuses(frames):
         e.value
     )  # not a lever: it does not lower the peak
     assert demo.n_init == 0  # refused before tracking
+
+
+def test_auto_fit_false_computes_fit_frames_for_frame_batch_size_4(frames):
+    demo = ImageDemo()
+    base4 = fit.DET_BASE_GIB + 4 * fit.DET_BATCH_GIB
+    budget = base4 + 12.5 * fit.FRAME_GIB
+    cfg = TrackingConfig(**CFG, auto_fit=False, frame_batch_size=4, max_gpu_gib=budget)
+    with pytest.raises(GPUBudgetError) as e:
+        run_sequence(demo, frames, cfg, "nuclear", verbose=False)
+    assert "chunk_frames=12 or less" in str(e.value)
+    assert "limit_frames=12" in str(e.value)
+    assert demo.n_init == 0
 
 
 @pytest.mark.parametrize("case", ["fit", "refused", "no_fit_oom", "probe_oom"])
@@ -463,6 +592,104 @@ def test_run_sequence_recovers_from_a_window_oom(frames):
             "nuclear",
             verbose=False,
         )
+
+
+def test_oom_retry_steps_down_frame_batch_before_chunking_and_restores(frames, capsys):
+    class BatchOOMDemo(OOMDemo):
+        def __init__(self, n_oom):
+            super().__init__(n_oom)
+            self.batched_grounding_batch_size = 16
+            self.postprocess_batch_size = 16
+            self.attempts = []
+
+        def propagate_in_video(self, state, start_frame_idx, max_frame_num_to_track):
+            self.attempts.append(
+                (
+                    self.batched_grounding_batch_size,
+                    self.postprocess_batch_size,
+                    max_frame_num_to_track,
+                )
+            )
+            return super().propagate_in_video(
+                state, start_frame_idx, max_frame_num_to_track
+            )
+
+    cfg = TrackingConfig(**CFG)
+    w, kw = window_args(cfg)
+
+    # 2 OOMs: batch 16 -> 4 -> 1 at full 30 frames (zero chunk seams), then restores (16, 16)
+    demo, info = BatchOOMDemo(2), {"oom_retries": []}
+    sh = _track_window_with_retry(demo, frames, w, "nuclear", 3, cfg, kw, info)
+    assert sh.truncated_at is None and (sh.labels.reshape(30, -1).max(1) > 0).all()
+    assert [(p[1], p[2]) for p in demo.propagations] == [(0, 30)]
+    assert [a[:2] for a in demo.attempts] == [(16, 16), (4, 4), (1, 1)]
+    assert info["oom_retries"] == [
+        {"window": 3, "frames_per_pass": 30, "frame_batch_size": 4},
+        {"window": 3, "frames_per_pass": 30, "frame_batch_size": 1},
+    ]
+    assert (demo.batched_grounding_batch_size, demo.postprocess_batch_size) == (16, 16)
+    out = capsys.readouterr().out
+    assert "win   3: CUDA OOM at 30 frames/pass, batch 16 -> retry at batch 4" in out
+    assert "win   3: CUDA OOM at 30 frames/pass, batch 4 -> retry at batch 1" in out
+
+    # 3 OOMs: after reaching batch=1, halves frames_per_pass to 15 and still restores (16, 16)
+    demo3, info3 = BatchOOMDemo(3), {"oom_retries": []}
+    sh3 = _track_window_with_retry(demo3, frames, w, "nuclear", 3, cfg, kw, info3)
+    assert sh3.truncated_at is None
+    assert [(p[1], p[2]) for p in demo3.propagations] == [(0, 15), (0, 15)]
+    assert info3["oom_retries"] == [
+        {"window": 3, "frames_per_pass": 30, "frame_batch_size": 4},
+        {"window": 3, "frames_per_pass": 30, "frame_batch_size": 1},
+        {"window": 3, "frames_per_pass": 15},
+    ]
+    assert (demo3.batched_grounding_batch_size, demo3.postprocess_batch_size) == (
+        16,
+        16,
+    )
+
+    # All retries fail: restores (16, 16) and cites the failed pass's batch=1 estimate
+    demo_fail, info_fail = BatchOOMDemo(99), {"oom_retries": []}
+    with pytest.raises(OutOfGPUMemory) as e:
+        _track_window_with_retry(
+            demo_fail, frames, w, "nuclear", 3, cfg, kw, info_fail
+        )
+    assert (
+        demo_fail.batched_grounding_batch_size,
+        demo_fail.postprocess_batch_size,
+    ) == (16, 16)
+    need_b1 = estimate_window_gib(
+        replace(cfg, chunk_frames=8, frame_batch_size=1), 8, w.side
+    )
+    assert f"The estimate for 8 frames per pass is {need_b1:.1f} GiB" in str(e.value)
+
+    # User-locked frame_batch_size skips batch reduction and only halves frames_per_pass
+    locked_cfg = TrackingConfig(**CFG).with_overrides(frame_batch_size=8)
+    demo_locked, info_locked = BatchOOMDemo(1), {"oom_retries": []}
+    demo_locked.batched_grounding_batch_size = demo_locked.postprocess_batch_size = 8
+    _track_window_with_retry(
+        demo_locked, frames, w, "nuclear", 3, locked_cfg, kw, info_locked
+    )
+    assert info_locked["oom_retries"] == [{"window": 3, "frames_per_pass": 15}]
+    assert [(p[1], p[2]) for p in demo_locked.propagations] == [(0, 15), (0, 15)]
+    assert (
+        demo_locked.batched_grounding_batch_size,
+        demo_locked.postprocess_batch_size,
+    ) == (8, 8)
+
+    # run_sequence end-to-end: batch-first OOM retry preserves full pass and restores (16, 16)
+    demo_seq = BatchOOMDemo(1)
+    _, rows, rep = run_sequence(
+        demo_seq, frames, TrackingConfig(**CFG), "nuclear", verbose=False
+    )
+    assert rep["fit"]["oom_retries"] == [
+        {"window": 0, "frames_per_pass": 30, "frame_batch_size": 4}
+    ]
+    assert [p[2] for p in demo_seq.propagations] == [30]
+    assert (demo_seq.batched_grounding_batch_size, demo_seq.postprocess_batch_size) == (
+        16,
+        16,
+    )
+    assert len(rows) == 3
 
 
 def test_shared_gpu_budget_includes_own_reserved_memory(monkeypatch):
