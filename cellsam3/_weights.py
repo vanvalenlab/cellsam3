@@ -109,7 +109,7 @@ def _cached(
     return False
 
 
-def _fetch_hf(repo_id: str, filename: str, dest_dir: Path) -> Path:
+def _fetch_hf(repo_id: str, filename: str, dest_dir: Path, revision: str | None = None) -> Path:
     _ensure_ssl_certs()
     try:
         from huggingface_hub import hf_hub_download
@@ -126,6 +126,7 @@ def _fetch_hf(repo_id: str, filename: str, dest_dir: Path) -> Path:
         repo_id=repo_id,
         filename=filename,
         local_dir=str(dest_dir),
+        revision=revision,
         token=os.environ.get("HF_TOKEN") or None,
     )
     return Path(out)
@@ -231,7 +232,8 @@ def resolve_weights(
         if _cached(dest, expected_sha, expected_source=repo_id if custom_repo else None):
             return dest
         try:
-            downloaded = _fetch_hf(repo_id, filename, cdir)
+            revision = None if custom_repo else entry.get("hf_revision")
+            downloaded = _fetch_hf(repo_id, filename, cdir, revision)
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) != 404:
                 raise

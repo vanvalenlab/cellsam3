@@ -48,7 +48,7 @@ def load_bundle(bundle, params_key: str | None = None) -> dict:
         from cellsam3._weights import resolve_weights
 
         resolved = resolve_weights(bundle, kind="lineage")
-        bundle = torch.load(str(resolved), map_location="cpu", weights_only=False)
+        bundle = torch.load(str(resolved), map_location="cpu", weights_only=True)
     if not (isinstance(bundle, dict) and bundle.get("kind") == BUNDLE_KIND):
         raise ValueError(f"not a {BUNDLE_KIND} checkpoint")
     if params_key is not None and str(params_key) != bundle.get("params_key"):

@@ -2,9 +2,10 @@
   "system": "Cell segmentation, tracking and division lineage",
   "weights_included": false,
   "hf_repo": "vanvalenlab/cellsam3",
-  "license_note": "Weights derive from Meta SAM 3 / SAM 3.1; Meta's SAM License (licenses/SAM_LICENSE.txt) applies alongside the repository license.",
+  "license_note": "The Van Valen Lab Modified Apache License (LICENSE) covers the code and weights for non-commercial academic use. Meta's SAM License (licenses/SAM_LICENSE.txt) additionally applies to weights derived from SAM 3 / SAM 3.1.",
   "checkpoints": {
     "image": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
       "file": "cellsam3.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "image (SAM 3.1 Tri neck, 1024 queries)",
@@ -19,6 +20,7 @@
       "load_model_arg": "checkpoint"
     },
     "weights": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
       "file": "cellsam3_video.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "tracker (assembled keys detector.* and tracker.model.*)",
@@ -35,6 +37,7 @@
       "load_model_arg": "checkpoint"
     },
     "lineage": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
       "file": "cellsam3_lineage.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "kind": "cellsam3_lineage_bundle",

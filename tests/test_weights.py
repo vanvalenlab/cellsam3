@@ -8,6 +8,7 @@ alias of `load_video_model`, and the manifest.
 from __future__ import annotations
 
 import json
+import pickle
 import sys
 import types
 
@@ -20,7 +21,7 @@ from cellsam3 import model as loader
 from cellsam3.video import api
 from cellsam3.video import model as vmodel
 from cellsam3.video.config import Weights
-from cellsam3.video.lineage.predict import BUNDLE_KIND
+from cellsam3.video.lineage.predict import BUNDLE_KIND, load_bundle
 
 
 # ---------------------------------------------------------------------------
@@ -96,6 +97,35 @@ def test_load_model_reads_tracker_format(tmp_path, monkeypatch):
     assert set(got) == set(ref.state_dict())
     for k, v in ref.state_dict().items():
         assert torch.equal(got[k], v), k
+
+
+def test_load_model_requires_every_image_tensor(tmp_path, monkeypatch):
+    fake = types.ModuleType("sam3.model_builder")
+    fake.build_sam3_image_model = lambda **kw: _ImageModel(2)
+    monkeypatch.setitem(sys.modules, "sam3.model_builder", fake)
+    monkeypatch.setattr(loader, "_default_bpe_path", lambda p=None: None)
+    path = tmp_path / "partial.pt"
+    torch.save({"backbone.weight": torch.zeros(2, 2)}, path)
+    with pytest.raises(RuntimeError, match=r"missing .*backbone.bias"):
+        loader.load_model(path, device="cpu", patches=())
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda p: loader.load_model(p, device="cpu", patches=()),
+        vmodel.read_state_dict,
+        lambda p: vmodel.load_detector_weights(None, p),
+        vmodel.detector_query_count,
+        lambda p: vmodel.build_model(Weights(detector=p)),
+        load_bundle,
+    ],
+)
+def test_checkpoint_readers_reject_serialized_modules(tmp_path, read):
+    path = tmp_path / "module.pt"
+    torch.save(nn.Linear(2, 2), path)
+    with pytest.raises(pickle.UnpicklingError):
+        read(str(path))
 
 
 # ---------------------------------------------------------------------------

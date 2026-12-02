@@ -295,7 +295,7 @@ def load_model(
     apply_patches(patches)
 
     ckpt_path = resolve_weights(checkpoint, kind="image")
-    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=True)
     state_dict = tracker_to_image_state_dict(_extract_state_dict(ckpt))
     nq = num_queries or _query_count(state_dict)
 
@@ -316,12 +316,11 @@ def load_model(
     _resize_queries(model, nq)
 
     result = model.load_state_dict(state_dict, strict=False)
-    n_loaded = len(state_dict) - len(result.unexpected_keys)
-    if n_loaded == 0:
-        raise RuntimeError(f"no checkpoint tensor matched the model: {ckpt_path}")
     if result.missing_keys:
-        logger.warning(
-            "%d model tensors are absent from the checkpoint", len(result.missing_keys)
+        missing = ", ".join(result.missing_keys[:5])
+        raise RuntimeError(
+            f"{ckpt_path}: checkpoint is missing {len(result.missing_keys)} "
+            f"required model tensors, including {missing}"
         )
     if result.unexpected_keys:
         logger.info(

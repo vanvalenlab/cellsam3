@@ -31,7 +31,8 @@ def test_resolve_weights_hf_uri_and_alias_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
     calls = []
 
-    def fake_fetch_hf(repo_id, filename, dest_dir):
+    def fake_fetch_hf(repo_id, filename, dest_dir, revision=None):
+        assert revision is None
         calls.append((repo_id, filename))
         out = Path(dest_dir) / filename
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -69,13 +70,15 @@ def test_resolve_weights_sha256_mismatch_redownloads(tmp_path, monkeypatch):
                 "file": "cellsam3.pt",
                 "hf_repo": "vanvalenlab/cellsam3",
                 "sha256": good_sha,
+                "hf_revision": "a" * 40,
             }
         },
     )
     bad_cached = tmp_path / "cellsam3.pt"
     bad_cached.write_bytes(b"corrupted-partial")
 
-    def fake_fetch_hf(repo_id, filename, dest_dir):
+    def fake_fetch_hf(repo_id, filename, dest_dir, revision=None):
+        assert revision == "a" * 40
         p = Path(dest_dir) / filename
         p.write_bytes(good_bytes)
         return p

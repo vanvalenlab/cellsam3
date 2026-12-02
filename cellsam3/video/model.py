@@ -43,7 +43,7 @@ def read_state_dict(path: str) -> "OrderedDict[str, torch.Tensor]":
     from cellsam3._weights import resolve_weights
 
     resolved = resolve_weights(path, kind="image")
-    obj = torch.load(str(resolved), map_location="cpu", weights_only=False)
+    obj = torch.load(str(resolved), map_location="cpu", weights_only=True)
     if isinstance(obj, dict):
         for wrapper in ("model_state_dict", "model", "state_dict", "module"):
             inner = obj.get(wrapper)
@@ -240,7 +240,7 @@ def load_detector_weights(demo, ckpt: str | dict) -> None:
         raw = torch.load(
             str(resolve_weights(ckpt, kind="video")),
             map_location="cpu",
-            weights_only=False,
+            weights_only=True,
         )
     sd = _unwrap_assembled_dict(raw)
     if not isinstance(sd, dict):
@@ -259,7 +259,7 @@ def detector_query_count(ckpt: str) -> int:
     from cellsam3._weights import resolve_weights
 
     resolved = resolve_weights(ckpt, kind="video")
-    load_kw = {"map_location": "cpu", "weights_only": False}
+    load_kw = {"map_location": "cpu", "weights_only": True}
     if "mmap" in inspect.signature(torch.load).parameters:
         load_kw["mmap"] = True
     obj = torch.load(str(resolved), **load_kw)
@@ -285,7 +285,7 @@ def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = Fa
         raise ValueError("weights.detector is required")
 
     det_path = str(resolve_weights(weights.detector, kind="video"))
-    raw = torch.load(det_path, map_location="cpu", weights_only=False)
+    raw = torch.load(det_path, map_location="cpu", weights_only=True)
     sd = _unwrap_assembled_dict(raw)
     if not isinstance(sd, dict) or not sd:
         raise ValueError(f"{det_path}: checkpoint does not contain a state dict")

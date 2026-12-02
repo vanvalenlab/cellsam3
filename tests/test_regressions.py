@@ -41,7 +41,7 @@ def test_weights_custom_hf_repo_does_not_shadow_default_cache(tmp_path, monkeypa
 
     calls = []
 
-    def fake_fetch_hf(repo_id, filename, dest_dir):
+    def fake_fetch_hf(repo_id, filename, dest_dir, revision=None):
         calls.append((repo_id, filename))
         p = Path(dest_dir) / filename
         p.write_bytes(b"custom-repo-bytes")
@@ -59,7 +59,7 @@ def test_weights_custom_hf_repo_does_not_shadow_default_cache(tmp_path, monkeypa
 def test_weights_hf_uris_from_different_repos_do_not_collide(tmp_path, monkeypatch):
     monkeypatch.setenv("CELLSAM3_CACHE", str(tmp_path))
 
-    def fake_fetch_hf(repo_id, filename, dest_dir):
+    def fake_fetch_hf(repo_id, filename, dest_dir, revision=None):
         out = Path(dest_dir) / filename
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(repo_id.encode())
@@ -115,7 +115,7 @@ def test_weights_sha256_mismatch_unlinks_bad_download(tmp_path, monkeypatch):
         },
     )
 
-    def fake_fetch_hf(repo_id, filename, dest_dir):
+    def fake_fetch_hf(repo_id, filename, dest_dir, revision=None):
         p = Path(dest_dir) / filename
         p.write_bytes(b"tampered")
         return p
