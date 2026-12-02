@@ -1,0 +1,11 @@
+name: cellsam3
+display_name: CellSAM3
+schema_version: 0.2.0
+contributions:
+  commands:
+    - id: cellsam3.segment_image
+      title: Segment an image
+      python_name: cellsam3.napari_plugin._widget:SegmentationWidget
+  widgets:
+    - command: cellsam3.segment_image
+      display_name: Segment an image
