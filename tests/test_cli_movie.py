@@ -226,3 +226,19 @@ def test_points_flag_reaches_the_runner_as_an_array_or_none(
     assert main(argv) == 0 and seen["points"] is None
     with pytest.raises(FileNotFoundError):
         main([*argv, "--points", str(tmp_path / "missing.csv")])
+
+
+@pytest.mark.parametrize("target", [".", "result", ".."])
+def test_track_rejects_overlapping_directories_before_read(tmp_path, target):
+    source = tmp_path / "frames"
+    source.mkdir()
+    with pytest.raises(ValueError, match="must be separate"):
+        run.track(source, source / target, Weights(), TrackingConfig(), objects=False)
+
+
+def test_movie_protects_input_in_output_directory(tmp_path):
+    movie_path = tmp_path / "labels.tif"
+    movie_path.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        run.track_movie(movie_path, tmp_path, Weights(), TrackingConfig(prompt="nuclear"))
+    assert movie_path.read_bytes() == b"original"

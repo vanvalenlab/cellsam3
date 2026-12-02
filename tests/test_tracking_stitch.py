@@ -447,15 +447,13 @@ def test_assemble_labels_empty_sequence():
     assert rows == [] and len(masks) == 2 and stats["tracks_written"] == 0
 
 
-def test_write_ctc_digits_overwrite_and_round_trip(tmp_path):
+def test_write_ctc_digits_and_round_trip(tmp_path):
     script = {t: {1: (40, 30 + t, 8), 2: (20, 60, 5)} for t in range(3)}
     T = max(script) + 1
     labels, rows, _ = assemble_labels(canvases_of(script)(), (T, 80, 80), verbose=False)
     out = tmp_path / "res"
     out.mkdir()
-    (out / "stale.txt").write_text("x")
     write_ctc(TrackedVideo(labels, rows), out, digits=4)
-    assert not (out / "stale.txt").exists()
     assert sorted(p.name for p in out.glob("mask*.tif")) == [
         "mask0000.tif",
         "mask0001.tif",
@@ -466,6 +464,7 @@ def test_write_ctc_digits_overwrite_and_round_trip(tmp_path):
     assert got_rows == [tuple(r) for r in rows.tolist()]
     assert all((m == lab).all() for m, lab in zip(got_masks, labels))
     # default padding: at least 3 digits, more when the sequence needs them
+    out = tmp_path / "default"
     write_ctc(TrackedVideo(labels, rows), out)
     assert sorted(p.name for p in out.glob("mask*.tif"))[0] == "mask000.tif"
     big = TrackedVideo(np.zeros((1001, 2, 2), np.int32), np.zeros((0, 4), np.int64))
@@ -489,3 +488,50 @@ def masks_dtype(out):
 def test_canvas_helper_shape(bad):
     c = next(iter(canvases_of({0: {1: (10, 10, 3)}})()))[1]
     assert c.shape == (80, 80) and c.max() == 1
+
+
+def test_write_ctc_protects_existing_files_and_symlinks(tmp_path):
+    result = TrackedVideo(np.zeros((1, 2, 2), np.int32), np.empty((0, 4), int))
+    out = tmp_path / "res"
+    out.mkdir()
+    sentinel = out / "data.txt"
+    sentinel.write_text("keep")
+    with pytest.raises(FileExistsError):
+        write_ctc(result, out)
+    assert sentinel.read_text() == "keep"
+    link = tmp_path / "link"
+    link.symlink_to(out)
+    with pytest.raises(FileExistsError):
+        write_ctc(result, link)
+
+
+def test_write_ctc_discards_partial_result(tmp_path, monkeypatch):
+    result = TrackedVideo(np.zeros((2, 2, 2), np.int32), np.empty((0, 4), int))
+    out = tmp_path / "res"
+    calls = []
+
+    def write(path, *args, **kwargs):
+        if calls:
+            raise OSError("disk full")
+        path.touch()
+        calls.append(path)
+
+    monkeypatch.setattr(tifffile, "imwrite", write)
+    with pytest.raises(OSError, match="disk full"):
+        write_ctc(result, out)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_ctc_preserves_concurrent_output(tmp_path, monkeypatch):
+    result = TrackedVideo(np.zeros((1, 2, 2), np.int32), np.empty((0, 4), int))
+    out = tmp_path / "res"
+
+    def competing_write(path, *args, **kwargs):
+        path.touch()
+        out.mkdir()
+        (out / "result.txt").write_text("other writer")
+
+    monkeypatch.setattr(tifffile, "imwrite", competing_write)
+    with pytest.raises(OSError):
+        write_ctc(result, out)
+    assert [p.name for p in out.iterdir()] == ["result.txt"]

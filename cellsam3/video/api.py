@@ -37,6 +37,8 @@ one call. The model and SAM 3 are imported only when a function needs them.
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
+from tempfile import TemporaryDirectory
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -602,14 +604,29 @@ def _objects(
     return out.astype(np.int32), np.asarray(out_rows, np.int64).reshape(-1, 4), info
 
 
+def _check_output_dir(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
+        raise FileExistsError(f"Output must be a new or empty directory: {path}")
+
+
+@contextmanager
+def _stage_output_dir(path: Path):
+    _check_output_dir(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "output"
+        staged.mkdir()
+        yield staged
+        # Renaming a directory atomically refuses a concurrent nonempty destination.
+        staged.replace(path)
+
+
 def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
     """Write `result` as a CTC RES folder: `mask<NNN>.tif` (uint16, zlib) and `res_track.txt`.
 
     `digits` is the zero padding of the mask numbers, by default `max(3, len(str(T - 1)))`.
-    An existing `out_dir` is replaced. Returns `out_dir`.
+    Supply a new or empty output directory. Returns `out_dir`.
     """
-    import shutil
-
     import tifffile
 
     out_dir = Path(out_dir)
@@ -620,15 +637,13 @@ def write_ctc(result: TrackedVideo, out_dir, digits: int | None = None) -> Path:
         )
     if digits is None:
         digits = max(3, len(str(len(labels) - 1)))
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-    for t in range(len(labels)):
-        tifffile.imwrite(
-            out_dir / f"mask{t:0{digits}d}.tif",
-            labels[t].astype(np.uint16),
-            compression="zlib",
-        )
-    lines = [f"{lab} {b} {e} {par}" for lab, b, e, par in rows.tolist()]
-    (out_dir / "res_track.txt").write_text(("\n".join(lines) + "\n") if lines else "")
+    with _stage_output_dir(out_dir) as staged:
+        for t in range(len(labels)):
+            tifffile.imwrite(
+                staged / f"mask{t:0{digits}d}.tif",
+                labels[t].astype(np.uint16),
+                compression="zlib",
+            )
+        lines = [f"{lab} {b} {e} {par}" for lab, b, e, par in rows.tolist()]
+        (staged / "res_track.txt").write_text(("\n".join(lines) + "\n") if lines else "")
     return out_dir

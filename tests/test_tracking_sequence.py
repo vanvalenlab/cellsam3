@@ -66,14 +66,12 @@ def test_run_sequence_returns_a_valid_volume(frames):
     assert masks[29][90, 98] != 0 and masks[29][90, 98] != masks[29][90, 82]
 
 
-def test_track_function_replaces_the_res(seq, tmp_path):
+def test_track_function_writes_to_an_empty_res(seq, tmp_path):
     out = tmp_path / "DS" / "01_RES"
     out.mkdir()
-    (out / "old.txt").write_text("x")
     rep = track(
         seq, out, Weights(), TrackingConfig(**CFG), demo=ImageDemo(), verbose=False
     )
-    assert not (out / "old.txt").exists()
     assert rep["output"] == {"dir": str(out), "masks": 30} and rep["digits"] == 3
     assert "total" in rep["seconds"] and "lineage" not in rep
     assert (out / "res_track.txt").exists()

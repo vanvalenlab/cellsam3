@@ -135,6 +135,7 @@ def track(
     """
     from cellsam3.video.api import (
         _check_objects,
+        _check_output_dir,
         _fill_diameter,
         _track,
         _validate_lineage_inputs,
@@ -159,6 +160,10 @@ def track(
             weights.lineage, lineage_config
         )
     input_dir, output_dir = Path(input_dir), Path(output_dir)
+    source, target = input_dir.resolve(), output_dir.resolve()
+    if source.is_relative_to(target) or target.is_relative_to(source):
+        raise ValueError("Input and output directories must be separate")
+    _check_output_dir(output_dir)
     df_no_det = df_no_det_for(dataset or input_dir.resolve().parent.name, df_no_det)
     t0 = time.time()
     files = list_frames(input_dir)  # name order, as the tracker reads them
@@ -224,7 +229,6 @@ def track(
         objects_per_window=est_objects,
     )
     digits = frame_digits(track_files[0])
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
     write_ctc(result, output_dir, digits=digits)
     report = result.report
     if est is not None:
@@ -279,7 +283,9 @@ def track_movie(
     from cellsam3.io import read_movie
     from cellsam3.video.api import (
         _check_objects,
+        _check_output_dir,
         _validate_lineage_inputs,
+        _stage_output_dir,
         track_video,
         write_ctc,
     )
@@ -300,6 +306,7 @@ def track_movie(
     if bool(objects) and points is None:
         _validate_lineage_inputs(weights.lineage, lineage_config)
     out_dir = Path(out_dir)
+    _check_output_dir(out_dir)
     t0 = time.time()
     frames = read_movie(
         movie_path, channel=channel, time_axis=time_axis, verbose=verbose
@@ -325,7 +332,6 @@ def track_movie(
         detect=detect,
         verbose=verbose,
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
     report = result.report
     report["movie"] = {
         "path": str(movie_path),
@@ -336,23 +342,26 @@ def track_movie(
     }
     output = {
         "dir": str(out_dir),
-        "res": str(write_ctc(result, out_dir / "RES")),
-        "labels": str(write_labels_tif(result, out_dir / "labels.tif")),
+        "res": str(out_dir / "RES"),
+        "labels": str(out_dir / "labels.tif"),
         "masks": result.n_frames,
     }
     report["output"] = output
 
-    def save_report():
+    def save_report(folder):
         report["seconds"]["total"] = round(time.time() - t0, 1)
-        with open(out_dir / "report.json", "w") as f:
+        with open(folder / "report.json", "w") as f:
             json.dump(report, f, indent=2, default=str)
 
-    save_report()  # before the overlay: its failure must not lose the run's report
+    with _stage_output_dir(out_dir) as staged:
+        write_ctc(result, staged / "RES")
+        write_labels_tif(result, staged / "labels.tif")
+        save_report(staged)
     if overlay:
         output["overlay"] = str(
             write_overlay(frames, result, out_dir / "overlay.mp4", fps=fps)
         )
-        save_report()
+        save_report(out_dir)
     if verbose:
         print(f"RES, labels.tif, report.json -> {out_dir}", flush=True)
     return report
@@ -546,7 +555,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     ap.add_argument(
         "--input", required=True, help="sequence folder with the t*.tif frames"
     )
-    ap.add_argument("--output", required=True, help="RES folder to write")
+    ap.add_argument("--output", required=True, help="new or empty RES folder, separate from the input")
     add_weight_args(ap.add_argument_group("weights"))
     g = ap.add_argument_group("dataset")
     g.add_argument(
@@ -579,7 +588,7 @@ def build_movie_parser(prog: str | None = None) -> argparse.ArgumentParser:
     ap.add_argument(
         "--output",
         required=True,
-        help="output folder (RES/, labels.tif, report.json, overlay)",
+        help="new or empty output folder (RES/, labels.tif, report.json, overlay)",
     )
     g = ap.add_argument_group("movie")
     g.add_argument(
