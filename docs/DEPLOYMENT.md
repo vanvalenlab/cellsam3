@@ -12,7 +12,9 @@ and combines detector and tracker masks. Add the lineage checkpoint to identify 
 - The weights, hosted at [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3)
   and downloaded automatically into `~/.cache/cellsam3` (`CELLSAM3_CACHE` overrides), or passed
   as local `.pt` files. `cellsam3 manifest` prints their names, byte sizes and sha256 checksums.
-  Meta's SAM License (`licenses/SAM_LICENSE.txt`, see `NOTICE`) applies to the weights.
+  The code and weights are licensed for non-commercial academic use under the lab’s
+  [Modified Apache License](../LICENSE). Meta’s [SAM License](../licenses/SAM_LICENSE.txt)
+  also applies to derived weights.
 
 ## Install
 
@@ -56,9 +58,22 @@ The `overlay` extra installs `imageio[ffmpeg]`. `write_overlay` and `cellsam3 tr
 To download from Hugging Face Hub, accept the terms on the repository page
 and run `hf auth login` (or set `HF_TOKEN`) once before auto-downloading weights.
 
+## Running the CPU test suite
+
+From a source checkout, run:
+
+```bash
+uv sync --extra dev
+uv run --no-sync pytest
+```
+
+The real-checkpoint integration test requires CUDA. Tests for optional GUI and video export
+features run when their dependencies are installed.
+
 ## Weights
 
 The manifest names three release checkpoints for [`vanvalenlab/cellsam3`](https://huggingface.co/vanvalenlab/cellsam3).
+The default aliases download from the immutable Hub commit in each entry’s `hf_revision` field and verify the file’s SHA-256.
 Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 
 | manifest key | public file | alias | `load_model` | `load_video_model` kwarg | `cellsam3 segment` | `cellsam3 track`, `track-movie` |

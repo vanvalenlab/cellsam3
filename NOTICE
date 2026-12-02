@@ -1,6 +1,10 @@
 CellSAM3
 Copyright 2026 The Van Valen Lab at the California Institute of Technology (Caltech)
 
+The CellSAM3 code and weights are licensed for non-commercial academic use under the
+Van Valen Lab Modified Apache License included in LICENSE. For other uses, including
+commercial use, contact vanvalenlab@gmail.com.
+
 This product fine-tunes and builds upon the following third-party work:
 
 --------------------------------------------------------------------------------

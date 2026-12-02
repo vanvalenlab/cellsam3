@@ -64,7 +64,7 @@ result = track_video(demo, frames, text_prompt="wholecell")         # result.lab
 write_ctc(result, "fov1_RES")
 ```
 
-Or run one command to write `fov1_out/RES/` (CTC format), `fov1_out/labels.tif`,
+Choose a new or empty output directory. Run one command to write `fov1_out/RES/` (CTC format), `fov1_out/labels.tif`,
 `fov1_out/report.json`, and `fov1_out/overlay.mp4` (`overlay.gif` without the `overlay` extra):
 
 ```bash
@@ -96,8 +96,9 @@ clicked cells.
 - **GPU memory fitting**: tracking automatically chunks long sequences to fit the visible GPU's
   memory budget. See [Which GPU do I need](docs/DEPLOYMENT.md#which-gpu-do-i-need).
 - **Manifest & licenses**: run `cellsam3 manifest` to inspect pinned filenames, byte sizes, and
-  SHA-256 checksums. Meta's SAM License (`licenses/SAM_LICENSE.txt`, see `NOTICE`) applies to the
-  derived model weights alongside this repository's `LICENSE`.
+  SHA-256 checksums. The code and weights are licensed for non-commercial academic use under
+  the [Van Valen Lab Modified Apache License](LICENSE). Meta’s [SAM License](licenses/SAM_LICENSE.txt)
+  also applies to derived weights. See [NOTICE](NOTICE) for attribution.
 
 ## Documentation
 
