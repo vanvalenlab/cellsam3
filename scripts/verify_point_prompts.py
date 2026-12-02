@@ -102,7 +102,7 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage
 
-DATA = Path("/resnick/groups/vanvalenlab/etsou/datasets/ctc/Fluo-N2DL-HeLa")
+DATA = Path("datasets/ctc/Fluo-N2DL-HeLa")
 PRESET = "Fluo-N2DL-HeLa"
 DIAM = 23.3
 COVER = 0.5  # a mask is on its cell when it covers this fraction of the TRA marker

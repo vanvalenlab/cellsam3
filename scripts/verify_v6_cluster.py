@@ -1,6 +1,6 @@
-"""Helper of `scripts/verify_v6_cluster.sh`: compare the deploy package with the v6 package run.
+"""Compare tracking results with a reference run.
 
-Three subcommands (all paths are arguments; the shell script holds the cluster paths):
+Three subcommands (all paths are arguments):
 
   compare A B
       Compare a pair of CTC RES folders. Require identical file sets (ignoring

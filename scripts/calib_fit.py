@@ -5,7 +5,7 @@
                                           [--include-partial]
 
 Pure numpy, no `cellsam3` import: it runs on the login node. It reads every `calib_*.out`
-under `--logs` (the stdout of `scripts/calibrate_gpu.slurm`). Each line
+under `--logs`. Each line
 
     win N @(y,x) side=S objects=O per-frame med=M overlap_px=.. peak=P GiB
 
@@ -41,10 +41,9 @@ from pathlib import Path
 
 import numpy as np
 
-MYOUT = "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill"
-DEFAULT_LOGS = f"{MYOUT}/_deploy_calib/logs"
+DEFAULT_LOGS = "logs"
 
-#: The arms of scripts/calibrate_gpu.slurm, in arm order.
+#: The calibration runs, in arm order.
 EXPECTED_TAGS = [
     "macro_p768",
     "macro_p384",

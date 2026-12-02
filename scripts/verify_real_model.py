@@ -52,14 +52,8 @@ from pathlib import Path
 
 import numpy as np
 
-RAW = Path(
-    "/resnick/groups/vanvalenlab/eemerson/macrophages/MSK/20260911-AN_fibroblast-death"
-)
-#: The gate reference: the 2026-10-06 run's refine fixed point BEFORE its density polish (the
-#: last `refine side=... d_native=...` line before the first `polish` line of
-#: `$MYOUT/_adhoc/msk_20260911/logs/msk0911_4042994_<0-6>.out`, training repo bb776e4). The
-#: approved spec ports the estimator without the polish (training log 40 adopted no-polish
-#: later that day, commit 0b17a31: the polish mis-scales sparse fields).
+RAW = Path("datasets/macrophages")
+# Reference diameters before density refinement.
 REFERENCE = {
     "3t3_death_1/fov1": 117.8,
     "3t3_death_1/fov2": 125.4,
@@ -69,8 +63,7 @@ REFERENCE = {
     "no_death/fov1": 103.7,
     "no_death/fov2": 117.2,
 }
-#: The diameters that 2026-10-06 run tracked at, after the polish (`_adhoc/msk_20260911/
-#: REPORT.md` section 4). Informational only: the package has no polish.
+# Historical diameters after density refinement.
 RECORDED_POLISHED = {
     "3t3_death_1/fov1": 99.2,
     "3t3_death_1/fov2": 108.9,
@@ -80,9 +73,7 @@ RECORDED_POLISHED = {
     "no_death/fov1": 97.2,
     "no_death/fov2": 117.2,
 }
-PROD_LOGS = Path(
-    "/resnick/groups/vanvalenlab/xwang3/_cleanroom_hscfill/_adhoc/msk_20260911/logs"
-)
+PROD_LOGS = Path("reference/logs")
 DIAM_TOL = 0.10
 IOU_GATE = 0.95
 TRACK_TOL = 0.05
