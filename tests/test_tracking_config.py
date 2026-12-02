@@ -383,6 +383,31 @@ def test_frame_batch_size_requires_positive_integer(value):
         TrackingConfig(frame_batch_size=value).validate()
 
 
+@pytest.mark.parametrize("value", [0, 64, 1008])
+def test_max_window_side_accepts_zero_or_at_least_64(value):
+    cfg = TrackingConfig(max_window_side=value)
+    cfg.validate()
+    assert cfg.max_window_side == value
+
+
+@pytest.mark.parametrize("value", [-1, 1, 63, 1008.0, True, "1008"])
+def test_max_window_side_rejects_invalid_values(value):
+    with pytest.raises(ValueError, match="max_window_side"):
+        TrackingConfig(max_window_side=value).validate()
+
+
+@pytest.mark.parametrize("side", [512, 0])
+def test_both_tracking_commands_accept_max_window_side(side):
+    from cellsam3.video.run import build_movie_parser, movie_config_from_args
+
+    argv = ["--input", "x", "--output", "o", "--max-window-side", str(side)]
+    folder, _ = config_from_args(parse(*argv))
+    movie = movie_config_from_args(build_movie_parser().parse_args(argv))
+    for cfg in (folder, movie):
+        assert cfg.max_window_side == side
+        assert "max_window_side" in cfg.user_set
+
+
 def test_both_tracking_commands_accept_frame_batch_size():
     from cellsam3.video.run import build_movie_parser, movie_config_from_args
 

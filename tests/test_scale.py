@@ -14,6 +14,8 @@ from cellsam3.video.run import build_parser, config_from_args, track
 from cellsam3.video.scale import (
     MISSING_DIAMETER_HINT,
     Prober,
+    ScaleEstimate,
+    _resize_crop,
     equivalent_diameters,
     estimate,
     estimate_diameter,
@@ -204,3 +206,71 @@ def test_diameter_search_retries_smaller_crops_after_cuda_oom():
     assert result["ok"] and result["d_native"] == pytest.approx(12)
     assert result["trail"][0] == {"phase": "oom", "side": 384}
     assert max(attempted[1:]) < attempted[0]
+
+
+class RecordingImageDemo(ImageDemo):
+    """`ImageDemo` that records the spatial shape of every image passed to `init_state`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.init_shapes = []
+
+    def init_state(self, resource_path, offload_video_to_cpu=False):
+        st = super().init_state(resource_path, offload_video_to_cpu)
+        self.init_shapes.extend(a.shape[:2] for a in self._pils)
+        return st
+
+
+def test_prober_downsamples_large_windows_and_scales_areas_to_native():
+    c = np.arange(200, 2016 - 60, 400)
+    masks = np.stack([fk.disc(2016, y, x, 60) for y in c for x in c])
+    frame = prepare(paint(masks, 1))[0]
+
+    demo = RecordingImageDemo()
+    prober = Prober(demo, "nuclear")
+    areas = prober(frame, Window(y=0, x=0, side=2016))
+
+    assert demo.init_shapes == [(1008, 1008)]
+    assert areas.shape == (len(masks),) and areas.dtype == np.float64
+    np.testing.assert_allclose(
+        np.sort(areas), np.sort(mask_areas(masks)), rtol=0.05
+    )
+
+
+def test_estimate_diameter_large_frame_caps_crop_and_tracks_max_per_window():
+    c = np.arange(160, 1600 - 65, 320)
+    masks = np.stack([fk.disc(1600, y, x, 65) for y in c for x in c])
+    frames = paint(masks, 2)
+
+    demo = RecordingImageDemo()
+    est = estimate_diameter(demo, frames, "nuclear", n_frames=2, verbose=False)
+
+    assert est.ok and est.converged
+    assert abs(est.d_native / true_diameter(masks) - 1) < 0.10
+    assert demo.init_shapes and all(
+        h <= 1008 and w <= 1008 for h, w in demo.init_shapes
+    )
+    assert est.max_per_window == len(masks) > 0
+    assert est.to_dict()["max_per_window"] == est.max_per_window
+
+    # Existing positional construction without max_per_window defaults to 0
+    legacy = ScaleEstimate(None, False, 0, False, 1, [], "failed", 2)
+    assert legacy.max_per_window == 0
+
+
+def test_resize_crop_noop_and_pillow_fallback(monkeypatch):
+    import builtins
+
+    crop = np.arange(64 * 64 * 3, dtype=np.uint8).reshape(64, 64, 3)
+    assert _resize_crop(crop, 64) is crop
+
+    real_import = builtins.__import__
+
+    def no_cv2(name, *args, **kwargs):
+        if name == "cv2":
+            raise ImportError("no cv2")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_cv2)
+    out = _resize_crop(crop, 32)
+    assert out.shape == (32, 32, 3) and out.dtype == np.uint8

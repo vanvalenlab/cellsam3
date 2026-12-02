@@ -296,6 +296,11 @@ def track_video(
     # the [0, 1] grays are needed only to preprocess; do not hold them through the run
     prepared = preprocess_grays([to_gray01(f) for f in frames])
     cfg, est = _fill_diameter(demo, prepared, cfg, prompt, verbose)
+    est_objects = (
+        float(est.max_per_window)
+        if (est is not None and est.max_per_window > 0)
+        else None
+    )
     result = _track(
         demo,
         prepared,
@@ -311,6 +316,7 @@ def track_video(
         df_no_det=df_no_det,
         strict_objects=strict_objects,
         loaded_bundle=loaded_bundle,
+        objects_per_window=est_objects,
     )
     if est is not None:
         result.report["scale"] = est.to_dict()
@@ -395,6 +401,7 @@ def _track(
     df_no_det=False,
     strict_objects=False,
     loaded_bundle=None,
+    objects_per_window: float | None = None,
 ) -> TrackedVideo:
     """Shared by `track_video` and the folder runner (`run.track`).
 
@@ -408,6 +415,7 @@ def _track(
     (see `track_video`), or is raised with `strict_objects`.
     """
     from cellsam3.video.sequence import prepare_model, run_sequence
+    from cellsam3.video.window import upsample_labels
 
     _check_objects(cfg, objects, points)
     run_objects = bool(objects) and points is None
@@ -419,7 +427,7 @@ def _track(
         )
     t0 = time.time()
     prepare_model(demo, cfg)
-    capture = {} if run_objects else None
+    capture = {"defer_upsample": True} if run_objects else None
     # run_sequence sets the model's pool to the (fitted) config's for the run and restores it
     labels, rows, report = run_sequence(
         demo,
@@ -430,6 +438,8 @@ def _track(
         points=points,
         detect=detect,
         capture=capture,
+        objects_per_window=objects_per_window,
+        inplace_frames=True,
     )
     # Free the preprocessed RGB uint8 frames before allocating object/lineage volumes.
     if isinstance(prepared, list):
@@ -438,6 +448,7 @@ def _track(
     if run_objects:
         t_obj = time.time()
         stage = ["setup"]  # the stage that runs; `_objects` and the pipeline advance it
+        native_hw = capture.get("native_shape", labels.shape[1:])
         try:
             labels, rows, report["objects"] = _objects(
                 labels,
@@ -456,6 +467,8 @@ def _track(
         except Exception as e:
             if strict_objects:
                 raise
+            if labels.shape[1:] != tuple(native_hw):
+                labels = upsample_labels(labels, native_hw)
             report["objects"] = {
                 "mode": "failed",
                 "stage": stage[0],
@@ -513,18 +526,22 @@ def _objects(
     from cellsam3.video.detections import detection_maps
     from cellsam3.video.frames import gray_raw
     from cellsam3.video.pipeline import objects_and_lineage
+    from cellsam3.video.window import resize_frame, upsample_labels
 
-    T, H, W = labels.shape
+    T, work_h, work_w = labels.shape
+    native_h, native_w = capture.get("native_shape", (work_h, work_w))
     plan = capture["plan"]
-    if (int(plan.native_h), int(plan.native_w)) != (H, W):
-        raise RuntimeError(f"plan {plan.native_h}x{plan.native_w} vs labels {H}x{W}")
+    if (int(plan.native_h), int(plan.native_w)) != (work_h, work_w):
+        raise RuntimeError(
+            f"plan {plan.native_h}x{plan.native_w} vs labels {work_h}x{work_w}"
+        )
     dets_list = capture.pop("detections", None)
     if dets_list is None:
         raise RuntimeError("no detections were recorded (save_detections is off)")
     n_windows = len(dets_list)
     t0 = time.time()
     stage[0] = "detections"
-    det = detection_maps(dets_list, H, W, T)
+    det = detection_maps(dets_list, work_h, work_w, T)
     del dets_list
     t_det = round(time.time() - t0, 2)
     bundle_arg = (
@@ -539,16 +556,20 @@ def _objects(
     raw = None
     if bundle_arg is not None:
         stage[0] = "raw_frames"
-        raw = np.empty((T, H, W), dtype=np.float32)
+        raw = np.empty((T, work_h, work_w), dtype=np.float32)
         float_input = False
         for t in range(T):
             f_t = raw_frames[t]
             if t == 0 and np.issubdtype(np.asarray(f_t).dtype, np.floating):
                 float_input = True
             gray = gray_raw(f_t)
-            if gray.shape != (H, W):
+            if gray.shape != (native_h, native_w):
                 raise ValueError(
-                    f"raw frame {t} has shape {gray.shape}, expected {(H, W)}"
+                    f"raw frame {t} has shape {gray.shape}, expected {(native_h, native_w)}"
+                )
+            if (work_h, work_w) != (native_h, native_w):
+                gray = resize_frame(gray, (work_h, work_w)).astype(
+                    np.float32, copy=False
                 )
             raw[t] = gray
         if float_input and raw.size:
@@ -566,6 +587,8 @@ def _objects(
         verbose=verbose,
         stage=stage,
     )
+    if (work_h, work_w) != (native_h, native_w):
+        out = upsample_labels(out, (native_h, native_w))
     info["detections"] = {
         "n_windows": n_windows,
         "empty_frames": int(sum(1 for t in range(T) if not det[t].any())),

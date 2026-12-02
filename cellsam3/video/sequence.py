@@ -13,18 +13,25 @@ from cellsam3.video.conditioning import preserve_conditioning
 from cellsam3.video.config import TrackingConfig
 from cellsam3.video.fit import (
     BASE_GIB,
+    DEFAULT_FRAME_BATCH,
     FRAME_GIB,
     MIN_CHUNK,
     estimate_window_gib,
     fit_config,
     frames_per_pass,
     gpu_budget_gib,  # also re-exported: it lived here before fit.py
+    user_fields,
 )
 from cellsam3.video.merge import NOT_ADOPTED_NO_MATCH, merge_click_volume
 from cellsam3.video.prompts import route, validate_points
 from cellsam3.video.scale import MISSING_DIAMETER_HINT
 from cellsam3.video.stitch import stitch
-from cellsam3.video.window import plan_windows
+from cellsam3.video.window import (
+    plan_windows,
+    resize_frame,
+    resolve_work_scale,
+    upsample_labels,
+)
 from cellsam3.video.windowtrack import (
     Shard,
     drain_cap_counter,
@@ -105,6 +112,31 @@ def _is_oom(e: BaseException) -> bool:
     return isinstance(e, RuntimeError) and "out of memory" in str(e)
 
 
+def _model_frame_batch(demo) -> int | None:
+    """Smallest positive batch size across `demo`'s grounding and postprocess settings, or None."""
+    vals = [
+        getattr(demo, name, None)
+        for name in ("batched_grounding_batch_size", "postprocess_batch_size")
+    ]
+    if all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in vals):
+        return int(min(vals))
+    return None
+
+
+def _set_model_frame_batch(demo, size: int) -> dict[str, int]:
+    """Set `demo`'s grounding and postprocess batch sizes to `size`, returning previous values."""
+    prev = {}
+    for attr in ("batched_grounding_batch_size", "postprocess_batch_size"):
+        prev[attr] = getattr(demo, attr)
+        setattr(demo, attr, int(size))
+    return prev
+
+
+def _restore_model_frame_batch(demo, prev: dict[str, int]) -> None:
+    for attr, val in prev.items():
+        setattr(demo, attr, val)
+
+
 def _track_window_with_retry(
     demo,
     frames,
@@ -117,64 +149,107 @@ def _track_window_with_retry(
     *,
     chunk_frames=None,
     track_fn=track_window,
+    objects_per_window: float | None = None,
 ) -> Shard:
-    """`track_fn`, retried with half the frames per pass when it runs out of GPU memory.
+    """`track_fn`, retried on CUDA OOM by lowering detector microbatch first, then halving frames.
 
     The fitter's estimate is a model, and one window can need more than predicted (a dense
-    region, allocator fragmentation). The tracker's memory grows with the frames of one
-    propagation pass, so a shorter pass always needs less, and it changes only this window:
-    its seams cost identity switches here and nowhere else. `chunk_frames` is the pass the run
-    asked for (default `cfg.chunk_frames`; the capped re-track passes `cfg.chunk_when_capped`).
-    Each retry is printed and appended to `fit_info["oom_retries"]`. After
-    `OOM_MAX_HALVINGS` halvings, or at once when the pass is already at the floor
-    `OOM_MIN_FRAMES` (half of it would not be shorter), `OutOfGPUMemory` is raised with what
-    the run needs.
+    region, re-detection, allocator fragmentation). On text tracking windows where
+    `frame_batch_size` was not locked by the user and the model exposes detector batch settings,
+    the retry first steps the window's microbatch down (`>4 -> 4 -> 1`) to preserve full-pass
+    track continuity without chunk seams. If memory still runs out, it halves the frames of one
+    propagation pass at most `OOM_MAX_HALVINGS` times down to `OOM_MIN_FRAMES`, which adds seams
+    only in this window. Each retry is printed and appended to `fit_info["oom_retries"]`. When
+    no retry remains, `OutOfGPUMemory` is raised with what the run needs.
 
     `track_fn` is `track_window` (`prompt` is the text prompt) or `track_window_points`
     (`prompt` is the window's clicks): both take the same positional arguments, and a click
     pass also grows with its frames.
     """
     chunk = cfg.chunk_frames if chunk_frames is None else int(chunk_frames)
+    allow_batch_retry = (
+        track_fn is track_window
+        and "frame_batch_size" not in user_fields(cfg)
+        and _model_frame_batch(demo) is not None
+    )
+    saved_batch: dict[str, int] = {}
     halvings = 0
-    while True:
-        n_pass = min(chunk, len(frames)) if chunk else len(frames)
-        try:
-            return track_fn(demo, frames, w, prompt, i, chunk_frames=chunk, **kw)
-        except Exception as e:
-            if not _is_oom(e):
-                raise
-            shorter = max(OOM_MIN_FRAMES, n_pass // 2)
-            # a retry that is not shorter repeats the pass that ran out of memory
-            if halvings >= OOM_MAX_HALVINGS or shorter >= n_pass:
-                need = estimate_window_gib(
-                    replace(cfg, chunk_frames=n_pass), n_pass, w.side
-                )
-                shorten = (
-                    ", or set chunk_frames lower for a long movie"
-                    if n_pass > MIN_CHUNK
-                    else ""
-                )
-                raise OutOfGPUMemory(
-                    f"window {i} ran out of GPU memory at {n_pass} frames per pass. The "
-                    f"estimate for {n_pass} frames per pass is {need:.1f} GiB; "
-                    f"{_MEASURED_PEAKS}. A smaller max_num_objects or offload does not "
-                    f"lower the peak. Use a GPU with more free memory{shorten}."
-                ) from e
-        # Outside the handler the traceback is gone, and with it the frames that hold the
-        # failed pass's tensors; collect them before the cache can give their memory back.
-        gc.collect()
-        import torch
+    try:
+        while True:
+            n_pass = min(chunk, len(frames)) if chunk else len(frames)
+            cur_batch = _model_frame_batch(demo)
+            try:
+                return track_fn(demo, frames, w, prompt, i, chunk_frames=chunk, **kw)
+            except Exception as e:
+                if not _is_oom(e):
+                    raise
+                next_batch = None
+                if allow_batch_retry and cur_batch is not None and cur_batch > 1:
+                    next_batch = 4 if cur_batch > 4 else 1
+                shorter = max(OOM_MIN_FRAMES, n_pass // 2)
+                # a retry that neither lowers batch nor shortens the pass would repeat the OOM
+                if next_batch is None and (
+                    halvings >= OOM_MAX_HALVINGS or shorter >= n_pass
+                ):
+                    eff_cfg = replace(cfg, chunk_frames=n_pass)
+                    if saved_batch and cur_batch is not None:
+                        eff_cfg = replace(eff_cfg, frame_batch_size=cur_batch)
+                    need = (
+                        estimate_window_gib(eff_cfg, n_pass, w.side)
+                        if objects_per_window is None
+                        else estimate_window_gib(
+                            eff_cfg,
+                            n_pass,
+                            w.side,
+                            objects_per_window=objects_per_window,
+                        )
+                    )
+                    shorten = (
+                        ", or set chunk_frames lower for a long movie"
+                        if n_pass > MIN_CHUNK
+                        else ""
+                    )
+                    raise OutOfGPUMemory(
+                        f"window {i} ran out of GPU memory at {n_pass} frames per pass. The "
+                        f"estimate for {n_pass} frames per pass is {need:.1f} GiB; "
+                        f"{_MEASURED_PEAKS}. A smaller max_num_objects or offload does not "
+                        f"lower the peak. Use a GPU with more free memory{shorten}."
+                    ) from e
+            # Outside the handler the traceback is gone, and with it the frames that hold the
+            # failed pass's tensors; collect them before the cache can give their memory back.
+            gc.collect()
+            import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        drain_cap_counter()  # pool refusals of the failed pass are not this window's
-        chunk = shorter
-        halvings += 1
-        fit_info["oom_retries"].append({"window": i, "frames_per_pass": chunk})
-        print(
-            f"    win {i:3d}: CUDA OOM at {n_pass} frames/pass -> retry at {chunk}",
-            flush=True,
-        )
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            drain_cap_counter()  # pool refusals of the failed pass are not this window's
+            if next_batch is not None:
+                prev = _set_model_frame_batch(demo, next_batch)
+                if not saved_batch:
+                    saved_batch = prev
+                fit_info["oom_retries"].append(
+                    {
+                        "window": i,
+                        "frames_per_pass": n_pass,
+                        "frame_batch_size": next_batch,
+                    }
+                )
+                print(
+                    f"    win {i:3d}: CUDA OOM at {n_pass} frames/pass, batch {cur_batch} "
+                    f"-> retry at batch {next_batch}",
+                    flush=True,
+                )
+            else:
+                chunk = shorter
+                halvings += 1
+                fit_info["oom_retries"].append({"window": i, "frames_per_pass": chunk})
+                print(
+                    f"    win {i:3d}: CUDA OOM at {n_pass} frames/pass -> retry at {chunk}",
+                    flush=True,
+                )
+    finally:
+        if saved_batch:
+            _restore_model_frame_batch(demo, saved_batch)
 
 
 def _print_fit(fit_info: dict, cfg: TrackingConfig, n_frames: int) -> None:
@@ -205,6 +280,25 @@ def _print_fit(fit_info: dict, cfg: TrackingConfig, n_frames: int) -> None:
         )
 
 
+def _upsample_shards_to_native(shards: list[Shard], native_plan) -> list[Shard]:
+    """Resample working-resolution shards onto `native_plan` windows when `keep_shards` is set."""
+    out = []
+    for sh, nw in zip(shards, native_plan.windows):
+        out.append(
+            replace(
+                sh,
+                window=nw,
+                labels=upsample_labels(sh.labels, (nw.side, nw.side)),
+                dets=(
+                    upsample_labels(sh.dets, (nw.side, nw.side))
+                    if sh.dets is not None
+                    else None
+                ),
+            )
+        )
+    return out
+
+
 def run_sequence(
     demo,
     frames: list,
@@ -214,6 +308,9 @@ def run_sequence(
     points=None,
     detect: bool = False,
     capture: dict | None = None,
+    *,
+    objects_per_window: float | None = None,
+    inplace_frames: bool = False,
 ):
     """Track preprocessed frames with a built model -> `(labels, rows, report)`.
 
@@ -309,8 +406,37 @@ def run_sequence(
         )
 
     d_native = float(cfg.diameter)
-    plan = plan_windows(H, W, d_native, target=cfg.target, overlap=cfg.overlap)
-    routing = None if points is None else route(points, plan, d_native)
+    native_plan = plan_windows(H, W, d_native, target=cfg.target, overlap=cfg.overlap)
+    plan, (work_h, work_w), d_work, work_zoom = resolve_work_scale(
+        H,
+        W,
+        d_native,
+        target=cfg.target,
+        overlap=cfg.overlap,
+        max_window_side=cfg.max_window_side,
+    )
+    if (work_h, work_w) != (H, W):
+        if inplace_frames and isinstance(frames, list):
+            for t in range(len(frames)):
+                frames[t] = resize_frame(frames[t], (work_h, work_w))
+            work_frames = frames
+        else:
+            work_frames = [resize_frame(f, (work_h, work_w)) for f in frames]
+        if points is not None:
+            work_points = points.copy()
+            work_points[:, 2] = np.clip(
+                points[:, 2] * (work_h / H), 0.0, np.nextafter(float(work_h), 0.0)
+            )
+            work_points[:, 3] = np.clip(
+                points[:, 3] * (work_w / W), 0.0, np.nextafter(float(work_w), 0.0)
+            )
+        else:
+            work_points = None
+    else:
+        work_frames = frames
+        work_points = points
+
+    routing = None if work_points is None else route(work_points, plan, d_work)
     # The click path tracks the cells as 1..N in id order (number k + 1 is `cell_ids[k]`), and
     # the report maps them back: a user's id can be any size, and the canvases are int32 arrays
     # indexed by id (2**32 + 5 would wrap onto cell 5). `route` sees the user's ids, so its
@@ -332,16 +458,22 @@ def run_sequence(
     # holds three label volumes on the host at the merge: the text labels, the click labels
     # and the output
     n_store = plan.n_windows if routing is None or detect else len(routing.per_window)
-    store_gib = n_store * len(frames) * plan.side**2 * 2 / 2**30
+    store_gib = n_store * len(work_frames) * plan.side**2 * 2 / 2**30
     # the detections are a second [T, side, side] uint16 volume per text window; click runs (routing is not None, including detect=True) skip the
     # object step and never read detections.
     record = bool(cfg.save_detections) and routing is None
     if record:
         store_gib *= 2
     store_kind = "label store (with detections)" if record else "label store"
-    volumes_gib = 3 * len(frames) * H * W * 4 / 2**30 if detect else 0.0
+    volumes_gib = 3 * len(work_frames) * work_h * work_w * 4 / 2**30 if detect else 0.0
     print(
-        f"  d_native={d_native:.1f}  side={plan.side}  windows={plan.n_windows}"
+        f"  d_native={d_native:.1f}"
+        + (
+            ""
+            if (work_h, work_w) == (H, W)
+            else f"  work={work_h}x{work_w} ({work_zoom:.3f}x)"
+        )
+        + f"  side={plan.side}  windows={plan.n_windows}"
         + ("" if routing is None else f" ({len(routing.per_window)} with clicks)")
         + f"  apparent={plan.apparent_diam:.1f}  {store_kind} {store_gib:.2f} GiB"
         + (f" + {volumes_gib:.2f} GiB for the three merge volumes" if detect else ""),
@@ -359,33 +491,69 @@ def run_sequence(
             f"{store_kind} {what} exceeds max_store_gib {cfg.max_store_gib}"
         )
 
+    eff_objects = objects_per_window
+    if eff_objects is None and routing is not None and not detect and routing.per_window:
+        eff_objects = float(max(len(d) for d in routing.per_window.values()))
+    model_batch = _model_frame_batch(demo)
     budget = gpu_budget_gib(cfg)
     fit_info = None
     if cfg.auto_fit:
         cfg, fit_info = fit_config(
-            cfg, n_frames=len(frames), side=plan.side, budget_gib=budget
+            cfg,
+            n_frames=len(work_frames),
+            side=plan.side,
+            budget_gib=budget,
+            can_reduce_frame_batch=(points is None or detect)
+            and (model_batch is not None and model_batch >= 2),
+            model_frame_batch=model_batch or DEFAULT_FRAME_BATCH,
+            objects_per_window=eff_objects,
         )
         cfg.validate()
         est_gib = fit_info["estimate_gib_before"]
     else:
-        est_gib = estimate_window_gib(cfg, len(frames), plan.side)
+        est_gib = (
+            estimate_window_gib(cfg, len(work_frames), plan.side)
+            if eff_objects is None
+            else estimate_window_gib(
+                cfg, len(work_frames), plan.side, objects_per_window=eff_objects
+            )
+        )
     print(
         f"  predicted per-window GPU peak ~{est_gib:.0f} GiB (budget {budget:.0f} GiB)",
         flush=True,
     )
     if fit_info is not None:
-        _print_fit(fit_info, cfg, len(frames))
+        _print_fit(fit_info, cfg, len(work_frames))
     elif budget > 0 and est_gib > budget:
         head = (
             f"predicted per-window GPU peak ~{est_gib:.0f} GiB exceeds the budget "
             f"{budget:.0f} GiB."
         )
-        fit_frames = int((budget - BASE_GIB) / FRAME_GIB)
-        if fit_frames < 1:
-            at_min = estimate_window_gib(
-                replace(cfg, chunk_frames=MIN_CHUNK, chunk_when_capped=0),
-                len(frames),
+        at_one = (
+            estimate_window_gib(
+                replace(cfg, chunk_frames=1, chunk_when_capped=0),
+                len(work_frames),
                 plan.side,
+            )
+            if eff_objects is None
+            else estimate_window_gib(
+                replace(cfg, chunk_frames=1, chunk_when_capped=0),
+                len(work_frames),
+                plan.side,
+                objects_per_window=eff_objects,
+            )
+        )
+        if at_one > budget:
+            at_min_cfg = replace(cfg, chunk_frames=MIN_CHUNK, chunk_when_capped=0)
+            at_min = (
+                estimate_window_gib(at_min_cfg, len(work_frames), plan.side)
+                if eff_objects is None
+                else estimate_window_gib(
+                    at_min_cfg,
+                    len(work_frames),
+                    plan.side,
+                    objects_per_window=eff_objects,
+                )
             )
             raise GPUBudgetError(
                 f"{head} The estimate at {MIN_CHUNK} frames per pass is {at_min:.1f} GiB. "
@@ -393,6 +561,28 @@ def run_sequence(
                 "peak. Options: auto_fit=True (it chunks the passes and tries), a GPU with "
                 "more free memory, or max_gpu_gib to override this guard."
             )
+        fit_frames = int((budget - BASE_GIB) / FRAME_GIB)
+        if cfg.frame_batch_size is not None or eff_objects is not None:
+            # Find the longest pass whose estimate fits under non-default batch/density.
+            lo, hi = 1, len(work_frames)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                cand_cfg = replace(cfg, chunk_frames=mid, chunk_when_capped=0)
+                cand_est = (
+                    estimate_window_gib(cand_cfg, len(work_frames), plan.side)
+                    if eff_objects is None
+                    else estimate_window_gib(
+                        cand_cfg,
+                        len(work_frames),
+                        plan.side,
+                        objects_per_window=eff_objects,
+                    )
+                )
+                if cand_est <= budget:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            fit_frames = lo
         raise GPUBudgetError(
             f"{head} Options: auto_fit=True to choose the chunks, chunk_frames={fit_frames} "
             f"or less to bound the frames per pass, limit_frames={fit_frames} (tracks a "
@@ -403,10 +593,30 @@ def run_sequence(
     # pool-cap warnings logged before window 0 (e.g. by a diameter probe in this process) must
     # not be charged to window 0, where they would force a needless capped re-track
     drain_cap_counter()
-    shape = (len(frames), H, W)
+    shape = (len(work_frames), work_h, work_w)
+    if (work_h, work_w) != (H, W):
+        area_scale = (work_h * work_w) / (H * W)
+        asm_cfg = replace(
+            cfg,
+            min_area=max(1, round(cfg.min_area * area_scale)) if cfg.min_area > 0 else 0,
+            min_area_canvas=(
+                max(1, round(cfg.min_area_canvas * area_scale))
+                if cfg.min_area_canvas > 0
+                else 0
+            ),
+        )
+    else:
+        asm_cfg = cfg
     t_text = 0.0  # detect: the text path's stitch and assembly, between the two tracking steps
     if capture is not None:
-        capture.update(plan=plan, shards=[], detections=[])
+        capture.update(
+            plan=plan,
+            shards=[],
+            detections=[],
+            work_shape=(work_h, work_w),
+            native_shape=(H, W),
+            work_zoom=work_zoom,
+        )
     if record:
         from cellsam3.video.detections import install as install_recorder
 
@@ -420,16 +630,32 @@ def run_sequence(
     try:
         demo.max_num_objects = int(cfg.max_num_objects)
         if cfg.frame_batch_size is not None:
-            for attr in ("batched_grounding_batch_size", "postprocess_batch_size"):
-                batch_sizes[attr] = getattr(demo, attr)
-                setattr(demo, attr, cfg.frame_batch_size)
+            batch_sizes = _set_model_frame_batch(demo, cfg.frame_batch_size)
         if routing is None or detect:
             shards, capped_windows = _track_windows(
-                demo, frames, plan, prompt, cfg, fit_info, verbose, record, conditioning
+                demo,
+                work_frames,
+                plan,
+                prompt,
+                cfg,
+                fit_info,
+                verbose,
+                record,
+                conditioning,
+                objects_per_window=eff_objects,
             )
             if capture is not None:
                 # the shards hold every window's label store: kept only on request
-                capture["shards"] = list(shards) if capture.get("keep_shards") else []
+                if capture.get("keep_shards"):
+                    kept_shards = list(shards)
+                    if (work_h, work_w) != (H, W) and not capture.get("defer_upsample"):
+                        kept_shards = _upsample_shards_to_native(
+                            kept_shards, native_plan
+                        )
+                        capture["plan"] = native_plan
+                    capture["shards"] = kept_shards
+                else:
+                    capture["shards"] = []
                 capture["detections"] = (
                     [(s.window, s.dets) for s in shards] if record else None
                 )
@@ -439,53 +665,68 @@ def run_sequence(
             # before the click windows are tracked
             t_text = time.time()
             text_labels, text_rows, text_stats, audit = _text_labels(
-                shards, plan, shape, cfg, d_native, verbose
+                shards, plan, shape, asm_cfg, d_work, verbose
             )
             windows = _windows_report(shards, capped_windows)
             del shards
             t_text = time.time() - t_text
         if routing is not None:
             shards = _track_point_windows(
-                demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect
+                demo,
+                work_frames,
+                plan,
+                routing,
+                cell_ids,
+                cfg,
+                fit_info,
+                verbose,
+                detect,
+                objects_per_window=eff_objects,
             )
         if detect:
             _tag_retries(fit_info, "click")
     finally:
-        for attr, size in batch_sizes.items():
-            setattr(demo, attr, size)
+        _restore_model_frame_batch(demo, batch_sizes)
         demo.max_num_objects = built_pool
     t_track = time.time()
 
     if routing is None:
         labels, rows, stats, audit = _text_labels(
-            shards, plan, shape, cfg, d_native, verbose
+            shards, plan, shape, asm_cfg, d_work, verbose
         )
         windows = _windows_report(shards, capped_windows)
     elif detect:
         clicks, click_conflicts = _volume(
-            _point_canvases(shards, plan, len(frames), cfg), shape
+            _point_canvases(shards, plan, len(work_frames), asm_cfg), shape
         )
         # the merge reads the clicks in cell numbers, as the click volume holds them
         number = {c: k for k, c in enumerate(cell_ids, start=1)}
-        cell_points = points.copy()
-        cell_points[:, 0] = [number[int(c)] for c in points[:, 0]]
+        cell_points = work_points.copy()
+        cell_points[:, 0] = [number[int(c)] for c in work_points[:, 0]]
         labels, rows, stats, merge_stats = _assemble_detect(
             text_labels,
             clicks,
             click_conflicts,
             len(cell_ids),
-            cfg,
+            asm_cfg,
             verbose,
             runs={lab: (b, e) for lab, b, e, _ in text_rows.tolist()},
             points=cell_points,
         )
         del text_labels, clicks
     else:
-        labels, rows, stats = _assemble_points(shards, plan, len(frames), cfg, verbose)
+        labels, rows, stats = _assemble_points(
+            shards, plan, len(work_frames), asm_cfg, verbose
+        )
+
+    if (work_h, work_w) != (H, W) and not (
+        capture is not None and capture.get("defer_upsample")
+    ):
+        labels = upsample_labels(labels, (H, W))
 
     if routing is not None:
         prompts = _prompts_report(
-            points, routing, shards, rows, stats.pop("labels_of_id"), cell_ids
+            work_points, routing, shards, rows, stats.pop("labels_of_id"), cell_ids
         )
         if detect:
             prompts["sweeps"] = "forward"
@@ -510,12 +751,16 @@ def run_sequence(
                 flush=True,
             )
 
+    plan_dict = plan.to_dict()
+    if (work_h, work_w) != (H, W):
+        plan_dict["work_zoom"] = round(work_zoom, 6)
+        plan_dict["native_side"] = int(native_plan.side)
     report = {
         "native": [H, W],
-        "frames": len(frames),
+        "frames": len(work_frames),
         # click-only: no text prompt reaches the tracker
         "prompt": None if routing is not None and not detect else prompt,
-        "plan": plan.to_dict(),
+        "plan": plan_dict,
     }
     if routing is None or detect:
         report["stitch"] = audit
@@ -708,7 +953,17 @@ def _retrack_repeats_the_pass(cfg: TrackingConfig, pool: int, n_frames: int) -> 
 
 
 def _track_windows(
-    demo, frames, plan, prompt, cfg, fit_info, verbose, record=False, conditioning=None
+    demo,
+    frames,
+    plan,
+    prompt,
+    cfg,
+    fit_info,
+    verbose,
+    record=False,
+    conditioning=None,
+    *,
+    objects_per_window: float | None = None,
 ):
     """Track every window of `plan` -> `(shards, capped window indices)`.
 
@@ -736,7 +991,16 @@ def _track_windows(
                     demo, frames, w, prompt, i, chunk_frames=chunk_frames, **kw
                 )
             return _track_window_with_retry(
-                demo, frames, w, prompt, i, cfg, kw, fit_info, chunk_frames=chunk_frames
+                demo,
+                frames,
+                w,
+                prompt,
+                i,
+                cfg,
+                kw,
+                fit_info,
+                chunk_frames=chunk_frames,
+                objects_per_window=objects_per_window,
             )
 
     shards, capped_windows = [], []
@@ -807,7 +1071,17 @@ def _track_windows(
 
 
 def _track_point_windows(
-    demo, frames, plan, routing, cell_ids, cfg, fit_info, verbose, detect=False
+    demo,
+    frames,
+    plan,
+    routing,
+    cell_ids,
+    cfg,
+    fit_info,
+    verbose,
+    detect=False,
+    *,
+    objects_per_window: float | None = None,
 ):
     """Track the windows of `plan` that got a click -> shards, in window order.
 
@@ -849,6 +1123,7 @@ def _track_point_windows(
                 kw,
                 fit_info,
                 track_fn=track_window_points,
+                objects_per_window=objects_per_window,
             )
         shards.append(sh)
     return shards

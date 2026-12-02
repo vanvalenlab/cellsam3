@@ -812,3 +812,212 @@ def test_detect_without_points_is_refused(tmp_path, capsys, command):
         main([*argv, "--prompt", "nuclear", "--detect"])
     assert e.value.code == 2
     assert "--detect needs --points" in capsys.readouterr().err
+
+
+# ------------------------------------ Phase 1 large-cell working-resolution point prompts -----
+
+
+class SizeRecordingPointDemo(PointDemo):
+    """`PointDemo` that records the PIL `(width, height)` of every image passed to `init_state`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.init_sizes: list[tuple[int, int]] = []
+
+    def init_state(self, resource_path, offload_video_to_cpu=False):
+        self.init_sizes.extend(img.size for img in resource_path)
+        return super().init_state(resource_path, offload_video_to_cpu)
+
+
+class SizeRecordingMissDemo(MissDemo):
+    """`MissDemo` that records the PIL `(width, height)` of every image passed to `init_state`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.init_sizes: list[tuple[int, int]] = []
+
+    def init_state(self, resource_path, offload_video_to_cpu=False):
+        self.init_sizes.extend(img.size for img in resource_path)
+        return super().init_state(resource_path, offload_video_to_cpu)
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    inter = int((a & b).sum())
+    union = int((a | b).sum())
+    return inter / union if union else 0.0
+
+
+def _large_point_movie(n_frames: int = 8, size: int = 600, r: int = 20):
+    """600 x 600 movie with r=20 discs:
+    - `da`: stays in window 0
+    - `dseam`: starts in windows 0 & 1 and crosses completely into window 1
+    - `dunclicked`: sits in window 2 at y=520 (> work_h=305)
+    """
+
+    def da(t):
+        return 80, 60 + 4 * t
+
+    def dseam(t):
+        return 80, 440 + 15 * t
+
+    def dunclicked(t):
+        return 520, 100
+
+    frames = np.full((n_frames, size, size), 100, dtype=np.uint16)
+    for t in range(n_frames):
+        for fn in (da, dseam, dunclicked):
+            frames[t][fk.disc(size, *fn(t), r)] = 3000
+    return frames, da, dseam, dunclicked
+
+
+def test_large_cell_click_only_scales_native_points_and_upsamples_masks():
+    """Click-only `points=...` when `work_zoom < 1.0` (both tiled 600 x 600 with max_window_side=256
+    and 1400 x 1400 with default max_window_side=1008)."""
+    n_frames, size, r = 8, 600, 20
+    frames, da, dseam, dunclicked = _large_point_movie(n_frames, size, r)
+
+    # Native coordinates include x=440 (> work_w=305), testing native -> working scaling & seam stitch
+    pts = [[1, 0, *da(0)], [2, 0, *dseam(0)]]
+    demo = SizeRecordingPointDemo()
+    result = track_video(
+        demo,
+        frames,
+        points=pts,
+        cell_diameter=40.0,
+        max_window_side=256,
+        chunk_when_capped=0,
+        verbose=False,
+    )
+    assert demo.init_sizes and all(max(sz) <= 256 for sz in demo.init_sizes)
+    assert result.labels.shape == (n_frames, size, size)
+    assert result.report["native"] == [size, size]
+    assert result.report["plan"]["side"] <= 256
+    assert result.report["plan"]["native_side"] == 504 > 256
+    assert 0.0 < result.report["plan"]["work_zoom"] < 1.0
+    assert result.report["prompts"]["windows"] == {0: [1, 2], 1: [2]}
+    assert result.n_tracks == 2 and set(result.prompt_labels) == {1, 2}
+    (lab_a,) = result.prompt_labels[1]
+    (lab_seam,) = result.prompt_labels[2]
+    assert lab_a != lab_seam
+    for t in range(n_frames):
+        assert _iou(result.labels[t] == lab_a, fk.disc(size, *da(t), r)) > 0.90
+        assert _iou(result.labels[t] == lab_seam, fk.disc(size, *dseam(t), r)) > 0.90
+    assert (result.labels[:, *dunclicked(0)] == 0).all()
+
+    # Also check 1400 x 1400 with cell_diameter=160.0 and default max_window_side=1008 (native_side=2016)
+    big_t, big_sz, big_r = 4, 1400, 80
+    big_frames = np.full((big_t, big_sz, big_sz), 100, dtype=np.uint16)
+    for t in range(big_t):
+        big_frames[t][fk.disc(big_sz, 1100, 1050 + 20 * t, big_r)] = 3000
+        big_frames[t][fk.disc(big_sz, 300, 300, big_r)] = 3000
+    big_demo = SizeRecordingPointDemo()
+    big_res = track_video(
+        big_demo,
+        big_frames,
+        points=[[7, 0, 1100, 1050]],
+        cell_diameter=160.0,
+        chunk_when_capped=0,
+        verbose=False,
+    )
+    assert big_demo.init_sizes and all(max(sz) <= 1008 for sz in big_demo.init_sizes)
+    assert big_res.labels.shape == (big_t, big_sz, big_sz)
+    assert big_res.report["plan"]["side"] <= 1008
+    assert big_res.report["plan"]["native_side"] == 2016 > 1008
+    assert 0.0 < big_res.report["plan"]["work_zoom"] < 1.0
+    (big_lab,) = big_res.prompt_labels[7]
+    for t in range(big_t):
+        gt_disc = fk.disc(big_sz, 1100, 1050 + 20 * t, big_r)
+        assert _iou(big_res.labels[t] == big_lab, gt_disc) > 0.90
+    assert (big_res.labels[:, 300, 300] == 0).all()
+
+
+def test_large_cell_detect_mode_merges_and_upsamples_at_work_scale():
+    """`points=..., detect=True` when `work_zoom < 1.0`: native clicks add a missed cell at
+    (520, 520) (> work_shape) and adopt a text-tracked seam-crossing disc on a late click."""
+    n_frames, size, r = 8, 600, 20
+    frames, da, dseam, dunclicked = _large_point_movie(n_frames, size, r)
+    sq_y, sq_x, sq_half = 520, 520, 20
+    sq_gt = np.zeros((size, size), dtype=bool)
+    sq_gt[sq_y - sq_half : sq_y + sq_half + 1, sq_x - sq_half : sq_x + sq_half + 1] = True
+    frames[:, sq_gt] = 3000
+
+    pts = [
+        [9, 0, sq_y, sq_x],        # missed square cell at native (520, 520) > work_shape (305, 305)
+        [4, 3, *dseam(3)],         # late click on text-detected seam-crossing cell
+    ]
+    demo = SizeRecordingMissDemo()
+    result = track_video(
+        demo,
+        frames,
+        points=pts,
+        detect=True,
+        text_prompt="nuclear",
+        cell_diameter=40.0,
+        max_window_side=256,
+        chunk_when_capped=0,
+        verbose=False,
+    )
+    assert demo.init_sizes and all(max(sz) <= 256 for sz in demo.init_sizes)
+    assert result.labels.shape == (n_frames, size, size)
+    assert result.report["native"] == [size, size]
+    assert result.report["plan"]["side"] <= 256
+    assert result.report["plan"]["native_side"] == 504 > 256
+    assert 0.0 < result.report["plan"]["work_zoom"] < 1.0
+    assert result.n_tracks == 4
+
+    (lab_sq,) = result.prompt_labels[9]
+    (lab_seam,) = result.prompt_labels[4]
+    lab_a = int(result.labels[0][da(0)])
+    lab_unc = int(result.labels[0][dunclicked(0)])
+    assert len({lab_sq, lab_seam, lab_a, lab_unc}) == 4 and 0 not in {
+        lab_sq,
+        lab_seam,
+        lab_a,
+        lab_unc,
+    }
+    for t in range(n_frames):
+        assert _iou(result.labels[t] == lab_sq, sq_gt) > 0.90
+        assert _iou(result.labels[t] == lab_seam, fk.disc(size, *dseam(t), r)) > 0.90
+        assert _iou(result.labels[t] == lab_a, fk.disc(size, *da(t), r)) > 0.90
+        assert _iou(result.labels[t] == lab_unc, fk.disc(size, *dunclicked(t), r)) > 0.90
+
+    merge = result.report["prompts"]["merge"]
+    assert merge["cells_added"] == [9]
+    assert result.report["prompts"]["per_cell"][4]["adopted_text_track"] == [0, 2]
+
+
+def test_large_cell_out_of_bounds_native_clicks_raise_naming_native_shape():
+    """Out-of-bounds native click coordinates fail before tracking and name the native (H, W)
+    frame shape rather than the downscaled working shape."""
+    from cellsam3.video.frames import preprocess_grays, to_gray01
+
+    H, W = 600, 640
+    frames = np.full((3, H, W), 100, dtype=np.uint16)
+    kw = dict(
+        cell_diameter=40.0,
+        max_window_side=256,
+        chunk_when_capped=0,
+        verbose=False,
+    )
+
+    demo = SizeRecordingPointDemo()
+    for bad_pt in (
+        [[1, 0, H, 100]],
+        [[1, 0, 100, W]],
+        [[1, 0, -1, 100]],
+    ):
+        with pytest.raises(ValueError, match=rf"outside the {H}x{W} frame"):
+            track_video(demo, frames, points=bad_pt, **kw)
+        with pytest.raises(ValueError, match=rf"outside the {H}x{W} frame"):
+            track_video(
+                demo, frames, points=bad_pt, detect=True, text_prompt="nuclear", **kw
+            )
+    assert demo.n_init == 0 and demo.clicks == [] and demo.init_sizes == []
+
+    # Direct run_sequence validation also names the native (H, W) shape before any init_state call
+    prep = preprocess_grays([to_gray01(f) for f in frames])
+    cfg = TrackingConfig(diameter=40.0, max_window_side=256, chunk_when_capped=0)
+    with pytest.raises(ValueError, match=rf"outside the {H}x{W} frame"):
+        run_sequence(demo, prep, cfg, None, verbose=False, points=[[1, 0, H, W - 1]])
+    assert demo.n_init == 0 and demo.init_sizes == []
+

@@ -180,9 +180,9 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
 - `config` is a full `TrackingConfig`. You cannot give both `config` and `preset`.
 - The function starts from `config`, from `preset(name)` or from `TrackingConfig()`. Then it
   applies `cell_diameter`, `text_prompt` and `overrides`.
-- `overrides` are `TrackingConfig` fields, for example `max_num_objects`, `chunk_frames`,
-  `chunk_when_capped`, `capped_pool`, `limit_frames`, `max_gpu_gib`, `offload_video`,
-  `offload_state` and `auto_fit`.
+- `overrides` are `TrackingConfig` fields, for example `max_num_objects`, `frame_batch_size`,
+  `max_window_side`, `chunk_frames`, `chunk_when_capped`, `capped_pool`, `limit_frames`,
+  `max_gpu_gib`, `offload_video`, `offload_state` and `auto_fit`.
 - A field that you set is final: the GPU fitter does not change it (see
   [Which GPU do I need](#which-gpu-do-i-need)).
 - The run has four stages (see [The four stages](#the-four-stages)). `objects=False` stops
@@ -282,6 +282,13 @@ Across the full 24-window movie, `track_video` recorded four restarts with defau
 and zero with preservation enabled. Both runs completed every window. No ground
 truth was used to score segmentation or identity accuracy in this comparison.
 
+In a separate 49-frame nuclear macrophage movie, three windows selected for prior
+restarts and density had three restarts with the default model batch size and zero
+with conditioning preservation. Across the three restart boundaries, 64 mask pairs
+matched at IoU of at least 0.5 across frames and could be identified in both runs.
+All 64 retained their IDs with preservation enabled. With four-frame detector batches,
+the same windows had two restarts with preservation off and one with it on.
+
 #### Cell diameter
 
 The function gets the cell diameter in this order:
@@ -321,8 +328,8 @@ estimate_diameter(demo, frames, text_prompt, n_frames=2, verbose=True, *, prepar
   the first try used. It records the retry in `trail` and `reason`.
 - It does not raise for a failed estimate. It returns a `ScaleEstimate` with `ok=False`.
 - `ScaleEstimate` has `d_native` (native pixels, None on failure), `ok`, `n_instances`,
-  `converged`, `probe_calls`, `trail` (the search and refine steps), `reason`, `n_frames` and
-  `to_dict()`.
+  `max_per_window`, `converged`, `probe_calls`, `trail` (the search and refine steps), `reason`,
+  `n_frames` and `to_dict()`.
 - `frames` are raw frames. The function normalizes the selected frames only. `track_video`
   gives it the frames that the tracker will see (`prepared=True`).
 
@@ -745,13 +752,14 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |
 | `--prompt` | `wholecell` or `nuclear` (default: from the dataset name) |
 | `--max-num-objects` | tracker object pool |
-| `--frame-batch-size` | frames per detector and postprocessing batch (default uses the model setting). Smaller batches reduce GPU memory while allowing continuous tracking. |
+| `--frame-batch-size` | frames per detector and mask postprocessing batch within each tracking pass; text and `--detect` runs consider `(8, 4, 2, 1)` automatically before temporal chunking |
+| `--max-window-side` | maximum tracking window side in pixels before rescaling frames to working resolution (default `1008`; `0` keeps native-resolution windows) |
 | `--preserve-conditioning` | preserve eligible surviving cell tracks during forward text tracking (opt-in; see [recovery](#recovery-during-text-tracking)) |
 | `--chunk-frames` | start the tracker again every N frames in every window |
 | `--chunk-when-capped` | track a window again in chunks of N frames when its object pool fills |
 | `--capped-pool` | object pool for that second pass |
 | `--limit-frames` | debug: track only the first N frames |
-| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to by chunking (0 = 95% of available GPU capacity) |
+| `--max-gpu-gib` | GPU memory budget in GiB that the run is fitted to (0 = 95% of available GPU capacity) |
 | `--no-auto-fit` | keep the config as given; a run predicted above the budget is refused |
 | `--offload` | keep the video and the tracker state in host memory; slower. It lowered the GPU peak by only 1% (measured) |
 | `--points` | CSV file of clicks (`cell,frame,y,x[,label]`); tracks only the clicked cells (see [Track the cells you click](#track-the-cells-you-click)). With `--detect`, it also tracks the cells that the text prompt finds |
@@ -798,7 +806,7 @@ The input is one `.tif`, `.tiff` or `.npy` movie. The command reads it with `rea
 The command takes the weight, tracking and run flags of `cellsam3 track`: `--weights`,
 `--backbone-ckpt`, `--tracker-ckpt`, `--lineage-ckpt`, `--lineage-config`, `--no-objects`,
 `--df-no-det`, `--no-df-no-det`, `--strict-objects`, `--diameter`,
-`--max-num-objects`, `--frame-batch-size`, `--preserve-conditioning`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
+`--max-num-objects`, `--frame-batch-size`, `--max-window-side`, `--preserve-conditioning`, `--chunk-frames`, `--chunk-when-capped`, `--capped-pool`,
 `--limit-frames`, `--max-gpu-gib`, `--no-auto-fit`, `--offload`, `--points`, `--detect` and
 `--report`. It has no `--dataset` and no `--work-dir`. These flags are different or new:
 
@@ -840,17 +848,35 @@ Use `scripts/verify_image_memory.py` to check the target GPU and workload.
 
 ### Full tracking on a smaller GPU
 
-Keep the measured cell diameter when tuning memory for a dense field or large cells.
-The tracker chooses a native window side near `1008 × diameter / 80` and resizes that
-window to 1008 pixels. A 99.2 px cell therefore calls for a roughly 1250 px window.
-Shrinking the window by giving a smaller diameter magnifies the cells the detector sees.
-`--frame-batch-size` changes how many frames the detector and postprocessor handle
-together while preserving both the native field of view and the apparent cell size.
+Cell scale and GPU memory are decoupled: keep the measured native `diameter` rather than
+shrinking it to save memory. Shrinking `diameter` narrows the field of view and magnifies
+the cells above the ~80 px apparent diameter the detector was trained at. Two independent
+mechanisms bound window resolution and detector batch memory while preserving apparent cell
+scale:
 
-For a 24 GB-class machine, start with four frames per detector and mask postprocessing
-batch. Explicitly setting `--chunk-frames 0` keeps the fitter from shortening the
-tracking pass in advance. It can still retry an individual window after a CUDA OOM.
-Set the checkpoint paths as described in the README. For a movie of nuclei:
+- **Working-resolution rescaling for large cells (`diameter > 80` px):** The native window
+  side that puts cells at 80 px is `round(1008 * diameter / 80)` (about 1250 px for a
+  99.2 px cell). By default (`max_window_side=1008`, `--max-window-side 1008`), whenever
+  that native window side exceeds `1008` px, `track_video` area-downscales working frames by
+  `zoom = 1008 / native_side` so cells stay at the trained ~80 px apparent diameter inside
+  `<= 1008 × 1008` windows, runs tracking and the object and lineage stages in working
+  coordinates, and nearest-neighbour upsamples the final integer labels back to native
+  `(H, W)` (`report["plan"]` records `work_zoom` and `native_side`). Use
+  `--max-window-side 0` (`max_window_side=0`) to force native-pixel windows. Likewise,
+  `estimate_diameter`'s `Prober` area-downsamples crops wider than `1008` px to
+  `1008 × 1008` before running the detector and scales mask areas by `(side / 1008)^2` back
+  to native pixels².
+- **Detector microbatching (`--frame-batch-size`):** Changes how many frames the detector
+  grounding and mask postprocessing steps handle together while preserving window geometry,
+  apparent cell size, and pass length. On text and `--detect` runs, `fit_config` steps
+  `frame_batch_size` across `(8, 4, 2, 1)` automatically before temporal chunking, with no
+  92-frame pass-length cutoff.
+
+For a 24 GB-class machine, automatic fitting steps `frame_batch_size` down on text runs, or
+you can start explicitly with four frames per detector and mask postprocessing batch.
+Explicitly setting `--chunk-frames 0` keeps the fitter from shortening the tracking pass in
+advance while retaining per-window OOM retry. Set the checkpoint paths as described in the
+README. For a movie of nuclei:
 
 ```bash
 cellsam3 track-movie movie.tif results --prompt nuclear --diameter auto \
@@ -859,8 +885,8 @@ cellsam3 track-movie movie.tif results --prompt nuclear --diameter auto \
 
 The equivalent Python overrides to `track_video` are `frame_batch_size=4`,
 `chunk_frames=0`, and `strict_objects=True`, with the lineage bundle loaded. A known
-diameter in native pixels avoids the scale probe. The fitter's estimate
-does not include the detector batch size.
+diameter in native pixels avoids the scale probe. Explicit `frame_batch_size` and
+`max_window_side` settings take precedence over automatic fitting.
 
 The following runs used the video and lineage checkpoints, all 92 HeLa/01
 frames, and the preset diameter of 23.3 px. The reference is an uncapped run on an NVIDIA
@@ -891,10 +917,11 @@ diameter and 34.47 GiB with automatic diameter.
 
 #### Large cells at their measured diameter
 
-On macrophage movie `3t3_death_1/fov1`, the release weights tracked all 64 frames
-of 2867 × 2867 pixels at a native diameter of 99.2 px. Both L40S runs used the same
-16 windows of 1250 × 1250 pixels, with a median of 12 visible objects per window
-per frame. Both completed without OOM retries or temporal chunking.
+In an L40S benchmark measured at native window resolution (equivalent to
+`--max-window-side 0`), the release weights tracked all 64 frames of macrophage movie
+`3t3_death_1/fov1` (2867 × 2867 pixels) at a native diameter of 99.2 px. Both L40S runs used
+the same 16 native-pixel windows of 1250 × 1250 pixels, with a median of 12 visible objects
+per window per frame. Both completed without OOM retries or temporal chunking.
 
 | L40S configuration | Peak allocated / reserved (GiB) | Peak host RAM during tracking and serialization (GiB) | Tracking and serialization time | Final tracks | Parent links |
 |---|---:|---:|---:|---:|---:|
@@ -906,62 +933,126 @@ Each took about 21 minutes and peaked near 14 GiB of host RAM. Across 3,880 matc
 instance pairs, mean mask IoU was 0.9814. Counting the 170 unmatched capped and
 169 unmatched uncapped instances as zero gave 0.9026. The capped run produced two
 daughter links for one division. Ground truth was unavailable for this comparison.
-Fields with substantially more cells per window still need measurement.
+
+With the default `max_window_side=1008` and the two-regime GPU fitter, full four-stage
+tracking (scale probe, tracker, detection fusion, and lineage) was measured on an L40S
+under enforced CUDA allocator caps:
+
+| Workload | Native shape & scale | Cap (GiB) | Automatic settings | Peak allocated / reserved (GiB) | Peak host RSS (GiB) | End-to-end time | Output |
+|---|---|---:|---|---:|---:|---:|---|
+| `3t3_death_1/fov1` (uncapped native windows, `--max-window-side 0`) | 64 × 2867 × 2867, `d = 99.2` px | none | `side = 1250`, default batch | 36.01 / 38.95 | 48.18 | 1573 s | 531 tracks |
+| `3t3_death_1/fov1` (default working-resolution cap) | 64 × 2867 × 2867, `d = 99.2` px | 22.0 | `work = 2312²`, `side = 1008`, `batch = 4` | 15.94 / 16.90 | 16.49 | 1069 s | 527 tracks (mean matched IoU 0.8904 over 3,817 pairs) |
+| `3t3_death_2/fov1` (dense macrophages, `--diameter auto`) | 64 × 2867 × 2867, `d = 107.4` px (~240 cells/f) | 22.0 | `work = 2136²`, `side = 1008`, `batch = 4`, `chunk = 48` | 17.19 / 17.76 | 16.26 | 1705 s | 1,577 tracks, 6 parent links |
+| 2× upscaled `3t3_death_2/fov1` (giant cells, `--diameter auto`) | 16 × 5734 × 5734, `d = 205.2` px | 22.0 | `work = 2235²`, `side = 1008`, `batch = 4` | 13.20 / 14.03 | 13.28 | 455 s | 412 tracks, 2 parent links (uncapped native `side = 2685` exceeded 64 GiB host RAM in window 0) |
+| `Fluo-N2DL-HeLa/01` (`--diameter auto`, 16 GB GPU class) | 92 × 700 × 1100, `d = 25.7` px | 16.5 | `side = 324`, `batch = 2`, `chunk = 16` | 13.86 / 15.73 | 7.82 | 568 s | 772 tracks, 222 parent links (mean matched IoU 0.9335 vs uncapped reference) |
+
+On `3t3_death_2/fov1` (2867 × 2867), `Prober(max_side=1008)` reduced `estimate_diameter`
+peak allocated GPU memory from 41.12 GiB (`max_side=0`, 16.2 s, `d = 108.0` px) to
+11.60 GiB (5.8 s, `d = 106.6` px).
+
+#### Dense macrophage windows
+
+On an L40S with a 23 GiB allocator cap, two runs used the same release weights, measured
+diameter and windows as an uncapped reference. One split the movie into shorter passes
+with the original fitter. The other used four-frame detector batches and full passes.
+The comparison covers tracker outputs before stitching and lineage inference.
+
+| Movie and sample | Measured diameter | Peak allocated GiB, chunked / four-frame batch | Reference ID links retained, chunked / four-frame batch |
+|---|---:|---:|---:|
+| Nuclear, three windows over 49 frames | 27.5 px | 22.28 / 14.00 | 3,036 / 3,333 of 3,510 |
+| Whole cell, one window over 64 frames | 106.7 px | 22.36 / 22.12 | 2,045 / 2,206 of 2,358 |
+
+A reference link joins two consecutive frames containing the same local track ID. It counts
+as retained when the same comparison ID matches in both frames at mask IoU of at least 0.5.
+The four-frame runs reached 40 and 50 visible objects per window respectively. The nuclear
+windows were selected using historical restarts and density, and the whole-cell window for
+density. These are comparisons to the uncapped tracker. Biological ground truth was unavailable.
 
 ### Tracking memory budget
 
-The run fits itself to the GPU that it runs on. This applies to `track_video`, `cellsam3 track`
-and `cellsam3 track-movie`. The fitter uses a calibration that was measured on an H200 with an
-earlier video checkpoint, before the package had the object stages. The macrophage figures
-below are for that checkpoint, movie and H200 allocator configuration.
+`track_video`, `cellsam3 track` and `cellsam3 track-movie` fit each run to the GPU it runs
+on (`auto_fit=True` by default). The macrophage calibration figures below were measured on an
+H200 with an earlier video checkpoint, before the package had the object stages:
 
-- The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
-  frames. Each frame of one propagation pass adds approximately 0.02 GiB.
-- The estimate says that a GPU with approximately 40 GiB or more of free memory tracks the
-  64-frame macrophage movie with the default config, and that the fitter changes nothing. We
-  measured this on the H200 (uncapped and capped at 45 GiB). The 40 GB and 80 GB cases are
-  computed, not measured.
-- For a long movie on a smaller GPU, chunks are the lever: the fitter makes the pass shorter. A
-  smaller object pool and offload do not decrease the peak.
-- With chunks of 16 frames, a window of the macrophage movie peaked at only 28.3 GiB. The
-  prediction does not know this (it says 36.3 GiB). On the H200 capped at 30 GiB, the run said
-  that the budget was too small, tried, and completed. But the chunks changed the result: 168
-  tracks against 139.
-- A 24 GB GPU did not run the macrophage movie (simulated with the H200 capped at 23 GiB).
-  Before tracking, the run printed that the budget was below the estimate. Then window 0 ran
-  out of memory at 16 frames per pass and again at 8 frames per pass. The run stopped with
-  exit code 1.
-- The diameter estimate is not part of the fit. If you do not give a diameter, the estimate
-  runs before the tracking, and its first probe is the whole frame. On the seven macrophage
-  movies it peaked at 11.5 to 41.7 GiB. Six movies have frames of approximately 2867 x 2867,
-  and their first probe saw 101 to 240 cells (19.6 to 41.7 GiB). One movie
-  (`3t3_death_2/fov3`) has frames of 1945 x 1946, and its first probe saw 82 cells
-  (11.5 GiB). After a CUDA OOM the search skips larger probes and tries smaller crops.
-  Supply a known diameter with `--diameter` to bypass this step.
+- Text and `--detect` runs first step `frame_batch_size` across `(8, 4, 2, 1)` to lower
+  detector memory while keeping full-pass track continuity without chunk seams. Temporal
+  chunking (`chunk_frames`) is applied only when the pass still exceeds the budget (for
+  example on long movies, dense windows where multiplex tracker bucket memory dominates, or
+  click-only runs). A smaller `max_num_objects` pool and `--offload` do not lower the peak.
+- By default (`max_window_side=1008`), large-cell runs (`diameter > 80` px) downscale
+  working frames to keep windows at `<= 1008 × 1008` px, and `estimate_diameter`
+  area-downsamples crops wider than `1008` px before running the detector (after a CUDA OOM
+  during scale search, larger probes are skipped in favour of smaller crops). Supply a known
+  diameter with `--diameter` (`cell_diameter=`) to bypass scale probing.
+
+In the October 2026 H200 calibration of the earlier chunk-only tracker (default 16-frame
+detector batch, native-pixel windows, before `1008` px crop downsampling in
+`estimate_diameter`):
+
+- The default 16-frame batch needed approximately 36 GiB of free GPU memory for a pass of 32
+  to 92 frames, plus approximately 0.02 GiB per frame of one propagation pass.
+- A GPU with approximately 40 GiB or more of free memory tracked the 64-frame macrophage
+  movie with the default config and no fitter changes (measured on the H200 uncapped and
+  capped at 45 GiB; the 40 GB and 80 GB cases below are computed, not measured).
+- With chunks of 16 frames (at the 16-frame batch), a window of the macrophage movie peaked
+  at 28.3 GiB against the 36.3 GiB formula. On the H200 capped at 30 GiB, the run printed
+  that the budget was below the estimate, tried, and completed, with 168 tracks against 139.
+- On the H200 capped at 23 GiB without detector microbatching, window 0 ran out of memory at
+  16 frames per pass and again at 8 frames per pass, stopping with exit code 1.
+- Whole-frame first probes in `estimate_diameter` (before crop downsampling) peaked at 11.5
+  to 41.7 GiB across seven macrophage movies: six 2867 × 2867 movies saw 101 to 240 cells
+  (19.6 to 41.7 GiB), and one 1945 × 1946 movie (`3t3_death_2/fov3`) saw 82 cells
+  (11.5 GiB).
 
 ### The budget and the estimate
 
 The run tracks one window at a time and empties the CUDA cache between windows. The
-estimate covers one tracking window. Loading and diameter estimation have separate peaks. The run
-prints it:
+estimate covers one tracking window. Loading and diameter estimation have separate peaks.
+The run prints it:
 
 ```text
   predicted per-window GPU peak ~<E> GiB (budget <B> GiB)
 ```
 
-- The budget is `max_gpu_gib` (`--max-gpu-gib`). If it is 0 (the default), the budget is 95% of
-  the current CUDA device’s free memory plus this process’s PyTorch-reserved memory.
-- The prediction is `BASE_GIB + FRAME_GIB x frames per pass`, with `BASE_GIB = 36.0` and
-  `FRAME_GIB = 0.019` (`cellsam3/video/fit.py`). The frames per pass are the frames of the
-  movie, or `chunk_frames` if that is smaller.
-- The calibration measured a per-window peak of approximately 35 GiB (33.9 to 36.9 GiB in 120
-  windows). The peak did not change with the window side (294 to 1250 px), the frames per pass
-  (32 to 92), the objects in a window (16 to 169), the object pool (384 or 768) or offload.
-- Two windows that lost all their objects and detected them again peaked at 39.7 and 43.9 GiB.
-  The prediction does not include such peaks. The out-of-memory retry below is for them.
-- The frame term comes from one long run: 1764 frames per pass peaked at 68.4 GiB.
+- The budget is `max_gpu_gib` (`--max-gpu-gib`). If it is 0 (the default), the budget is 95%
+  of the current CUDA device's free memory plus this process's PyTorch-reserved memory
+  (capped at total device memory).
+- Per-window peak memory (`estimate_window_gib` in `cellsam3/video/fit.py`) is
+  `max(detector_gib, tracker_gib)` over the pass length `frames` (`min(n_frames,
+  chunk_frames)` when `chunk_frames > 0`, else `n_frames`) and microbatch `batch`
+  (`frame_batch_size`, default `16`):
+  - **Detector and postprocessing regime:**
+    `11.5 + 1.53125 * batch + upsample_gib + 0.019 * frames` GiB. At the default 16-frame
+    batch with `upsample_gib = 0`, this equals `36.0 + 0.019 * frames` GiB (base `23.75`,
+    `17.625`, `14.5625`, and `13.03125` GiB at `batch = 8, 4, 2, 1`). When native-pixel
+    windows exceed `1008` px (`side > 1008`, for example with `--max-window-side 0`) and
+    `objects_per_window` is provided,
+    `upsample_gib = batch * objects_per_window * (side^2 - 1008^2) * 8 / 2^30` accounts for
+    high-resolution mask upsampling; with the default `max_window_side=1008`, `side <= 1008`
+    and `upsample_gib = 0`.
+  - **Multiplex tracker regime:**
+    `10.6 + 2.4 * buckets + (0.019 + 0.005 * (buckets - 1)) * frames` GiB, where
+    `buckets = ceil(objects_per_window / 16)` (minimum `1`, at 16 objects per SAM 3.1
+    multiplex bucket; `13.0 + 0.019 * frames` GiB at 1 bucket, and ~22.4 GiB at 4 buckets
+    and 64 frames, matching the 22.12 GiB L40S dense macrophage measurement).
+    `objects_per_window` is fed automatically from `estimate_diameter`'s `max_per_window`
+    when diameter is estimated, or from the busiest window's routed clicks in click-only
+    mode (`points` without `detect`); otherwise `objects_per_window` is `None` (`buckets = 1`,
+    `upsample_gib = 0`).
+- At the default 16-frame batch, 120 calibrated windows measured approximately 35 GiB (33.9
+  to 36.9 GiB, plus 0.9 GiB in chunked runs for `BASE_GIB = 36.0`), independent of window
+  side (294 to 1250 px), frames per pass (32 to 92), objects in a window (16 to 169), object
+  pool (384 or 768) and offload.
+- Two windows that lost all their objects and detected them again peaked at 39.7 and
+  43.9 GiB. The prediction does not include such spikes; the out-of-memory retry below is
+  for them.
+- The `0.019` GiB/frame term comes from one long run (`BF-C2DL-HSC/02`, 1764 frames per pass,
+  side 243, peaking at 68.4 GiB).
 
 ### GPU sizes for the macrophage movie (earlier video checkpoint)
+
+Measured and computed for the earlier chunk-only fitter at the default 16-frame detector
+batch (`36.0 + 0.019 * frames`):
 
 | GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | source | longest pass without chunks (computed) |
 |---|---|---|---|---|
@@ -975,25 +1066,36 @@ prints it:
 The last column is computed for every row: (budget - 36.0) / 0.019 frames. We did not measure
 it. A longer movie is tracked in chunks.
 
-### The lever
+### How the fitter chooses settings
 
-If the prediction is more than the budget, the fitter changes one setting:
+When the predicted per-window peak exceeds the budget, `fit_config` (`cellsam3/video/fit.py`)
+applies levers in this order:
 
-1. Chunks: `chunk_frames` = the largest multiple of 8 frames that fits, but not less than 16.
-   This sets `chunk_when_capped=0`, because the two settings are exclusive. At a chunk seam,
-   identities can switch. Thus the fitter uses the longest chunk that fits.
-2. If the prediction is still more than the budget at 16 frames, the run continues. Before it
-   tracks, it prints this line:
+1. **Detector microbatch (`frame_batch_size`):** For text and `detect=True` (`--detect`) runs
+   where the model exposes grounding and postprocess batch sizes and `frame_batch_size` was
+   not set by the user, `fit_config` steps `frame_batch_size` across `(8, 4, 2, 1)` below the
+   model's batch size, with no 92-frame cutoff. It selects the largest microbatch whose
+   full-pass estimate fits the budget, keeping full-pass track continuity without chunk
+   seams; when multiplex tracker bucket count or pass length still requires chunking, it
+   lowers `frame_batch_size` so the detector term fits the budget (or down to `1`) before
+   chunking. Click-only runs (`points` without `detect`) skip this lever.
+2. **Temporal chunks (`chunk_frames`):** If still over budget, `chunk_frames` becomes the
+   largest multiple of 8 frames shorter than the pass that fits, down to 16
+   (`chunk_when_capped=0`, because the two settings are exclusive). At a chunk seam,
+   identities can switch, so the fitter uses the longest chunk that fits.
+3. **Over budget at 16 frames (`over_budget=True`):** If the prediction is still above the
+   budget at 16 frames (or when user-set fields block chunking), the run continues. Before
+   it tracks, it prints this line:
 
    ```text
      fit: GPU budget <B> GiB is below the <E> GiB estimate even in chunks of 16 frames. The estimate is conservative for short passes (16-frame passes measured 28 GiB). The run will try, and it stops at the first window that does not fit. Short passes can change the tracks across the chunk seams.
    ```
 
-   The prediction is pessimistic for chunks this short: at 16 frames per pass, a window of the
-   macrophage movie peaked at 28.3 GiB, not 36.3 GiB. Thus a run on a budget between
-   approximately 29 and 36 GiB can complete after this line. If a window does not fit, the
-   out-of-memory retry below stops the run at that window. The chunk seams can change the
-   tracks: on the macrophage movie, 168 tracks against 139 without chunks.
+   At the default 16-frame batch, 16-frame passes of the macrophage movie peaked at 28.3 GiB
+   rather than 36.3 GiB, so a run near that budget can complete after this line. If a window
+   does not fit, the out-of-memory retry below stops the run at that window. Short chunks
+   can change tracks across seams (168 tracks against 139 without chunks on the macrophage
+   movie).
 
 The fitter does not change the object pool (`max_num_objects`) or offload (`offload_video`,
 `offload_state`). The calibration measured that they do not decrease the peak: pool 384 and
@@ -1002,8 +1104,8 @@ You can set them yourself.
 
 A field that you set is final. The fitter does not change a field that you gave as a keyword
 or a CLI flag. It also does not change a field of a `config=` or a preset whose value is not the
-default. Thus the fitter does not chunk if you set `chunk_frames`, or if you set
-`chunk_when_capped` to a value that is not 0.
+default. Thus the fitter does not change `frame_batch_size` if you set it, and does not chunk
+if you set `chunk_frames` or set `chunk_when_capped` to a value that is not 0.
 
 The run prints one line for each field that the fitter changes:
 
@@ -1017,20 +1119,37 @@ It stores the record in `report["fit"]`: `budget_gib`, `device`, `estimate_gib_b
 
 ### Out-of-memory retry
 
-The prediction is a model. One window can need more memory than predicted, for example a window
-that detects its cells again. If a window runs out of GPU memory, the run empties the cache and
-tracks that window again with half the frames per pass. It prints:
+The prediction is a model. One window can need more memory than predicted, for example on
+re-detection, a locally denser region, or allocator fragmentation. If a window runs out of
+GPU memory, the run empties the cache and retries that window in two stages:
 
-```text
-    win <i>: CUDA OOM at <n> frames/pass -> retry at <n/2>
-```
+1. **Smaller detector microbatches first (text windows):** For text windows (including the
+   text pass of `detect=True`) where `frame_batch_size` was not explicitly set by the user
+   and the model's current batch size exceeds `1`, the retry keeps the full pass length `n`
+   and steps the window's detector microbatch down (`>4 -> 4 -> 1`) before any temporal
+   chunking. It prints:
 
-- The run halves the frames per pass of a window two times at most, and never to less than 8.
-  After that, it raises `OutOfGPUMemory` (a `RuntimeError`). The message gives the estimate
-  for the pass length that failed and the measured peaks (28 GiB at 16 frames, 35 GiB at 32 to
-  92 frames, up to 44 GiB for a window that detects its cells again).
-- Only the window that ran out of memory gets the extra seams.
-- The retries are recorded in `report["fit"]["oom_retries"]`.
+   ```text
+       win <i>: CUDA OOM at <n> frames/pass, batch <b> -> retry at batch <b'>
+   ```
+
+   and records `{"window": i, "frames_per_pass": n, "frame_batch_size": b'}` in
+   `report["fit"]["oom_retries"]`, restoring the model's batch setting after the window
+   completes.
+2. **Halving `frames_per_pass`:** Once the microbatch reaches `1` (or on click windows, or
+   when `frame_batch_size` was explicitly set by the user), a CUDA OOM halves the frames per
+   pass of that window at most twice, and never to less than 8. It prints:
+
+   ```text
+       win <i>: CUDA OOM at <n> frames/pass -> retry at <n/2>
+   ```
+
+   and records `{"window": i, "frames_per_pass": <n/2>}` in `report["fit"]["oom_retries"]`.
+
+- After all retries are exhausted, the run raises `OutOfGPUMemory` (a `RuntimeError`). The
+  message gives the estimate for the pass length that failed and the measured peaks (28 GiB
+  at 16 frames, 35 GiB at 32 to 92 frames, up to 44 GiB on re-detection).
+- Only the window that ran out of memory uses the smaller microbatch or gets the extra seams.
 - `cellsam3 track` and `cellsam3 track-movie` then print the traceback and, as the last line,
   `<command>: stopped: <message>`. The exit code is 1.
 
@@ -1044,7 +1163,7 @@ line, both end with one line `<command>: stopped: <message>` and the exit code 1
 
 ### Measured sizes
 
-One H200 (141 GB), earlier video checkpoint:
+One H200 (141 GB), earlier video checkpoint (16-frame detector batch, native-pixel windows):
 
 | movie | frames per pass | pool | offload | window side | windows | peak per window, min / median / max (GiB) |
 |---|---|---|---|---|---|---|

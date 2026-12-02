@@ -186,6 +186,11 @@ def track(
     raw = _RawFrames(track_files)
 
     config, est = _fill_diameter(demo, prepared, config, prompt, verbose)
+    est_objects = (
+        float(est.max_per_window)
+        if (est is not None and est.max_per_window > 0)
+        else None
+    )
     lineage_ckpt = (
         weights.lineage
         if weights.lineage is not None
@@ -216,6 +221,7 @@ def track(
         df_no_det=df_no_det,
         strict_objects=strict_objects,
         loaded_bundle=loaded_bundle,
+        objects_per_window=est_objects,
     )
     digits = frame_digits(track_files[0])
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -450,6 +456,13 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
         help="frames per detector and mask postprocessing batch within each tracking pass",
     )
     g.add_argument(
+        "--max-window-side",
+        type=int,
+        default=None,
+        help="maximum tracking window side in pixels before rescaling frames to working "
+        "resolution (default: 1008; 0 preserves native window resolution)",
+    )
+    g.add_argument(
         "--chunk-frames",
         type=int,
         default=None,
@@ -611,6 +624,7 @@ def config_overrides(a: argparse.Namespace) -> dict:
         max_num_objects=a.max_num_objects,
         chunk_frames=a.chunk_frames,
         frame_batch_size=a.frame_batch_size,
+        max_window_side=a.max_window_side,
         preserve_conditioning=a.preserve_conditioning,
         chunk_when_capped=a.chunk_when_capped,
         capped_pool=a.capped_pool,

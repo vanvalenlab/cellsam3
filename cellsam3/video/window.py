@@ -93,12 +93,19 @@ def plan_windows(
     target: float = TARGET_DIAM,
     model_input: int = MODEL_INPUT,
     overlap: float = 0.25,
+    max_side: int | None = None,
 ) -> SeqPlan:
     """Window plan for a sequence."""
     side = side_for_target(d_native, target, model_input)
     longest = max(native_h, native_w)
-    if side < longest <= side * SNAP:
-        side = longest
+    if max_side is not None and max_side > 0:
+        cap = int(max_side)
+        side = min(side, cap)
+        if side < longest <= min(side * SNAP, cap):
+            side = longest
+    else:
+        if side < longest <= side * SNAP:
+            side = longest
     if side < longest:
         assert overlap > MIN_OVERLAP, (
             f"overlap={overlap} <= one cell diameter ({MIN_OVERLAP:.4f} of the window); "
@@ -167,3 +174,159 @@ def interiority(bbox: tuple, w: Window, native_h: int, native_w: int) -> float:
     d_bottom = (w.side - y1) if (w.y + w.side) < native_h else big
     d_right = (w.side - x1) if (w.x + w.side) < native_w else big
     return float(min(d_top, d_left, d_bottom, d_right)) / w.side
+
+
+def resolve_work_scale(
+    native_h: int,
+    native_w: int,
+    d_native: float,
+    *,
+    target: float = TARGET_DIAM,
+    model_input: int = MODEL_INPUT,
+    overlap: float = 0.25,
+    max_window_side: int = MODEL_INPUT,
+) -> tuple[SeqPlan, tuple[int, int], float, float]:
+    """Resolve the working frame scale so no tracking window exceeds `max_window_side`.
+
+    Returns `(work_plan, (work_h, work_w), d_work, zoom)`. When `max_window_side <= 0` or the
+    native window plan already fits within `max_window_side`, `zoom` is `1.0` and the native
+    plan and dimensions are returned unchanged. Otherwise the frame is downscaled by
+    `zoom = max_window_side / native_plan.side` so cells sit near `target` inside windows of
+    at most `max_window_side` pixels.
+    """
+    native_plan = plan_windows(
+        native_h,
+        native_w,
+        d_native,
+        target=target,
+        model_input=model_input,
+        overlap=overlap,
+    )
+    if max_window_side <= 0 or native_plan.side <= max_window_side:
+        return native_plan, (int(native_h), int(native_w)), float(d_native), 1.0
+    zoom = max_window_side / native_plan.side
+    work_h = max(1, int(round(native_h * zoom)))
+    work_w = max(1, int(round(native_w * zoom)))
+    d_work = float(d_native) * zoom
+    work_plan = plan_windows(
+        work_h,
+        work_w,
+        d_work,
+        target=target,
+        model_input=model_input,
+        overlap=overlap,
+        max_side=max_window_side,
+    )
+    return work_plan, (work_h, work_w), d_work, float(zoom)
+
+
+def resize_frame(frame: np.ndarray, size_hw: tuple[int, int]) -> np.ndarray:
+    """Resize a 2D `(H, W)` or 3D `(H, W, C)` array to `(h, w) = size_hw`.
+
+    Uses area interpolation when shrinking and bilinear interpolation when growing. Returns
+    `frame` unchanged when `frame.shape[:2] == (h, w)`.
+    """
+    if frame.ndim not in (2, 3):
+        raise ValueError(f"expected a 2D or 3D frame, got shape {frame.shape}")
+    h, w = int(size_hw[0]), int(size_hw[1])
+    if h < 1 or w < 1:
+        raise ValueError(f"size_hw must be positive, got {size_hw!r}")
+    if frame.shape[:2] == (h, w):
+        return frame
+    shrinking = h * w < frame.shape[0] * frame.shape[1]
+    try:
+        import cv2
+
+        interp = cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR
+        out = cv2.resize(frame, (w, h), interpolation=interp)
+        if frame.ndim == 3 and out.ndim == 2:
+            out = out[..., None]
+        return out
+    except ImportError:
+        pass
+    try:
+        from PIL import Image
+
+        resample = Image.Resampling.BOX if shrinking else Image.Resampling.BILINEAR
+        if frame.dtype == np.uint8 and (frame.ndim == 2 or frame.shape[2] in (3, 4)):
+            return np.asarray(Image.fromarray(frame).resize((w, h), resample))
+        if frame.ndim == 2:
+            res = np.asarray(
+                Image.fromarray(frame.astype(np.float32), mode="F").resize(
+                    (w, h), resample
+                )
+            )
+        else:
+            res = np.stack(
+                [
+                    np.asarray(
+                        Image.fromarray(
+                            frame[..., c].astype(np.float32), mode="F"
+                        ).resize((w, h), resample)
+                    )
+                    for c in range(frame.shape[2])
+                ],
+                axis=-1,
+            )
+    except ImportError:
+        from scipy import ndimage
+
+        zoom = (h / frame.shape[0], w / frame.shape[1]) + (
+            (1.0,) if frame.ndim == 3 else ()
+        )
+        res = ndimage.zoom(frame.astype(np.float32), zoom, order=1)
+    if np.issubdtype(frame.dtype, np.integer):
+        info = np.iinfo(frame.dtype)
+        return np.clip(np.rint(res), info.min, info.max).astype(frame.dtype)
+    return res.astype(frame.dtype)
+
+
+def upsample_labels(labels: np.ndarray, size_hw: tuple[int, int]) -> np.ndarray:
+    """Nearest-neighbour resample a 2D `(H_w, W_w)` or 3D `(T, H_w, W_w)` integer label array.
+
+    Preserves `labels.dtype` and returns `labels` unchanged when its spatial shape already
+    equals `(H, W) = size_hw`. Uses exact integer index mapping `ys = (np.arange(H) * h0) // H`
+    and `xs = (np.arange(W) * w0) // W` (matching `detections.paint`), slicing frame-by-frame
+    into a single preallocated `(T, H, W)` output for 3D arrays so peak temporary host memory
+    is one 2D frame and every source pixel is hit at least once whenever `H >= h0` and
+    `W >= w0`.
+    """
+    if labels.ndim not in (2, 3):
+        raise ValueError(f"expected a 2D or 3D label array, got shape {labels.shape}")
+    H, W = int(size_hw[0]), int(size_hw[1])
+    if H < 1 or W < 1:
+        raise ValueError(f"size_hw must be positive, got {size_hw!r}")
+    h0, w0 = labels.shape[-2], labels.shape[-1]
+    if (h0, w0) == (H, W):
+        return labels
+    if labels.ndim == 3 and labels.shape[0] == 0:
+        return np.empty((0, H, W), dtype=labels.dtype)
+    if h0 < 1 or w0 < 1:
+        raise ValueError(f"label spatial shape must be non-empty, got {labels.shape}")
+    ys = (np.arange(H, dtype=np.intp) * h0) // H
+    xs = (np.arange(W, dtype=np.intp) * w0) // W
+    if labels.ndim == 2:
+        return labels[ys][:, xs]
+    T = labels.shape[0]
+    out = np.empty((T, H, W), dtype=labels.dtype)
+    for t in range(T):
+        out[t] = labels[t][ys][:, xs]
+    return out
+
+
+__all__ = [
+    "MIN_OVERLAP",
+    "MIN_SIDE",
+    "SNAP",
+    "SeqPlan",
+    "Window",
+    "coverage_gaps",
+    "interiority",
+    "overlap_rect",
+    "plan_windows",
+    "read",
+    "resize_frame",
+    "resolve_work_scale",
+    "side_for_target",
+    "upsample_labels",
+]

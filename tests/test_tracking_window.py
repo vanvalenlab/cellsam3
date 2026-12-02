@@ -11,7 +11,10 @@ from cellsam3.video.window import (
     overlap_rect,
     plan_windows,
     read,
+    resize_frame,
+    resolve_work_scale,
     side_for_target,
+    upsample_labels,
 )
 from cellsam3.video.windowtrack import INIT_CANDIDATES, link_iou, track_window
 
@@ -51,6 +54,106 @@ def test_snap_covers_slightly_larger_frame_with_one_window():
     d = 90.6  # ideal side 1141 on a 1200 px axis
     plan = plan_windows(1200, 1200, d, overlap=0.4)
     assert plan.n_windows == 1 and plan.side == 1200
+
+
+def test_plan_windows_max_side_clamps_and_bounds_snap():
+    # max_side=None preserves existing SNAP above 1008
+    unclamped = plan_windows(1050, 1050, 75.0, overlap=0.4, max_side=None)
+    assert unclamped.n_windows == 1 and unclamped.side == 1050
+
+    # max_side=1008 prevents SNAP from exceeding 1008 (945 < 1050, 945 * 1.15 > 1050 > 1008)
+    no_snap = plan_windows(1050, 1050, 75.0, overlap=0.4, max_side=1008)
+    assert no_snap.side == 945 <= 1008 and no_snap.n_windows == 4
+    assert coverage_gaps(no_snap) == 0
+
+    # max_side=1008 clamps large ideal side (d=120 -> side 1512 -> clamped to 1008)
+    clamped = plan_windows(1200, 1200, 120.0, overlap=0.4, max_side=1008)
+    assert clamped.side == 1008 and clamped.n_windows == 4
+    assert coverage_gaps(clamped) == 0
+
+    # max_side=1008 still snaps when longest <= 1008 (d=72 -> side 907, longest 1000 <= 1008)
+    snapped_under_cap = plan_windows(1000, 1000, 72.0, overlap=0.4, max_side=1008)
+    assert snapped_under_cap.n_windows == 1 and snapped_under_cap.side == 1000
+
+
+def test_resolve_work_scale_keeps_small_cells_and_downscales_large_cells():
+    for d_small in (23.3, 80.0):
+        plan, hw, d_work, zoom = resolve_work_scale(
+            2000, 1600, d_small, overlap=0.4
+        )
+        assert zoom == 1.0 and hw == (2000, 1600) and d_work == d_small
+        assert plan.side <= 1008 and coverage_gaps(plan) == 0
+
+    for (nh, nw), d_big in [((2867, 2867), 99.2), ((3000, 2400), 200.0)]:
+        work_plan, (wh, ww), d_work, zoom = resolve_work_scale(
+            nh, nw, d_big, overlap=0.4
+        )
+        assert 0.0 < zoom < 1.0
+        assert (wh, ww) == (work_plan.native_h, work_plan.native_w)
+        assert work_plan.side <= 1008
+        assert work_plan.apparent_diam == pytest.approx(80.0, rel=0.02)
+        assert coverage_gaps(work_plan) == 0
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.uint32, np.int32])
+def test_upsample_labels_preserves_every_label_and_dtype(dtype):
+    rng = np.random.default_rng(7)
+    T, h0, w0 = 4, 37, 43
+    H, W = 95, 112
+    labels = np.zeros((T, h0, w0), dtype=dtype)
+    # Mix 1-pixel labels (including corners and random interior pixels) and multi-pixel blocks
+    labels[0, 0, 0] = 1
+    labels[0, 0, w0 - 1] = 2
+    labels[0, h0 - 1, 0] = 3
+    labels[0, h0 - 1, w0 - 1] = 4
+    labels[0, 10:14, 15:20] = 5
+    for t in range(1, T):
+        ys = rng.choice(h0, size=12, replace=False)
+        xs = rng.choice(w0, size=12, replace=False)
+        for k, (y, x) in enumerate(zip(ys, xs), start=1):
+            labels[t, y, x] = k + 10 * t
+        labels[t, 5:8, 5:9] = 99 + t
+
+    up = upsample_labels(labels, (H, W))
+    assert up.shape == (T, H, W) and up.dtype == dtype
+    for t in range(T):
+        assert set(np.unique(up[t]).tolist()) == set(np.unique(labels[t]).tolist())
+
+    # 2D input and no-op identity when already at target size
+    frame0 = labels[0]
+    up2d = upsample_labels(frame0, (H, W))
+    assert up2d.shape == (H, W) and up2d.dtype == dtype
+    assert np.array_equal(up2d, up[0])
+    assert upsample_labels(labels, (h0, w0)) is labels
+    assert upsample_labels(frame0, (h0, w0)) is frame0
+
+
+def test_resize_frame_2d_3d_and_fallback(monkeypatch):
+    import builtins
+
+    img3 = np.full((120, 160, 3), 128, dtype=np.uint8)
+    assert resize_frame(img3, (120, 160)) is img3
+    shrunk = resize_frame(img3, (60, 80))
+    grown = resize_frame(img3, (180, 200))
+    assert shrunk.shape == (60, 80, 3) and shrunk.dtype == np.uint8
+    assert grown.shape == (180, 200, 3) and grown.dtype == np.uint8
+
+    img2 = np.full((100, 120), 1000, dtype=np.uint16)
+    out2 = resize_frame(img2, (50, 60))
+    assert out2.shape == (50, 60) and out2.dtype == np.uint16
+
+    real_import = builtins.__import__
+
+    def no_cv2(name, *args, **kwargs):
+        if name == "cv2":
+            raise ImportError("no cv2")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_cv2)
+    fb3 = resize_frame(img3, (60, 80))
+    fb2 = resize_frame(img2, (50, 60))
+    assert fb3.shape == (60, 80, 3) and fb3.dtype == np.uint8
+    assert fb2.shape == (50, 60) and fb2.dtype == np.uint16
 
 
 def test_tiling_needs_enough_overlap():
