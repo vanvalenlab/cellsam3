@@ -27,7 +27,7 @@ from cellsam3.video import model as vmodel
 from cellsam3.video.config import Weights
 
 CKPT_DIR = Path(
-    os.environ.get("CELLSAM3_CKPT_DIR", "/data/xwang3/cellsam3-ckpt-20261007")
+    os.environ.get("CELLSAM3_CKPT_DIR", "checkpoints")
 )
 
 
@@ -231,17 +231,13 @@ def test_load_video_model_argument_errors(captured):
 def test_manifest(capsys):
     assert cli.main(["manifest"]) == 0
     m = json.loads(capsys.readouterr().out)
-    assert m["source_commit"] == "4b413174"
     ck = m["checkpoints"]
     assert set(ck) == {"image", "weights", "lineage", "sam3_multiplex"}
     assert ck["image"]["file"] == "cellsam3.pt"
-    assert ck["image"]["training_file"] == "soup17.pt"
     assert len(ck["image"]["sha256"]) == 64 and ck["image"]["sha256"].startswith("5f35f2db")
     assert ck["weights"]["file"] == "cellsam3_video.pt"
-    assert ck["weights"]["training_file"] == "ckpt_l140_graft_Ffinal.pt"
     assert len(ck["weights"]["sha256"]) == 64 and ck["weights"]["sha256"].startswith("e280d8ab")
     assert ck["lineage"]["file"] == "cellsam3_lineage.pt"
-    assert ck["lineage"]["training_file"] == "lineage_p5_final_vis_milp.pt"
     assert ck["lineage"]["sha256"].startswith("904140d4")
     assert ck["lineage"]["params_key"] == "a33373fa51cb"
     assert ck["sam3_multiplex"]["file"] == "sam3.1_multiplex.pt"

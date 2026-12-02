@@ -17,7 +17,7 @@ import pytest
 from cellsam3.video.lineage import p5_cands
 from cellsam3.video.lineage.p5_cands import build_cands, cands_view, load_config, params_key
 
-TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "/data/xwang3/Projects/cellsam3-training"))
+TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training"))
 
 
 def _ref():
@@ -171,7 +171,7 @@ def _run_reference(ref, tmp: Path, term: Path, img: Path, p: dict, family: str):
         dfm.CACHE.mkdir(parents=True, exist_ok=True)
         stats, n_frames = dfm.load_stats(term, "k", force=True)
         cand, summary, group_img, opt_mask = lc.p4_cands(stats, n_frames, term, img, p, "k")
-        meta = {"kind": lc.P4_KIND, "note": "l141 challenge P4 DAG+vis on the term stack (no GT, no labels)",
+        meta = {"kind": lc.P4_KIND, "note": "Visual lineage candidates from the terminal-frame label stack",
                 "params_key": ref_params_key(p), "params": p, "source": "CTC",
                 "obj_family": family, "res": str(term), "img": str(img), "n_frames": int(n_frames),
                 "summary": summary}
@@ -261,4 +261,7 @@ def test_config_and_params_key():
     assert params_key(cfg["cand"]) == "a33373fa51cb"
     ref_cfg = TR / "cleanroom" / "lineage_p5.json"
     if ref_cfg.exists():
-        assert json.loads(ref_cfg.read_text()) == cfg
+        reference = json.loads(ref_cfg.read_text())
+        # Release notes may differ while every inference parameter matches.
+        reference.pop("note", None)
+        assert reference == {key: value for key, value in cfg.items() if key != "note"}

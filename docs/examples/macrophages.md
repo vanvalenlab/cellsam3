@@ -4,10 +4,10 @@ This example tracks macrophages in seven MSK movies. It uses only the public API
 Nothing in the package is specific to these movies. Read
 [docs/DEPLOYMENT.md](../DEPLOYMENT.md) first for the install steps and the weights.
 
-The commands below use the v6 weights (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`).
+The commands below use the release weights (`cellsam3_video.pt`).
 The measurements in this file (the diameters, the GPU peaks and the 2026-10-06 comparisons) were
-made on 2026-10-23 with the older weights (`ckpt_final_step03500.pt` with `soup_15_34.pt`) and
-the tracker output only, before the package had the object step. With the v6 weights the
+made on 2026-10-23 with the older weights and
+the tracker output only, before the package had the object step. With the release weights the
 diameter estimates and the masks can be different. The object step (detection fusion, on by
 default) also changes the masks: it adds objects that only the detector found and replaces
 tracker masks. Give `--no-objects` (`objects=False`) to get the tracker output.
@@ -36,7 +36,7 @@ same layout:
 
 ### The cell diameters
 
-The estimates of this package (`estimate_diameter`, job 5324408 on one H200, 2026-10-23), in
+The estimates of this package (`estimate_diameter`, on one H200, 2026-10-23), in
 native pixels. "Direct call" is `estimate_diameter(demo, frames, "wholecell")`; "track path" is
 what `track_video` and `cellsam3 track-movie` do before they track (the whole movie is
 normalized first), and it is the number that they print.
@@ -60,7 +60,7 @@ normalized first), and it is the number that they print.
 - Thus a run without `--diameter` tracks `3t3_death_1/fov1` at approximately 118 px, not at
   99.2 px. The masks are then not the same as the masks of the 2026-10-06 run. With the older
   weights, the tracker output only and `--diameter 99.2`, the masks were identical pixel for
-  pixel to those of the 2026-10-06 run (H200, 2026-10-23). The v6 weights and the object step
+  pixel to those of the 2026-10-06 run (H200, 2026-10-23). The release weights and the object step
   give other masks.
 
 ## One command
@@ -102,7 +102,7 @@ ValueError: the movie has 3 channels; pass channel=<index>
 import cellsam3
 from cellsam3.video import load_video_model, track_video, write_ctc, write_overlay
 
-demo = load_video_model(weights="video")  # or local /path/to/ckpt_l140_graft_Ffinal.pt
+demo = load_video_model(weights="video")  # or local /path/to/cellsam3_video.pt
 
 frames = cellsam3.read_movie("/path/to/fov1.tiff", channel=0)    # (64, 2867, 2867) uint16
 result = track_video(demo, frames, text_prompt="wholecell")      # diameter estimated
@@ -139,7 +139,7 @@ card, give `--max-gpu-gib` the budget of that card.
 
 On 2026-10-23 the H200 was capped at 45 GiB (`scripts/run_capped.py`), which is the budget of a
 48 GB card, and `cellsam3 track` ran on the CTC copy of `3t3_death_1/fov1` with
-`--diameter 99.2 --prompt wholecell --max-gpu-gib 45` (job 5329629). It printed (windows 1 to
+`--diameter 99.2 --prompt wholecell --max-gpu-gib 45`. It printed (windows 1 to
 14 left out):
 
 ```text

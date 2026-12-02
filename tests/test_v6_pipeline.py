@@ -2,7 +2,7 @@
 
 `cellsam3.video.pipeline.objects_and_lineage` (with `detections.detection_maps` before it) must
 give the byte-identical output of the reference `python -m cleanroom.l141_challenge` (training
-repo `CELLSAM3_TRAINING_REPO`, default `/data/xwang3/Projects/cellsam3-training`; the tests skip
+repo `CELLSAM3_TRAINING_REPO`, default `../cellsam3-training`; the tests skip
 when it is absent). The inputs are synthetic: a tracker RES (moving, dividing, merging and
 appearing discs, a division in the last two frames, a TRK blob that the detections split at
 T-2 / T-1), detection windows with noise, dropped cells, overlapping windows and a frame with
@@ -39,7 +39,7 @@ from cellsam3.video.windowtrack import Shard  # noqa: E402
 
 tifffile = pytest.importorskip("tifffile")
 TR = Path(
-    os.environ.get("CELLSAM3_TRAINING_REPO", "/data/xwang3/Projects/cellsam3-training")
+    os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
 )
 H, W, T = 160, 176, 14
 

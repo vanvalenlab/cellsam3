@@ -1,4 +1,4 @@
-"""Local v6 segmentation of a two-dimensional napari image layer."""
+"""Local segmentation of a two-dimensional napari image layer."""
 
 from napari.layers import Image
 from napari.qt.threading import create_worker

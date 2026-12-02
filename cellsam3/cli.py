@@ -9,11 +9,11 @@ r"""Command-line entry point for CellSAM3 inference.
     cellsam3 manifest
 
 `segment` reads an image-format checkpoint (`cellsam3.pt`, default) or an assembled video
-checkpoint (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`, using its detector). `track`
+checkpoint (`cellsam3_video.pt`, using its detector). `track`
 reads a CTC folder of `t*.tif` frames; `track-movie` reads one TIFF or `.npy` movie and writes
 `OUT_DIR/RES` (CTC), `OUT_DIR/labels.tif`, `OUT_DIR/report.json` and, with `--overlay`, an
-overlay movie. Both tracking commands run the four stages of the v6 system: tracking, objects
-(detection fusion), the P5 lineage (with `--lineage-ckpt` or an embedded bundle) and the
+overlay movie. Both tracking commands run the four stages: tracking, objects
+(detection fusion), the division lineage (with `--lineage-ckpt` or an embedded bundle) and the
 hybrid output (see `cellsam3.video.track_video`).
 
 Before numpy and torch load, this module sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2`

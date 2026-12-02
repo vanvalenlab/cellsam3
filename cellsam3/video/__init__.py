@@ -7,7 +7,7 @@
     write_ctc(result, "01_RES")
 
 `track_video` tracks (and records the detections), then runs the object stages: detection
-fusion, the P5 lineage (with a lineage bundle) and the hybrid output (`objects=False` skips
+fusion, the division lineage (with a lineage bundle) and the hybrid output (`objects=False` skips
 them). Without `cell_diameter` (and no CTC preset) the diameter is measured from the frames by the
 detector (`estimate_diameter`); pass `cell_diameter=` when that fails, e.g. on a sparse field.
 `track_video(demo, frames, points=P, cell_diameter=d)` tracks only the cells clicked in `P`;

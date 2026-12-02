@@ -10,7 +10,7 @@
   noise and a division in the last two frames.
 
 The reference tests import `cleanroom` from the training repo (`CELLSAM3_TRAINING_REPO`,
-default `/data/xwang3/Projects/cellsam3-training`) and skip when it is absent.
+default `../cellsam3-training`) and skip when it is absent.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from cellsam3.video.window import Window, plan_windows
 from cellsam3.video.windowtrack import Shard, track_window
 
 TR = Path(
-    os.environ.get("CELLSAM3_TRAINING_REPO", "/data/xwang3/Projects/cellsam3-training")
+    os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
 )
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
 

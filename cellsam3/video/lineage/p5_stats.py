@@ -1,12 +1,4 @@
-"""Per-track geometry of a label stack and the segment lineage (P5 lineage, step 4 "stats").
-
-Port of `div_frontier.py` (training repo `4b413174`): `load_stats` 96-142 (in memory,
-no pickle cache), `A`, `C`, `diam` and `Lineage`. Arithmetic, dtypes and dict insertion order are
-the reference's.
-
-The reference reads `mask*.tif` in lexicographic `sorted(glob)` order and takes the list index as
-the frame `t`; here frame `t` is `labels[t]`. The two agree for the CTC names `mask%03d.tif`
-(and `mask%04d.tif` beyond 999 frames).
+"""Per-track geometry of a label stack and the segment lineage (division lineage, step 4 "stats").
 """
 
 # ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)

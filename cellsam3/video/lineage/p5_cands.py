@@ -1,17 +1,4 @@
-"""P5 lineage candidates: the GT-free Track-Event DAG hypergraph and its visual crops.
-
-Port of step 4 "cands" of `l141_challenge.lineage` (training repo `4b413174`):
-`linchallenge.p4_cands` 48-66, `dag_cand.FrameWindowCache` 256-454,
-`dag_cand.compute_constellation_kinematics` 461-499, `dag_cand.build_unit_hypergraph` 707-1161
-(the GT branch, `sc is not None`, is dropped), `lincand.params_key / pair_feats / _mother_x /
-_alive_index / _cut_opts / _norm_img`, `nodefeat.node_features`; the stats and the crops are in
-`p5_stats` and `p5_crops`. Function bodies are copied: every float op, dtype cast, sort order and
-dict insertion order is the reference's. Only the I/O changed: in-memory arrays in, arrays out.
-
-Public entry: `build_cands(term_labels, term_rows, raw_frames, cand_cfg)`. The returned dict holds
-exactly what `linchallenge._load(cands.npz)` gives in the reference after `l141_challenge.lineage`
-wrote `cands.npz`, plus the two non-array inputs the reference predict / decode read from the same
-step (`stats`, `n_frames`); see `build_cands`.
+"""Division lineage candidates: the GT-free Track-Event DAG hypergraph and its visual crops.
 """
 
 # ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)
@@ -948,14 +935,14 @@ def _frames_of(term_labels, raw_frames) -> tuple[list, list]:
 
 def build_cands(term_labels, term_rows, raw_frames, cand_cfg: dict, *,
                 family: str = "trk", source: str = "CTC") -> dict:
-    """P5 candidates of the term stack = the reference `cands.npz` (as `linchallenge._load` reads it).
+    """lineage candidates of the term stack = the reference `cands.npz` (as `linchallenge._load` reads it).
 
     Inputs: `term_labels` `(T, H, W)` integer term stack (0 = background); `term_rows` the
     `(N, 4)` `(label, first, last, parent)` table of it (NOT read: the reference derives every
     track from the masks, `div_frontier.load_stats` ignores `res_track.txt`; kept for the
     interface); `raw_frames` `(T, H, W)` float32 raw frames (as `l81_mit.read_gray`); `cand_cfg`
     the `"cand"` dict of `lineage_p5.json`. `family` is the admission family (`"trk"` or
-    `"trk_term"`, `l141 rep["family"]`), `source` the config's `default_source` (`"CTC"`).
+    `"trk_term"`), `source` the config's `default_source` (`"CTC"`).
 
     Returns a dict with:
       - the `build_unit_hypergraph` arrays: `mother_x` f32 (G,14), `mother_dag_x` f32 (G,8),
@@ -976,7 +963,7 @@ def build_cands(term_labels, term_rows, raw_frames, cand_cfg: dict, *,
     masks, imgs = _frames_of(term_labels, raw_frames)
     stats, n_frames = stats_from_labels(masks)
     cand, summary, group_img, opt_mask = p4_cands(stats, n_frames, masks, imgs, p)
-    meta = {"kind": P4_KIND, "note": "l141 challenge P4 DAG+vis on the term stack (no GT, no labels)",
+    meta = {"kind": P4_KIND, "note": "Visual lineage candidates from the terminal-frame label stack",
             "params_key": params_key(p), "params": p, "source": str(source),
             "obj_family": family, "res": "", "img": "", "n_frames": int(n_frames),
             "summary": summary}

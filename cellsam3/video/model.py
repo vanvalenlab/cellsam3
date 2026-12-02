@@ -274,7 +274,7 @@ def build_model(weights: Weights, max_num_objects: int = 768, use_fa3: bool = Fa
     """Build the full tracking model and return the predictor's `model` (the "demo").
 
     `weights.detector` is required. When it is an assembled checkpoint containing both
-    `detector.*` and `tracker.*` (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`),
+    `detector.*` and `tracker.*` (`cellsam3_video.pt`),
     `weights.tracker` is optional. When `weights.detector` is a bare image-format checkpoint,
     `weights.tracker` (`sam3.1_multiplex.pt`) is required. If `weights.detector` also carries an
     embedded `"lineage_bundle"` dict, it is attached as `demo.lineage_ckpt`.

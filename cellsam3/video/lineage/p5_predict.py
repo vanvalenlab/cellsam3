@@ -1,20 +1,4 @@
-"""P5 lineage bundle: load it, check it, and predict the event logits of one candidate set (CPU).
-
-Port of the reference (training repo `4b413174`): `l139_ctc_p4_train.predict_p4_bundle_cpu` 174-225
-and its helpers `_prepare_cand_for_bundle_infer`, `_build_base_scorer_from_member`,
-`_predict_base_member_cpu`; `l137_p4_train.predict_unit_dag_p4` / `_slice_unit_groups_p4`;
-`dag_train._slice_unit_groups` / `_slice_unit_merges` / `to_model_batch`;
-`l136_vis_train.to_model_batch_vis`; `l138_val_infer.average_fold_seed_logits`.
-
-The candidate dict `cands` holds the arrays of the reference `cands.npz` (`mother_x`, `group_meta`,
-`opt_x`, `opt_meta`, `pair_*`, `merge_*`, `clump_*`, `track_meta`, `group_img`, `opt_mask`, ...)
-and a `meta` dict. Only `meta["source"]` (default `"CTC"`) and `meta["obj_family"]` (default
-`"trk"`) are read.
-
-Bundle (`l139_ctc_p4_train.cmd_select_final_1c_and_bundle`): a dict with `kind ==
-"p4_vis_dag_milp_bundle"`, `params_key`, `bias_split`, `bias_clump` and 15 `members`
-`{fold 0..4, seed 0..2, base: {state_dict, norm, token, sources, model_cfg}, dag: {state_dict,
-norm, sources}}`.
+"""Division lineage bundle: load it, check it, and predict the event logits of one candidate set (CPU).
 """
 
 from __future__ import annotations
@@ -54,10 +38,9 @@ def _meta(c: dict) -> dict:
 
 
 def load_bundle(bundle, params_key: str | None = None) -> dict:
-    """Load (a path) and check a P5 lineage bundle; returns the bundle dict.
+    """Load (a path) and check a division lineage bundle; returns the bundle dict.
 
-    Checks (the reference `l141_challenge.lineage` checks `kind` and `params_key`; the member
-    set is what `average_fold_seed_logits` needs): `kind == "p4_vis_dag_milp_bundle"`,
+    Required fields: `kind == "p4_vis_dag_milp_bundle"`,
     `bundle["params_key"] == params_key` when `params_key` is given, and the members are exactly
     the 15 `(fold, seed)` pairs `0..4 x 0..2`, each with `base` and `dag` entries."""
     if isinstance(bundle, (str, Path)):
@@ -249,7 +232,7 @@ def _slice_unit_groups(unit: dict, g0: int, g1: int, s_idx: int):
 
 
 def _slice_unit_groups_p4(unit: dict, g0: int, g1: int, s_idx: int):
-    """`_slice_unit_groups` + the visual arrays (`l137_p4_train._slice_unit_groups_p4`)."""
+    """`_slice_unit_groups` + the visual arrays."""
     b_sub, (p0, p1), (c0, c1) = _slice_unit_groups(unit, g0, g1, s_idx)
     o_grp = unit["opt_meta"][:, 0] if len(unit["opt_meta"]) else np.zeros(0, np.int32)
     o0 = int(np.searchsorted(o_grp, g0, side="left"))
@@ -282,7 +265,7 @@ def to_model_batch(
     include_merges: bool = False,
     merge_slice: dict | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Standardised tensors of one slice (`dag_train.to_model_batch` + `l136_vis_train.to_model_batch_vis`)."""
+    """Standardised tensors of one slice."""
 
     def _std(arr: np.ndarray, key: str) -> torch.Tensor:
         if len(arr) == 0:
@@ -394,7 +377,7 @@ def predict_member_dag(
 def average_fold_seed_logits(per_ks_preds: dict) -> dict:
     """Mean of the 5 folds per seed (float64 -> float32), then of the 3 seeds (float64 -> float32).
 
-    Returns `{"s0", "s1", "s2", "ens"}` (`l138_val_infer.average_fold_seed_logits`)."""
+    Returns `{"s0", "s1", "s2", "ens"}`."""
     out: dict = {}
     for s in SEEDS:
         s_dict = {}
@@ -412,7 +395,7 @@ def average_fold_seed_logits(per_ks_preds: dict) -> dict:
 
 @contextmanager
 def _torch_settings(threads: int):
-    """The reference's torch settings (`l139:177-183`), restored on exit so the caller's
+    """The reference's torch settings, restored on exit so the caller's
     (GPU tracking) settings are unchanged."""
     threads = int(threads)
     if threads < 1:
@@ -440,7 +423,7 @@ def _torch_settings(threads: int):
 def predict_bundle(
     bundle: dict, cands: dict, chunk_groups: int = 256, threads: int | None = None
 ) -> dict:
-    """Ensemble logits of a P5 bundle on one candidate set (port of `predict_p4_bundle_cpu`).
+    """Ensemble logits of a lineage bundle on one candidate set (port of `predict_p4_bundle_cpu`).
 
     `threads`: torch CPU threads; None = env `P4_BUNDLE_THREADS` (default 1, as the reference;
     the reference's bit-exactness across CPUs assumes 1 thread and `DNNL_MAX_CPU_ISA=AVX2`,

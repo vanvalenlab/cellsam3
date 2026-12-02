@@ -1,16 +1,5 @@
 """Detection recording during tracking, and one detection map per frame.
 
-Port of the v6 reference (`cellsam3-training` at `4b413174`):
-
-- the recorder: `detrecord.py` (`install`, `paint`, `set_window`, `drain`). The
-  reference keeps its state in module globals; here it is one `DetRecorder` per model, stored
-  on the model (`install` is idempotent, so a model tracks many sequences).
-- the shard file: `track.py:save_shards` (`write_shard_npz`) and
-  `div_detvsres.py:load_det_windows` (`load_det_windows`).
-- the detection maps: `l141_challenge.py:det_maps` (`detection_maps`), with
-  `div_detvsres._crop`, `detassemble.assemble`, `window.interiority` and
-  `l54_trackastra.relabel_consecutive` / `same_partition`. Arrays in, arrays out: no TIFF files.
-
 What is recorded: for every detector call on a frame of the window that is being tracked, the
 KEPT detections (`pos[0]`) of `det_out["mask"][0]` (low-res mask logits), binarised at 0,
 nearest-upsampled to the window's `side x side`, labels 1..K in detection order, a later
@@ -278,7 +267,7 @@ def load_det_windows(path):
 
 
 # ---------------------------------------------------------------------------------------
-# detection maps (port of l141_challenge.det_maps and its helpers)
+# detection maps
 # ---------------------------------------------------------------------------------------
 
 
@@ -431,7 +420,7 @@ def detection_map(maps, H: int, W: int) -> tuple[np.ndarray, dict]:
 def detection_maps(windows_dets, H: int, W: int, T: int) -> np.ndarray:
     """`[(Window, [T, side, side] dets)]` in shard order -> `(T, H, W)` detection maps.
 
-    Each frame is `detection_map` of the windows' maps on that frame (`l141_challenge.det_maps`).
+    Each frame is `detection_map` of the windows' maps on that frame.
     The stack is uint16, or uint32 when some frame has 65536 or more detections (the reference
     writes every frame with its own dtype; the values are the same). The frames go straight
     into one preallocated volume; only a uint32 frame makes one widened copy.

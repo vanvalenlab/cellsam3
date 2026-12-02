@@ -22,7 +22,7 @@ import pytest
 
 from cellsam3.video import objects as ob
 
-TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "/data/xwang3/Projects/cellsam3-training"))
+TR = Path(os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training"))
 tifffile = pytest.importorskip("tifffile")
 
 

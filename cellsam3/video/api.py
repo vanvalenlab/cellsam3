@@ -7,13 +7,13 @@
     result.labels   # (T, H, W) int32, ids persistent over time
     write_ctc(result, "01_RES")
 
-`track_video` runs four stages (the v6 system):
+`track_video` runs four stages:
 
 1. tracking: the windowed SAM 3.1 tracker, which also records the detector's kept detections
    of every frame (`TrackingConfig.save_detections`);
 2. objects: one detection map per frame (`detections.detection_maps`), terminal-frame
    admission and plain detection fusion (DF) (`cellsam3.video.objects`);
-3. lineage: the P5 lineage on the admitted (term) stack: candidates, the 15-member bundle,
+3. lineage: division inference on the admitted (term) stack: candidates, the 15-member bundle,
    the greedy decode (`cellsam3.video.lineage`);
 4. output: the hybrid of the DF objects and the term objects at the division sites, checked
    with the CTC rules (`objects.validate_ctc`).
@@ -105,12 +105,12 @@ def load_video_model(
 
     `weights` defaults to `"video"` (`cellsam3_video.pt` on `vanvalenlab/cellsam3`) when called
     with no weight arguments; `detector=` is the old name of the same argument. Because
-    `cellsam3_video.pt` (`ckpt_l140_graft_Ffinal.pt`) is an assembled checkpoint holding both
+    `cellsam3_video.pt` is an assembled checkpoint holding both
     `detector.*` and `tracker.model.*`, `tracker` is optional (`None`). `tracker`
     (`sam3.1_multiplex.pt`) is needed only when `weights` is a bare image-format detector.
     `backbone` (optional) is an image-format cell checkpoint overlaid first; the strict load of
-    an assembled `weights` overwrites all of it. `lineage` is the optional P5 lineage bundle
-    (`"lineage"`, `cellsam3_lineage.pt`, `lineage_p5_final_vis_milp.pt`, or a loaded bundle
+    an assembled `weights` overwrites all of it. `lineage` is the optional division lineage bundle
+    (`"lineage"`, `cellsam3_lineage.pt`, `cellsam3_lineage.pt`, or a loaded bundle
     dict); it is stored on the returned model as `lineage_ckpt`, and `track_video` then runs
     the lineage stage. If `weights` embeds a `"lineage_bundle"` entry, it is used automatically
     unless `lineage` overrides it. Requires SAM 3 and a CUDA GPU.
@@ -189,17 +189,17 @@ def track_video(
     field), `ValueError` says what was searched and asks for `cell_diameter`; there is no
     default diameter, because a guessed scale produces masks that look like a result.
 
-    After tracking, `objects=True` (the default) runs the object stages of the v6 system
+    After tracking, `objects=True` (the default) runs the object stages
     (`pipeline.objects_and_lineage`): the detection maps of the recorded detections, the
-    terminal-frame admission, the plain detection fusion (DF), the P5 lineage and the hybrid
+    terminal-frame admission, the plain detection fusion (DF), the division lineage and the hybrid
     output, checked with the CTC rules (a FATAL problem raises `RuntimeError`). The lineage
-    runs when `lineage` (a P5 bundle path) is given, else when `demo.lineage_ckpt` is set (see
+    runs when `lineage` (a lineage bundle path) is given, else when `demo.lineage_ckpt` is set (see
     `load_video_model`); without one the result is the plain DF objects with every parent 0.
     `lineage_config` is the lineage config (a dict or a JSON path; None = the packaged
     `lineage_p5.json`), whose candidate parameters must give the bundle's `params_key`.
     `df_no_det=True` fuses with all-zero detection maps (plain DF and hybrid; the admission
     and the lineage read the real maps), so no detection-only object enters the output (the
-    v6 setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
+    default setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
     preset's setting: True for the presets in `config.DF_NO_DET_PRESETS`, else False; an
     explicit True or False wins. `objects=False` returns the tracker labels,
     every parent 0. The object stages need the recorded detections
@@ -403,7 +403,7 @@ def _track(
     folder runner reads them from the files with `frames.read_gray_raw`). `points` makes the
     run click-only, and with `detect` adds the clicked cells to the text-prompt result
     (`sequence.run_sequence`); both skip the object stages. `objects` runs them
-    (`pipeline.objects_and_lineage`) with the P5 bundle `lineage_ckpt` (None = no lineage).
+    (`pipeline.objects_and_lineage`) with the lineage bundle `lineage_ckpt` (None = no lineage).
     An error in them gives the tracker result with `report["objects"]["mode"] == "failed"`
     (see `track_video`), or is raised with `strict_objects`.
     """

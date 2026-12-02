@@ -1,9 +1,6 @@
-"""The object and lineage steps after tracking (steps 2-5 of the v6 GT-free path), in memory.
+"""The object and lineage steps after tracking (steps 2-5 of the tracking pipeline), in memory.
 
     labels, rows, info = objects_and_lineage(trk, trk_rows, det, raw, bundle="lineage.pt")
-
-Port of `l141_challenge.run_sequence` (training repo `cellsam3-training` at `4b413174`) after
-its step 1 (the detection maps, `detections.detection_maps`), with arrays in place of folders:
 
 1. admission    `objects.admit_terminal(TRK, DET, raw)` -> the term stack and its family
                 (`trk_term` when the admission changed a frame, else `trk`).
@@ -28,8 +25,8 @@ numbers: with no division there is no protected site, so the hybrid takes the DF
 everywhere. The plain DF is that result without the admission and the hybrid's second DF pass.
 A term stack with no object (nothing to divide) also gives the plain DF.
 
-The decode is greedy: the v6 config has `"solver": "highs"`, and only `"milp"` selects the MILP
-(see `p5_decode`). This is kept as is: it is the behaviour of the v6 system.
+The decode is greedy: the default configuration has `"solver": "highs"`, and only `"milp"` selects the MILP
+(see `p5_decode`).
 """
 
 from __future__ import annotations
@@ -110,7 +107,7 @@ def objects_and_lineage(
     verbose: bool = True,
     stage: list | None = None,
 ):
-    """Tracker labels + DET maps + raw frames -> the v6 output `(labels, rows, info)`.
+    """Tracker labels + DET maps + raw frames -> the final output `(labels, rows, info)`.
 
     Args:
         trk: `(T, H, W)` tracker labels (TRK), 0 = background, at most 65535.
@@ -118,7 +115,7 @@ def objects_and_lineage(
         det: `(T, H, W)` detection maps (`detections.detection_maps`).
         raw: `(T, H, W)` raw frames as float32 (`frames.read_gray_raw` of the `t*.tif` files);
             the admission reads frames T-2 and T-1, the lineage every frame.
-        bundle: the P5 lineage bundle (a path or the loaded dict); None = no lineage (plain DF
+        bundle: the division lineage bundle (a path or the loaded dict); None = no lineage (plain DF
             objects, every parent 0; see the module docstring).
         lineage_cfg: the lineage config (`lineage_p5.json` content as a dict, or a path);
             None = the packaged `lineage_p5.json`. Its `cand` block must give the bundle's
@@ -248,7 +245,7 @@ def objects_and_lineage(
 
 
 def _lineage(term, term_rows, raw, bundle, lineage_cfg, family, threads, seconds):
-    """Step 4 of `l141_challenge.run_sequence` (`l141_challenge.lineage`) -> (Lineage, report)."""
+    """Infer lineage and return the lineage object and its report."""
     from cellsam3.video.lineage.p5_cands import build_cands, cands_view
     from cellsam3.video.lineage.p5_decode import decode
     from cellsam3.video.lineage.p5_predict import load_bundle, predict_bundle

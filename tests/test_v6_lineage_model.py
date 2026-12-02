@@ -23,7 +23,7 @@ from v6_bundle import make_random_bundle, params_key  # noqa: E402
 from cellsam3.video.lineage import p5_decode, p5_model, p5_predict  # noqa: E402
 
 TR = Path(
-    os.environ.get("CELLSAM3_TRAINING_REPO", "/data/xwang3/Projects/cellsam3-training")
+    os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
 )
 CFG_PATH = TR / "cleanroom" / "lineage_p5.json"
 

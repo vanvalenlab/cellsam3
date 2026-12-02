@@ -1,15 +1,11 @@
 {
-  "source_repo": "vanvalenlab/cellsam3-training",
-  "source_commit": "4b413174",
-  "system": "CTC package v6 (the final system: graft detector, tracker, P5 lineage) + 55-dataset 2D segmentation model",
-  "ported_on": "2026-11-29",
+  "system": "Cell segmentation, tracking and division lineage",
   "weights_included": false,
   "hf_repo": "vanvalenlab/cellsam3",
   "license_note": "Weights derive from Meta SAM 3 / SAM 3.1; Meta's SAM License (licenses/SAM_LICENSE.txt) applies alongside the repository license.",
   "checkpoints": {
     "image": {
       "file": "cellsam3.pt",
-      "training_file": "soup17.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "image (SAM 3.1 Tri neck, 1024 queries)",
       "bytes": 3489209613,
@@ -24,14 +20,13 @@
     },
     "weights": {
       "file": "cellsam3_video.pt",
-      "training_file": "ckpt_l140_graft_Ffinal.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "format": "tracker (assembled keys detector.* and tracker.model.*)",
       "bytes": 3681325685,
       "sha256": "e280d8aba5c79e2a91aaa67c4890ad6b179e4916f5b764fe98be547e17e79592",
       "sha256_prefix": "e280d8ab",
       "sha256_suffix": "e79592",
-      "note": "Stage-2 video tracking detector F_final grafted into the fine-tuned SAM 3.1 tracker in one assembled file (no separate sam3.1_multiplex.pt required). Default checkpoint for `load_video_model()`, `cellsam3 track`, and `cellsam3 track-movie`; also loads in `load_model()` / `cellsam3 segment` via `tracker_to_image_state_dict`.",
+      "note": "Combined detector and tracker. Default checkpoint for video tracking.",
       "used_by": [
         "track",
         "segment"
@@ -41,17 +36,16 @@
     },
     "lineage": {
       "file": "cellsam3_lineage.pt",
-      "training_file": "lineage_p5_final_vis_milp.pt",
       "hf_repo": "vanvalenlab/cellsam3",
       "kind": "p4_vis_dag_milp_bundle",
       "params_key": "a33373fa51cb",
       "config": "lineage_p5.json",
       "bias_split": 0.0,
       "bias_clump": 0.0,
-      "version": "P5: VisDAGModelV4 15-member ensemble (5 folds x 3 seeds)",
+      "version": "15-member ensemble (5 folds x 3 seeds)",
       "bytes": 107243904,
       "sha256": "904140d4ee5c946ba15b782e616a5caf0b27b565a26cfcf135fd143b1623a363",
-      "note": "Optional P5 cell division lineage bundle. Without it, the output is the detection-fusion objects and every track has parent 0. Decode uses event_bias=0.0 and greedy packing (config solver \"highs\", matching v6).",
+      "note": "Optional ensemble for assigning parent tracks at cell divisions.",
       "used_by": [
         "track"
       ],
@@ -62,12 +56,11 @@
       "source": "huggingface.co/facebook/sam3.1 (gated; optional)",
       "bytes": 3502755717,
       "sha256": "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6",
-      "note": "Stock SAM 3.1 multiplex checkpoint. Optional: not needed when `--weights` / `weights=` is an assembled checkpoint (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`); only needed when pairing a bare image-format detector with the stock tracker.",
+      "note": "Optional tracker for use with a separate image-format detector.",
       "used_by": [
         "track"
       ],
       "load_video_model_kwarg": "tracker"
     }
-  },
-  "naming_note": "Public files on vanvalenlab/cellsam3 use clean names (`cellsam3.pt`, `cellsam3_video.pt`, `cellsam3_lineage.pt`); `training_file` records the exact internal artifact from `cellsam3-training` (`4b413174`) / CTC v6 `SW/checkpoints.txt`."
+  }
 }

@@ -1,20 +1,5 @@
 """Objects and output after tracking: terminal-frame admission, plain detection fusion, the hybrid.
 
-This is an in-memory port of steps 2, 3 and 5 of the v6 GT-free path (`l141_challenge.py`,
-training repo `cellsam3-training` at `4b413174`):
-
-- `admit_terminal` = `l141_challenge.admit_term` + `l135_cand_eval.fuse_terminal_2f` (rule `term`).
-- `plain_df` = `l141_challenge.plain_df` (`dffuse.fuse_frame` + `dffuse.Stack`).
-- `build_hybrid` = `l138_val_data.build_trk_term_hybrid` with `precompute_df_provenance`,
-  `l67_sites.record`, `l59_hybrid.*` and `l56_tonly.build_t`.
-- `validate_ctc` = `res_validate.validate_dir` on arrays.
-- `empty_det` = `l141_challenge.empty_det` (the `--df-no-det` option).
-
-The function bodies are copies of the reference: every float op, dtype cast, sort order and dict
-insertion order is kept. Only the I/O changed: arrays in, arrays out. The reference writes each
-mask as a uint16 zlib TIFF and reads it back; this module applies the same uint16 cast (and the
-same `>= 65536` refusal) where the reference writes a frame.
-
 Shared types:
 - a label volume is a `(T, H, W)` integer array, 0 = background;
 - a track table `rows` is an `(N, 4)` int64 array of `(label, first, last, parent)`
@@ -35,7 +20,6 @@ SPLIT_IN = 0.5
 SPLIT_COVER = 0.5
 RETAIN_MIN = 0.5
 LINK_IOU = 0.3
-# l135_cand_eval.py:74-75
 MIN_TERM_AREA = 20
 MIN_TERM_LOG_SNR = 0.50
 # l59_hybrid.py
@@ -43,7 +27,6 @@ HYB_W = 2
 RETAIN_FRAC = 0.5
 OFF_P = 70000
 OFF_D = 140000
-# l141_challenge.py
 FAMILY_MODIFIED, FAMILY_PLAIN = "trk_term", "trk"
 # res_validate.py
 FATAL = ["bad_columns", "dup_label", "neg_parent", "end_before_birth", "parent_overlaps",
@@ -169,7 +152,7 @@ def lineage_violations(rows) -> list[str]:
 
 
 def empty_det(det) -> np.ndarray:
-    """= `l141_challenge.empty_det`: all-zero DET maps (same shape and dtype), for `df_no_det`."""
+    """All-zero DET maps (same shape and dtype), for `df_no_det`."""
     return np.zeros_like(np.asarray(det))
 
 
@@ -177,7 +160,7 @@ def empty_det(det) -> np.ndarray:
 
 def _raw_log_abs_snr(raw: np.ndarray, obj_mask: np.ndarray, bg_mask: np.ndarray,
                      bbox: tuple[int, int, int, int]) -> float:
-    """= `l135_cand_eval._raw_log_abs_snr`."""
+    """Compute the log signal-to-noise ratio for an object."""
     H, W = raw.shape
     y0, y1, x0, x1 = bbox
     py0, py1 = max(0, y0 - 5), min(H, y1 + 6)
@@ -201,7 +184,7 @@ def _raw_log_abs_snr(raw: np.ndarray, obj_mask: np.ndarray, bg_mask: np.ndarray,
 
 
 def _parent_proximity_mask(prev_lab: np.ndarray) -> np.ndarray:
-    """= `l135_cand_eval._parent_proximity_mask` (`rad = clip(ceil(0.85 * diam), 5, 40)`)."""
+    """Compute the parent proximity mask (`rad = clip(ceil(0.85 * diam), 5, 40)`)."""
     prev_lab = np.asarray(prev_lab, dtype=np.int32)
     H, W = prev_lab.shape
     prox = np.zeros((H, W), dtype=bool)
@@ -227,7 +210,7 @@ def _parent_proximity_mask(prev_lab: np.ndarray) -> np.ndarray:
 
 
 def _count_det_inside_trk(trk_map: np.ndarray, det_map: np.ndarray, r_lab: int) -> int:
-    """= `l135_cand_eval._count_det_inside_trk`."""
+    """Count detections inside each tracked object."""
     da = _areas(det_map)
     if not da:
         return 0
@@ -241,7 +224,7 @@ def _count_det_inside_trk(trk_map: np.ndarray, det_map: np.ndarray, r_lab: int) 
 
 def _terminal_step_frame(prev_out, trk_cur, det_cur, raw_cur, trk_next=None, det_next=None,
                          min_area: int = MIN_TERM_AREA, min_log_snr: float = MIN_TERM_LOG_SNR):
-    """= `l135_cand_eval._terminal_step_frame`: one terminal frame (`T-2` or `T-1`).
+    """One terminal frame (`T-2` or `T-1`).
     Returns `(temp_map, new_temp_ids, step_counts)`."""
     trk_cur = np.asarray(trk_cur, dtype=np.int64)
     det_cur = np.asarray(det_cur, dtype=np.int64)
@@ -348,8 +331,7 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
                    min_log_snr: float = MIN_TERM_LOG_SNR, info: dict | None = None):
     """Terminal-frame admission of DET objects into the tracker labels (rule `term`).
 
-    Port of `l141_challenge.admit_term` + `l135_cand_eval.fuse_terminal_2f`. The reference takes
-    no diameter input: the proximity radius comes from each object's own area (`diam`).
+    The proximity radius comes from each object's own area (`diam`).
 
     Args:
         trk: `(T, H, W)` tracker labels (TRK).
@@ -566,7 +548,7 @@ class Stack:
 
 
 def plain_df(trk, det, *, df_no_det: bool = False):
-    """Plain detection fusion of (TRK, DET): port of `l141_challenge.plain_df`.
+    """Plain detection fusion of (TRK, DET).
 
     Args:
         trk: `(T, H, W)` tracker labels.
@@ -833,7 +815,7 @@ def v2_frame(h: np.ndarray, bm: np.ndarray, dfm: np.ndarray, pm: np.ndarray, pro
 
 
 def _df_provenance(trk, det, df, term, n_frames: int):
-    """= `l138_val_data.precompute_df_provenance`: re-run `fuse_frame` + `Stack` (asserted equal to
+    """Re-run `fuse_frame` + `Stack` (asserted equal to
     `df`) -> (`dr_tr_list`, `xt_labs_list`)."""
     st = Stack()
     dr_tr_list: list[dict[int, int]] = []
@@ -855,9 +837,7 @@ def _df_provenance(trk, det, df, term, n_frames: int):
 
 def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int = HYB_W,
                  info: dict | None = None):
-    """The v6 output: DF objects everywhere, term objects + decoded lineage at division sites.
-
-    Port of `l138_val_data.build_trk_term_hybrid` (with `precompute_df_provenance`).
+    """The final output: DF objects everywhere, term objects + decoded lineage at division sites.
 
     Args:
         trk: `(T, H, W)` tracker labels (TRK).
@@ -865,10 +845,7 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
             DET and the flag, or zeros).
         df: `(T, H, W)` plain DF labels from `plain_df(trk, det)`; recomputed and checked.
         term: `(T, H, W)` term stack from `admit_terminal`.
-        lineage: the decoded lineage of the term stack, exactly the object that
-            `linchallenge.p4_decode(...)["lin"]` returns and `l141_challenge.run_sequence` hands to
-            `build_trk_term_hybrid` as `lin_bstar`: a `div_frontier.Lineage` of the training repo, or the
-            port of that class in `cellsam3.video.lineage`. Only two methods are used: `lineage.frame_map(T)` -> list of
+        lineage: decoded lineage of the terminal-frame label stack. Required methods: `lineage.frame_map(T)` -> list of
             `{term label: segment id}` per frame, and `lineage.comp_tracks()` -> int array of rows
             `[segment id, first, last, parent]` sorted by segment id.
         df_no_det: replace `det` by all-zero maps (`--df-no-det`).
@@ -1055,7 +1032,7 @@ def validate_ctc(labels, rows) -> list[str]:
 
     Returns one string per violation class found, `"<tier> <class> (<count>): <examples>"`, with
     tier `FATAL` or `ADVISORY` (the `res_validate` lists, in that order). A FATAL class means
-    `py-ctcmetrics` rejects the result (l141 raises on it). `empty_res_track` and
+    `py-ctcmetrics` rejects the result. `empty_res_track` and
     `fewer_masks_than_frames` are in neither reference list; they come first with tier `OTHER`.
     """
     v, ex, _st = validate_counts(labels, rows)

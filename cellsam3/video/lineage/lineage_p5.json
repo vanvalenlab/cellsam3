@@ -1,7 +1,7 @@
 {
  "version": "lineage-p5",
  "kind": "p4_vis_dag_milp",
- "note": "CellSAM3 P5 lineage configuration for cellsam3_lineage.pt (lineage_p5_final_vis_milp.pt, params_key a33373fa51cb).",
+ "note": "Candidate generation and decoding parameters for cellsam3_lineage.pt.",
  "cand": {
   "K": 8,
   "adj_diam": 5.0,

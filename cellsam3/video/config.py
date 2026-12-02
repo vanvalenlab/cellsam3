@@ -14,11 +14,11 @@ MODEL_INPUT = 1008
 class Weights:
     """Checkpoint files for the video tracking pipeline.
 
-    `detector` (`cellsam3_video.pt` / `ckpt_l140_graft_Ffinal.pt`) is required. When `detector`
+    `detector` (`cellsam3_video.pt`) is required. When `detector`
     is an assembled checkpoint holding both `detector.*` and `tracker.model.*`, `tracker` is
     optional (`None` builds the architecture directly and loads `detector` strictly). `tracker`
     (`sam3.1_multiplex.pt`) is required only when `detector` is a bare image-format checkpoint.
-    `lineage` (`cellsam3_lineage.pt` / `lineage_p5_final_vis_milp.pt`) enables parent links.
+    `lineage` (`cellsam3_lineage.pt`) enables parent links.
     """
 
     # assembled tracker-format state dict (keys `detector.*`, `tracker.model.*`), or bare
@@ -28,7 +28,7 @@ class Weights:
     # overwrites it, so it only sets the query count (default: from `detector`)
     backbone: str | None = None
     tracker: str | None = None  # optional stock SAM 3.1 multiplex tracker checkpoint
-    lineage: str | None = None  # optional P5 lineage bundle; enables parent links
+    lineage: str | None = None  # optional division lineage bundle; enables parent links
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ class TrackingConfig:
 
 # Per-dataset settings for the 2D Cell Tracking Challenge sets: diameter in pixels, tracker
 # pool size and chunking. "std" sets use the capped-window re-track; the two brightfield sets
-# with thousands of frames chunk every window and offload video/state to host RAM (matching v6).
+# with thousands of frames chunk every window and offload video/state to host RAM.
 _STD = dict(max_num_objects=768, chunk_frames=0, chunk_when_capped=441, capped_pool=384)
 _BF_BASE = dict(
     max_num_objects=768,
@@ -149,7 +149,7 @@ PRESETS: dict[str, dict] = {
     "BF-C2DL-MuSC": dict(diameter=32.0, chunk_frames=100, **_BF_BASE),
 }
 
-#: Presets that the v6 system runs with `df_no_det` (detection fusion on all-zero detection
+#: Presets that the tracker runs with `df_no_det` (detection fusion on all-zero detection
 #: maps). It is a run setting of the object step, not a `TrackingConfig` field; see
 #: `df_no_det_for`.
 DF_NO_DET_PRESETS = frozenset({"BF-C2DL-HSC", "BF-C2DL-MuSC"})

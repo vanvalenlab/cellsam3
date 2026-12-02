@@ -1,11 +1,4 @@
-"""Visual crops of the P5 candidate groups (P5 lineage, step 4 "crops").
-
-Port of `l136_vis_data.py` (training repo `4b413174`): `frame_bboxes`,
-`enclosing_group_window`, `frame_quad`, `extract_group_and_opt_patches`, `_FrameWindowLRU` and
-`extract_vis_arrays` 226-295; and the `l81_mit.py` helpers `eq_diam`, `frame_geoms`,
-`axis_weights`, `quantize`. The only change: frames come from in-memory arrays
-(`labels[t]`, `raw[t]`) instead of `mask*.tif` / `t*.tif` files. Float64 matmuls, linear
-`np.percentile` and the group order are the reference's.
+"""Visual crops of the lineage candidate groups (division lineage, step 4 "crops").
 """
 
 # ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)
@@ -62,7 +55,6 @@ def quantize(x: np.ndarray) -> np.ndarray:
     return np.round(np.clip(x, 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
-# ------------------------------------------------------------------ l136_vis_data
 
 def frame_bboxes(mask: np.ndarray) -> dict[int, tuple[int, int, int, int]]:
     """Return `{label: (y0, y1, x0, x1)}` tight slice bounds for all positive labels in `mask` in one C pass."""

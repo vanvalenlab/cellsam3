@@ -1,17 +1,4 @@
-"""P5 lineage models: the base event scorer and the visual Track-Event DAG scorer (eval paths only).
-
-Port of the reference (training repo `4b413174`):
-
-- `EventScorer`: `linmodel.py` 57-100 (the base scorer of each bundle member).
-- `VisDAGModelV4` <- `VisDAGModel` <- `EventDAGModelV2` <- `EventDAGModel`, with `GroupFPNStem`,
-  `_ResGNBlock`, `_init_small_proj`, `MergeHead`, `SymmetricKymoEncoder`: `l137_p4_train.py`
-  88-271, `l136_vis_train.py` 85-251, `l135_train.py` 114-120, `dag_model.py` 22-202.
-
-The module attribute names are those of the reference, so the `state_dict` keys of a real bundle
-load strictly. The constructors consume the torch RNG in the same order as the reference (the
-weights are then overwritten by the bundle). Only `VisDAGModelV4.forward` is ported: the parent
-classes' `forward` methods are never reached through it. The training-only branches
-(`self.training and ...`: source dropout, D4 augmentation) are dropped; in eval they are false.
+"""Division lineage models: the base event scorer and the visual Track-Event DAG scorer (eval paths only).
 """
 
 from __future__ import annotations
@@ -211,7 +198,7 @@ class EventDAGModel(nn.Module):
 
 
 class EventDAGModelV2(EventDAGModel):
-    """`EventDAGModel` + subtype-gated base residual and `is_dfh` calibration (`l135_train.py:114-120`)."""
+    """`EventDAGModel` + subtype-gated base residual and `is_dfh` calibration."""
 
     def __init__(self, *args, source_dropout: float = 0.5, **kwargs):
         super().__init__(*args, **kwargs)
@@ -222,7 +209,6 @@ class EventDAGModelV2(EventDAGModel):
         self.dfh_pair_bias = nn.Parameter(torch.tensor(0.0))
 
 
-# ---------------------------------------------------------------------------------------------- l136_vis_train
 
 
 class _ResGNBlock(nn.Module):
@@ -317,7 +303,7 @@ def _init_small_proj(in_dim: int, out_dim: int) -> nn.Sequential:
 
 
 class VisDAGModel(EventDAGModelV2):
-    """`EventDAGModelV2` + the 2D group / option / bridge visual encoders (`l136_vis_train.py:175-251`)."""
+    """`EventDAGModelV2` + the 2D group / option / bridge visual encoders."""
 
     def __init__(self, *args, use_d4_aug: bool = True, **kwargs):
         super().__init__(*args, **kwargs)
@@ -395,11 +381,10 @@ class VisDAGModel(EventDAGModelV2):
         return h_vis_opt, h_vis_pair
 
 
-# ---------------------------------------------------------------------------------------------- l137_p4_train
 
 
 class VisDAGModelV4(VisDAGModel):
-    """`VisDAGModel` + per-source pair calibration `src_pair_bias` (`l137_p4_train.py:84-250`)."""
+    """`VisDAGModel` + per-source pair calibration `src_pair_bias`."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -570,7 +555,7 @@ class VisDAGModelV4(VisDAGModel):
 def build_vis_dag_model_v4(
     n_sources: int, source_dropout: float = 0.5, use_d4_aug: bool = True
 ) -> VisDAGModelV4:
-    """The bundle's DAG model shape (`l137_p4_train.build_vis_dag_model_v4`)."""
+    """The bundle's DAG model shape."""
     return VisDAGModelV4(
         d_mother=14,
         d_mother_dag=8,
@@ -594,7 +579,7 @@ def build_vis_dag_model_v4(
 def load_dag_state(model: VisDAGModelV4, state_dict: dict) -> None:
     """Load a `vis_v4` state (exact) or a `vis_v3` one (only `src_pair_bias` missing, kept zero).
 
-    Port of `l137_p4_train._load_p4_ckpt_state`; raises on any other mismatch."""
+    Raises on any other mismatch."""
     missing, unexpected = model.load_state_dict(state_dict, strict=False)
     if unexpected or (missing and set(missing) != {"src_pair_bias"}):
         raise RuntimeError(

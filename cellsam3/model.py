@@ -149,7 +149,7 @@ def tracker_to_image_state_dict(state_dict: dict) -> dict:
     """Map a tracker-format state dict to image-model keys; return others unchanged.
 
     A tracker-format checkpoint (the detector slot of the video model, e.g.
-    ``ckpt_l140_graft_Ffinal.pt``) holds the detector under ``detector.*`` and the tracker
+    ``cellsam3_video.pt``) holds the detector under ``detector.*`` and the tracker
     under ``tracker.*``. This is the inverse of ``cellsam3.video.model._ROUTES``: each
     ``detector.<root>...`` key whose root is routed there becomes ``<root>...``. All other
     keys (the tracker) are dropped. A state dict without ``detector.*`` keys is returned as is.
@@ -542,7 +542,7 @@ def make_predict_fn(
     absent and non-finite mask logits are set to zero.
 
     Each image gets its own forward pass. SAM 3's forward is not independent across a batch:
-    on four different 1008 px tiles of one real image (soup_15_34.pt), one batched pass moved
+    on four different 1008 px tiles of one real image, one batched pass moved
     single query scores by up to 0.62 against four single passes, and the tiled label map
     agreed with the public-release ``segment_large`` (which runs one tile at a time) only to
     F1 0.980. With one image per pass it is identical.

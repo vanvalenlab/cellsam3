@@ -1,23 +1,4 @@
-"""P5 lineage decode: event logits -> chosen division events -> a legal CTC lineage (`Lineage`).
-
-Port of the reference (training repo `4b413174`): `linchallenge.p4_decode` 69-105,
-`dag_schema.build_dag_events_schema` / `solve_dag_milp` / `build_constraint_sets` /
-`_cut_rows_split_and_clump` / `_greedy` / `_sort_key` / `TrackEventDAG` / `apply_dag_events` /
-`check_dag` / `project_to_ctc_lineage`, `lindecode.apply_base_events` / `_base_index` /
-`check_lineage`. `Lineage` (`div_frontier.Lineage`) is the one class in `p5_stats`.
-
-**The v6 decode is greedy.** `lineage_p5.json` has `"solver": "highs"`, and `solve_dag_milp`
-runs `scipy.optimize.milp` only when `solver == "milp"`; every other value takes the greedy packer
-(`_greedy`, order key `(-w, t, g, i)`). The MILP branch is ported too and runs only for
-`solver == "milp"`, as in the reference.
-
-`stats` is the `div_frontier.load_stats` dict of the term stack:
-`{label: {"b": first, "e": last, "a": areas, "cy": ..., "cx": ...}}` (only `b`, `e` are read here).
-
-The output object `lin` (`decode(...)["lin"]`) is a `Lineage`, the exact type the reference passes
-to `l138_val_data.build_trk_term_hybrid` as `lin_bstar`: it reads `lin.frame_map(n_frames)`
-(`[{base_label: segment_id}]` per frame) and `lin.comp_tracks()` (`(N, 4)` int array
-`[segment_id, b, e, parent]`, sorted by segment id).
+"""Division lineage decode: event logits -> chosen division events -> a legal CTC lineage (`Lineage`).
 """
 
 from __future__ import annotations
@@ -817,11 +798,10 @@ def project_to_ctc_lineage(stats: dict, chosen: list[dict]):
 def decode(
     cands: dict, logits: dict, stats: dict, dcfg: dict, bias_split: float | None = None
 ) -> dict:
-    """Logits -> chosen events -> `Lineage` (port of `linchallenge.p4_decode` + the l141 `check_lineage`).
+    """Logits -> chosen events -> `Lineage`.
 
     `dcfg` is the `decode` block of `lineage_p5.json` (`min_cycle`, `solver`, `time_limit`,
-    `bias_clump`, `event_bias`); `bias_split` None = `dcfg["event_bias"]` (default 0.0), as
-    `l141_challenge.lineage`. Merges are not decoded (`include_merges=False`).
+    `bias_clump`, `event_bias`); `bias_split` None = `dcfg["event_bias"]` (default 0.0). Merges are not decoded (`include_merges=False`).
 
     Returns `{"lin": Lineage, "split_chosen", "chosen", "milp_info", "apply_info", "dag_info",
     "check_dag", "bias", "bias_clump"}`. Raises `RuntimeError` when the DAG or the lineage is illegal."""
