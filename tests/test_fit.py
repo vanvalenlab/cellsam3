@@ -706,3 +706,17 @@ def test_shared_gpu_budget_includes_own_reserved_memory(monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", mem_info)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 4 * gib)
     assert fit.gpu_budget_gib(TrackingConfig()) == pytest.approx(12 * 0.95)
+
+
+def test_capped_run_reports_setup_failure(tmp_path, monkeypatch):
+    from scripts.run_capped import main
+
+    report_path = tmp_path / "peak.json"
+    monkeypatch.setenv("CAP_GIB", "invalid")
+    monkeypatch.setenv("PEAK_REPORT", str(report_path))
+    with pytest.raises(ValueError):
+        main([])
+    report = json.loads(report_path.read_text())
+    assert report["exit_code"] == 1
+    assert "ValueError" in report["error"]
+    assert report["elapsed_s"] >= 0
