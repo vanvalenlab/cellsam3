@@ -1,14 +1,13 @@
 """The array API reproduces the pre-refactor folder tracker exactly.
 
-`fixtures/golden_tracking.npz` was written by `make_golden_tracking.py` from the folder-based
-code (commit 19541dd). Each case is checked three ways: `track_video` on the arrays, its
+`fixtures/golden_tracking.npz` was written by an earlier folder-based version of the
+tracker. Each case is checked three ways: `track_video` on the arrays, its
 `write_ctc` output read back, and the folder runner `run.track`, which the CLI uses.
-`make_golden_tracking.py` imports the removed `tracking` package, so its case settings are
-repeated here; the frames come from the fixture.
+The case settings are repeated here; the frames come from the fixture.
 
 The fixture holds the tracker labels, so the runs here have `objects=False` (no object stages).
-Its `blob_lineage` case holds the output of the removed v3 lineage step on the `blob` frames;
-the v3 step is not in the package any more, so that case is not checked (the fixture is kept
+Its `blob_lineage` case holds the output of a removed lineage step on the `blob` frames;
+that step is not in the package any more, so that case is not checked (the fixture is kept
 unchanged). The `blob` case has the same frames without the lineage step.
 """
 
@@ -28,7 +27,7 @@ from cellsam3.video.run import track
 
 GOLDEN = np.load(fk.ROOT / "tests" / "fixtures" / "golden_tracking.npz")
 
-# as in make_golden_tracking.py: name -> config extras (without the v3 `blob_lineage` case)
+# name -> config extras (without the `blob_lineage` case)
 CFG = dict(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
 CASES = {
     "blob": {},

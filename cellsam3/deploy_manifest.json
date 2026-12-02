@@ -39,7 +39,7 @@
       "hf_repo": "vanvalenlab/cellsam3",
       "kind": "p4_vis_dag_milp_bundle",
       "params_key": "a33373fa51cb",
-      "config": "lineage_p5.json",
+      "config": "lineage.json",
       "bias_split": 0.0,
       "bias_clump": 0.0,
       "version": "15-member ensemble (5 folds x 3 seeds)",

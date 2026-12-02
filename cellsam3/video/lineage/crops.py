@@ -1,7 +1,7 @@
-"""Visual crops of the lineage candidate groups (division lineage, step 4 "crops").
+"""Visual crops of the lineage candidate groups (division lineage).
 """
 
-# ruff: noqa: E741  (the reference names labels `l`; the bodies are kept verbatim)
+# ruff: noqa: E741  (the code names labels `l`)
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -17,7 +17,7 @@ PAD_MULT_VIS = 1.25
 FLAT_IQR_FRAC = 0.20
 
 
-# ------------------------------------------------------------------ l81_mit helpers (crop geometry)
+# ------------------------------------------------------------------ crop geometry helpers
 
 def eq_diam(area: float) -> float:
     return float(np.sqrt(4.0 * float(area) / np.pi))
@@ -161,8 +161,7 @@ def extract_group_and_opt_patches(
 class _FrameWindowLRU:
     """LRU cache of grayscale frames, frame IQRs (`p95 - p5`), masks, bboxes, and areas.
 
-    `imgs[t]` / `masks[t]` are the in-memory frames (the reference reads `t*.tif` / `mask*.tif`
-    through `read_gray` / `read_mask`).
+    `imgs[t]` / `masks[t]` are the in-memory frames.
     """
 
     def __init__(self, imgs, masks, max_items: int = 48):
@@ -217,7 +216,7 @@ def extract_vis_arrays(
 ) -> tuple[np.ndarray, np.ndarray]:
     """`group_img uint8 (G, 5, 48, 48)` and `opt_mask uint8 (O, 2, 24, 24)`.
 
-    `imgs[t]`: the `(H, W)` float32 raw frame (as `l81_mit.read_gray`); `masks[t]`: the `(H, W)`
+    `imgs[t]`: the `(H, W)` float32 raw frame (raw values); `masks[t]`: the `(H, W)`
     label frame of the term stack.
     """
     group_meta = np.asarray(group_meta, dtype=np.int64)

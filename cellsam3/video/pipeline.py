@@ -5,28 +5,28 @@
 1. admission    `objects.admit_terminal(TRK, DET, raw)` -> the term stack and its family
                 (`trk_term` when the admission changed a frame, else `trk`).
 2. plain DF     `objects.plain_df(TRK, DET)`; with `df_no_det`, on all-zero DET maps.
-3. lineage      on the term stack: `p5_cands.build_cands` (family from step 1, source
-                `default_source` of the config, default "CTC") -> `p5_predict.load_bundle`
-                (kind and `params_key` checks) -> `p5_predict.predict_bundle` -> `p5_decode.decode`
-                at the config's `decode.event_bias` (the reference does not read the bundle's
-                `bias_split`) with `check_dag` and `check_lineage`.
+3. lineage      on the term stack: `candidates.build_cands` (family from step 1, source
+                `default_source` of the config, default "CTC") -> `predict.load_bundle`
+                (kind and `params_key` checks) -> `predict.predict_bundle` -> `decode.decode`
+                at the config's `decode.event_bias` (the bundle's `bias_split` is not
+                read) with `check_dag` and `check_lineage`.
 4. output       `objects.build_hybrid(TRK, DET, DF, term, lineage)`; with `df_no_det` the hybrid
                 also sees all-zero DET maps, as the plain DF. Then `objects.validate_ctc`: a FATAL
                 class, a lineage violation or a frame count that is not T raises RuntimeError.
 
-`df_no_det` is the reference's `--df-no-det` (used for BF-C2DL-HSC and BF-C2DL-MuSC): plain DF
+`df_no_det` is the CLI flag `--df-no-det` (used for BF-C2DL-HSC and BF-C2DL-MuSC): plain DF
 and the hybrid see all-zero DET maps; the admission and the lineage read the real DET maps.
 
 Without a bundle (`bundle=None`) there is no lineage, and the output is the plain DF objects
 (step 2) with every parent 0; steps 1, 3 and 4 do not run. On the synthetic test sequences the
-hybrid with an event-free lineage (`p5_stats.Lineage(stats)` of the term stack) gives the same
+hybrid with an event-free lineage (`stats.Lineage(stats)` of the term stack) gives the same
 objects and the same tracks (equal space-time partition) as the plain DF, with other label
 numbers: with no division there is no protected site, so the hybrid takes the DF objects
 everywhere. The plain DF is that result without the admission and the hybrid's second DF pass.
 A term stack with no object (nothing to divide) also gives the plain DF.
 
 The decode is greedy: the default configuration has `"solver": "highs"`, and only `"milp"` selects the MILP
-(see `p5_decode`).
+(see `decode`).
 """
 
 from __future__ import annotations
@@ -38,14 +38,14 @@ import numpy as np
 
 from cellsam3.video import objects as ob
 
-#: CTC masks are uint16: the reference reads the tracker RES as uint16 TIFF files
+#: CTC masks are uint16 TIFF files
 _MAX_U16 = int(np.iinfo(np.uint16).max)
 
 
 @contextmanager
 def _one_blas_thread():
     """One BLAS / OpenMP thread for the CPU lineage step when `threadpoolctl` is installed (the
-    reference runs it with `OMP/MKL/OPENBLAS_NUM_THREADS=1`); otherwise the settings stay."""
+    same as `OMP/MKL/OPENBLAS_NUM_THREADS=1`); otherwise the settings stay."""
     try:
         from threadpoolctl import threadpool_limits
     except ImportError:
@@ -56,7 +56,7 @@ def _one_blas_thread():
 
 
 def _as_u16(name: str, v) -> np.ndarray:
-    """A label volume as the uint16 values the reference reads from `mask*.tif`."""
+    """A label volume as uint16 values, as in a CTC `mask*.tif` file."""
     v = np.asarray(v)
     if v.ndim != 3:
         raise ValueError(
@@ -73,13 +73,13 @@ def _as_u16(name: str, v) -> np.ndarray:
 
 
 def _lineage_config(lineage_cfg):
-    from cellsam3.video.lineage.p5_cands import P4_KIND, load_config
+    from cellsam3.video.lineage.candidates import CONFIG_KIND, load_config
 
     cfg = load_config() if lineage_cfg is None else lineage_cfg
     if not isinstance(cfg, dict):
         cfg = load_config(cfg)  # a path
-    if cfg.get("kind") != P4_KIND:
-        raise ValueError(f"lineage config kind {cfg.get('kind')!r} is not {P4_KIND!r}")
+    if cfg.get("kind") != CONFIG_KIND:
+        raise ValueError(f"lineage config kind {cfg.get('kind')!r} is not {CONFIG_KIND!r}")
     return cfg
 
 
@@ -117,11 +117,11 @@ def objects_and_lineage(
             the admission reads frames T-2 and T-1, the lineage every frame.
         bundle: the division lineage bundle (a path or the loaded dict); None = no lineage (plain DF
             objects, every parent 0; see the module docstring).
-        lineage_cfg: the lineage config (`lineage_p5.json` content as a dict, or a path);
-            None = the packaged `lineage_p5.json`. Its `cand` block must give the bundle's
+        lineage_cfg: the lineage config (`lineage.json` content as a dict, or a path);
+            None = the packaged `lineage.json`. Its `cand` block must give the bundle's
             `params_key`.
         df_no_det: plain DF and the hybrid on all-zero DET maps (`--df-no-det`).
-        threads: torch CPU threads for the bundle (None = env `P4_BUNDLE_THREADS`, default 1).
+        threads: torch CPU threads for the bundle (None = env `CELLSAM3_LINEAGE_THREADS`, default 1).
         stage: optional one-item list that receives the name of the step that runs
             ("inputs", "admission", "plain_df", "lineage", "hybrid", "validate"), so that a
             caller can name the step of an error.
@@ -152,8 +152,8 @@ def objects_and_lineage(
     if lineage_cfg is not None or bundle is not None:
         resolved_cfg = _lineage_config(lineage_cfg)
     if bundle is not None:
-        from cellsam3.video.lineage.p5_cands import params_key
-        from cellsam3.video.lineage.p5_predict import load_bundle
+        from cellsam3.video.lineage.candidates import params_key
+        from cellsam3.video.lineage.predict import load_bundle
 
         resolved_bundle = load_bundle(
             bundle, params_key=params_key(dict(resolved_cfg["cand"]))
@@ -246,9 +246,9 @@ def objects_and_lineage(
 
 def _lineage(term, term_rows, raw, bundle, lineage_cfg, family, threads, seconds):
     """Infer lineage and return the lineage object and its report."""
-    from cellsam3.video.lineage.p5_cands import build_cands, cands_view
-    from cellsam3.video.lineage.p5_decode import decode
-    from cellsam3.video.lineage.p5_predict import load_bundle, predict_bundle
+    from cellsam3.video.lineage.candidates import build_cands, cands_view
+    from cellsam3.video.lineage.decode import decode
+    from cellsam3.video.lineage.predict import load_bundle, predict_bundle
 
     cfg = _lineage_config(lineage_cfg)
     t0 = time.time()

@@ -210,7 +210,7 @@ def test_far_auto_tracks_unchanged():
 # ------------------------------------------------------------------ match ----------------
 @pytest.mark.parametrize("r, protected", [(10, True), (13, True), (20, False)])
 def test_grown_mask_keeps_its_own_match(r, protected):
-    """Review probe 1: cell 2's mask grows to more than 2x its own auto match (IoU < 0.5) and
+    """Cell 2's mask grows to more than 2x its own auto match (IoU < 0.5) and
     over its sister, cell 1, whose track was handed over after frame 4. The sister's track only
     touches cell 2 (IoU < 0.5), so the hand-over holds. The clip protects it also when the leak
     is several times its size: the size is half of cell 2's mask when that is more than its
@@ -242,9 +242,9 @@ def test_grown_mask_keeps_its_own_match(r, protected):
 
 
 def test_leak_over_a_handed_over_sister_keeps_the_hand_over():
-    """Review probe 2: cell 2's grown mask has IoU 0.52 with its sister's handed-over track
+    """Cell 2's grown mask has IoU 0.52 with its sister's handed-over track
     (149 of 286 px), but cell 2 keeps its own match (137 px) from frame 6, so matching does not
-    give it the sister's track: the hand-over holds (ruling 2026-10-29). The clip keeps the
+    give it the sister's track: the hand-over holds. The clip keeps the
     sister's pixels under cell 1's number (149 px >= a quarter of 143 px, half of cell 2's
     mask)."""
     T = 10
@@ -304,7 +304,7 @@ def test_leaking_last_frame_still_hands_over():
 def test_hand_over_ends_when_the_track_switches_to_a_clicked_cell():
     """Cell 1 is lost after frame 9; its handed-over track moves onto clicked cell 2 on 15-16
     and then to a third spot. The hand-over ends on 15: cell 2 keeps its clicked mask and
-    matches the track, and cell 1's number never shows on cell 2 (ruling 2026-10-29). Cell 1
+    matches the track, and cell 1's number never shows on cell 2. Cell 1
     comes back on the last frame: the track is not its hand-over any more, so its id stays."""
     T = 20
     a, c, d = disc(16, 16, 6), disc(48, 16, 6), disc(48, 48, 6)
@@ -517,7 +517,7 @@ def test_low_iou_thresh_drops_only_the_best_match():
 
 @pytest.mark.parametrize("on_text", [True, False])
 def test_click_point_on_a_small_text_mask_matches_it(on_text):
-    """Review probe P1: the text path segments the cell as a small mask (81 px, IoU 0.26 with
+    """The text path segments the cell as a small mask (81 px, IoU 0.26 with
     the clicked mask of 317 px), and the cell is clicked on frame 5. A click point on the text
     mask makes it the cell's match (the user pointed at it): it is dropped, the cell is not
     "added", it adopts the text label's frames 0-4, and no ring is cut out of the clicked
@@ -615,7 +615,7 @@ def test_new_fragment_inside_a_clicked_mask(run, clipped):
 
 
 def test_lasting_fragment_is_not_clipped():
-    """Review probe 2b: the detector splits a small part (29 of 253 px) off the cell on every
+    """The detector splits a small part (29 of 253 px) off the cell on every
     frame. It is less than CLIP_MIN_AREA of the clicked mask, so the clicked pixels win."""
     T = 8
     cell, frag = disc(32, 32, 9), disc(32, 36, 3)
@@ -629,12 +629,11 @@ def test_lasting_fragment_is_not_clipped():
 
 @pytest.mark.parametrize("via", ["merge", "detect"])
 def test_new_neighbour_under_a_leak_is_clipped_from_its_first_frame(via):
-    """The real gate on c48d7ac (run B, GT 139 and 140, frames 58-60; run A, GT 371, frames
-    56-58): the text label of a neighbour starts on frame s, and the clicked mask has grown
+    """The text label of a neighbour starts on frame s, and the clicked mask has grown
     over it from that frame. The merge reads the label's whole run (`via` "detect": from the
     text path's rows, as `run_sequence` passes them; "merge": read from the labels), so the
-    clip keeps the neighbour from frame s. With the count of earlier frames, the leak painted
-    one label over both cells on frames s to s + 2."""
+    clip keeps the neighbour from frame s. A count of the earlier frames only would paint one
+    label over both cells on frames s to s + 2."""
     T, s = 10, 4
     a, b = disc(32, 24, 6), disc(32, 35, 4)
     auto = paint(T, {1: on(a, range(T)), 2: on(b, range(s, T))})
@@ -833,7 +832,7 @@ def test_clip_needs_half_of_the_auto_mask(cover, clipped):
 
 # ------------------------------------- the detect path on the text path's final labels ----
 def test_click_after_a_text_track_starts_adopts_it():
-    # E1: the text label follows the cell from frame 0, and the cell is clicked on frame 5: the
+    # the text label follows the cell from frame 0, and the cell is clicked on frame 5: the
     # label ends (under its own id) on frame 4, before the cell's first frame, so the cell
     # keeps its frames 0-4 and is one label over the whole movie
     T = 12
@@ -848,7 +847,7 @@ def test_click_after_a_text_track_starts_adopts_it():
 
 
 def test_text_dropout_on_the_click_frame_is_adopted():
-    # E3: the text canvases miss the cell on frame 5 only, and the cell is clicked there (its
+    # the text canvases miss the cell on frame 5 only, and the cell is clicked there (its
     # first missed frame). The text path fills the dropout, so its label is on frame 5 too,
     # and the cell takes it on its first frame and keeps frames 0-4
     T = 12
@@ -917,7 +916,7 @@ def test_a_track_is_adopted_once():
 
 
 def test_adopted_track_is_not_bridged_to_a_neighbour():
-    # E2: text label X is clicked from frame 5 (the clicked mask 3 px off), and text label Y
+    # text label X is clicked from frame 5 (the clicked mask 3 px off), and text label Y
     # starts on frame 6, 17 px away. Y stays its own label (before adoption the part of X
     # before the click was bridged to Y: one label held X on frames 0-4 and Y from frame 6)
     T = 12
@@ -933,11 +932,12 @@ def test_adopted_track_is_not_bridged_to_a_neighbour():
 
 
 def test_dropped_piece_is_never_bridged():
-    # E2, but the cell is clicked on frame 4 with a mask too large to match X (IoU 0.45), and
-    # it takes X on frame 5. X is on frame 4 too, so it does not end before the cell's first
-    # frame: it is not adopted (one id would hold both masks there). The part of X on frames
-    # 0-4 keeps its own label; no bridging runs after the merge, so it is not joined to Y
-    # (17 px in 2 frames: within the text path's bridging)
+    # as in test_adopted_track_is_not_bridged_to_a_neighbour, but the cell is clicked on
+    # frame 4 with a mask too large to match X (IoU 0.45), and it takes X on frame 5. X is on
+    # frame 4 too, so it does not end before the cell's first frame: it is not adopted (one
+    # id would hold both masks there). The part of X on frames 0-4 keeps its own label; no
+    # bridging runs after the merge, so it is not joined to Y (17 px in 2 frames: within the
+    # text path's bridging)
     T = 12
     x, y = disc(30, 30, 6), disc(30, 47, 6)
     auto = paint(T, {1: on(x, range(T)), 2: on(y, range(6, T))})
@@ -952,7 +952,7 @@ def test_dropped_piece_is_never_bridged():
 
 @pytest.mark.parametrize("probe", ["fragment", "pass_over"])
 def test_hidden_text_label_splits_and_the_fill_writes_nothing(probe):
-    """Review probe fill_check and P4: a small text label that a clicked mask hides, with no
+    """A small text label that a clicked mask hides, with no
     match and too small for the clip, on frames 3-5 ("fragment": a 13-px part of the clicked
     cell) or 5-7 ("pass_over": a 29-px label that a moving clicked cell passes over). The fill
     holds the label's last mask only on pixels that no clicked mask holds, and that mask is
@@ -996,7 +996,7 @@ def test_text_label_keeps_the_unlimited_fill():
 
 @pytest.mark.parametrize("speed, extra", [(2, (6, 7)), (4, (5, 7))])
 def test_stale_text_fill_beside_a_moving_cell_is_a_short_label(speed, extra):
-    """Review probe P5: the text canvases lose a moving cell on frames 4-7, and the text path
+    """The text canvases lose a moving cell on frames 4-7, and the text path
     bridges the gap and fills it with the frame-3 mask. The clicked cell is tracked on every
     frame. Where it has moved away from the held mask, the held mask is no match and stays
     as a short extra label (`auto_split` counts it)."""

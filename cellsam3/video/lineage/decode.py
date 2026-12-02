@@ -7,16 +7,16 @@ from collections import defaultdict
 
 import numpy as np
 
-from cellsam3.video.lineage.p5_stats import Lineage
+from cellsam3.video.lineage.stats import Lineage
 
 KIND = {0: "self", 1: "new", 2: "cut"}
 
 
-# ---------------------------------------------------------------------------------------------- dag_schema
+# ---------------------------------------------------------------------------------------------- DAG events and constraints
 
 
 class TrackEventDAG:
-    """Track-Event DAG with in-degree <= 2 and out-degree <= 2 (`dag_schema.TrackEventDAG`)."""
+    """Track-Event DAG with in-degree <= 2 and out-degree <= 2."""
 
     def __init__(self, stats: dict):
         self.stats = stats
@@ -312,7 +312,7 @@ def solve_dag_milp(
 
 
 def apply_dag_events(stats: dict, chosen: list[dict]) -> tuple[TrackEventDAG, dict]:
-    """Build the `TrackEventDAG` of the chosen events (validation only; `dag_schema.apply_dag_events`)."""
+    """Build the `TrackEventDAG` of the chosen events (validation only)."""
     dag = TrackEventDAG(stats)
     by_base: dict[int, list[int]] = {int(lb): [int(lb)] for lb in stats}
     out_deg: dict[int, int] = {}
@@ -507,7 +507,7 @@ def apply_dag_events(stats: dict, chosen: list[dict]) -> tuple[TrackEventDAG, di
 
 
 def check_dag(dag: TrackEventDAG, stats: dict) -> list[str]:
-    """TrackEventDAG invariants (degrees, causality, coverage); `dag_schema.check_dag`."""
+    """TrackEventDAG invariants (degrees, causality, coverage)."""
     v: list[str] = []
     kids: dict[int, int] = {}
     for sid, s in dag.segs.items():
@@ -665,7 +665,7 @@ def build_dag_events_schema(
     return evs
 
 
-# ---------------------------------------------------------------------------------------------- lindecode
+# ---------------------------------------------------------------------------------------------- base lineage decode
 
 
 def _base_index(lin: Lineage) -> dict:
@@ -676,7 +676,7 @@ def _base_index(lin: Lineage) -> dict:
 
 
 def apply_base_events(lin: Lineage, chosen: list[dict]) -> dict:
-    """Apply chosen split events to `lin` in `(t, mother)` order (`lindecode.apply_base_events`)."""
+    """Apply chosen split events to `lin` in `(t, mother)` order."""
     stats = lin.stats
     applied, skipped = 0, {}
     by_base = _base_index(lin)
@@ -800,7 +800,7 @@ def decode(
 ) -> dict:
     """Logits -> chosen events -> `Lineage`.
 
-    `dcfg` is the `decode` block of `lineage_p5.json` (`min_cycle`, `solver`, `time_limit`,
+    `dcfg` is the `decode` block of `lineage.json` (`min_cycle`, `solver`, `time_limit`,
     `bias_clump`, `event_bias`); `bias_split` None = `dcfg["event_bias"]` (default 0.0). Merges are not decoded (`include_merges=False`).
 
     Returns `{"lin": Lineage, "split_chosen", "chosen", "milp_info", "apply_info", "dag_info",

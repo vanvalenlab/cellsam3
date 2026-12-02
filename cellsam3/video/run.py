@@ -27,7 +27,8 @@ The click-point runs skip the object stages and the lineage.
 
 Run as a script (`python -m cellsam3.video.run`), this module sets `MKL_CBWR=AVX2,STRICT` and
 `DNNL_MAX_CPU_ISA=AVX2` (unless set) before numpy and torch load, as `cellsam3` does
-(`cellsam3.cli`): the CPU settings of the reference lineage step.
+(`cellsam3.cli`): the CPU settings that make the lineage step give the same numbers on
+different CPUs.
 """
 
 from __future__ import annotations
@@ -397,7 +398,7 @@ def add_weight_args(g) -> None:
     g.add_argument(
         "--lineage-config",
         default=None,
-        help="lineage config JSON (default: the packaged lineage_p5.json)",
+        help="lineage config JSON (default: the packaged lineage.json)",
     )
     g.add_argument(
         "--no-objects",

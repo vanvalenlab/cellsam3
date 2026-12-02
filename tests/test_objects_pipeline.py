@@ -1,25 +1,19 @@
-"""T5: the whole v6 object + lineage step against the reference driver, end to end.
+"""The object + lineage step (`cellsam3.video.pipeline.objects_and_lineage`), end to end.
 
-`cellsam3.video.pipeline.objects_and_lineage` (with `detections.detection_maps` before it) must
-give the byte-identical output of the reference `python -m cleanroom.l141_challenge` (training
-repo `CELLSAM3_TRAINING_REPO`, default `../cellsam3-training`; the tests skip
-when it is absent). The inputs are synthetic: a tracker RES (moving, dividing, merging and
-appearing discs, a division in the last two frames, a TRK blob that the detections split at
-T-2 / T-1), detection windows with noise, dropped cells, overlapping windows and a frame with
-no detection (written with `detections.write_shard_npz`), raw `t*.tif` frames, and a lineage
-bundle of random weights (`v6_bundle.make_random_bundle`, with norms from the candidates). The
-reference runs as a subprocess, as the v6 package runs it, both with and without `--df-no-det`.
+The inputs are synthetic: a tracker RES (moving, dividing, merging and appearing discs, a
+division in the last two frames, a TRK blob that the detections split at T-2 / T-1), detection
+windows with noise, dropped cells, overlapping windows and a frame with no detection (merged
+with `detections.detection_maps`), raw frames, and a lineage bundle of random weights
+(`lineage_bundle.make_random_bundle`, with norms from the candidates).
 
 A second test runs the same stages through `track_video` with a stand-in predictor
-(`test_v6_detections.DetDemo`) and checks that they run and that the output is a valid CTC
+(`test_detections.DetDemo`) and checks that they run and that the output is a valid CTC
 result.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -27,20 +21,15 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from v6_bundle import make_random_bundle  # noqa: E402
+from lineage_bundle import make_random_bundle  # noqa: E402
 
 from cellsam3.video import detections as dt  # noqa: E402
 from cellsam3.video import objects as ob  # noqa: E402
-from cellsam3.video.frames import read_gray_raw  # noqa: E402
-from cellsam3.video.lineage.p5_cands import build_cands, cands_view, load_config  # noqa: E402
+from cellsam3.video.lineage.candidates import build_cands, cands_view, load_config  # noqa: E402
 from cellsam3.video.pipeline import objects_and_lineage  # noqa: E402
 from cellsam3.video.window import Window, plan_windows  # noqa: E402
 from cellsam3.video.windowtrack import Shard  # noqa: E402
 
-tifffile = pytest.importorskip("tifffile")
-TR = Path(
-    os.environ.get("CELLSAM3_TRAINING_REPO", "../cellsam3-training")
-)
 H, W, T = 160, 176, 14
 
 
@@ -172,130 +161,44 @@ def make_shards(full, seed=0):
 
 def make_bundle(cfg, cands):
     """A random-weight bundle with norms from the candidates. On this sequence its split
-    weights `pair - null` lie around 0 (about -0.2..0.4): the greedy decode chooses divisions,
-    and a decode bias of 0.3 changes the choice, so the test sees a wrong bias or a logit
-    that differs between the two processes."""
+    weights `pair - null` lie around 0 (about -0.2..0.4), so the greedy decode chooses
+    divisions."""
     return make_random_bundle(None, cfg["cand"], seed=3, cands=cands)
-
-
-# ------------------------------------------------------------------ files for the reference ---
-def write_inputs(root: Path, trk, rows, raw, plan, shards):
-    res, img = root / "trk", root / "img"
-    res.mkdir(parents=True)
-    img.mkdir()
-    for t in range(T):
-        tifffile.imwrite(str(res / f"mask{t:03d}.tif"), trk[t], compression="zlib")
-        tifffile.imwrite(str(img / f"t{t:03d}.tif"), raw[t])
-    (res / "res_track.txt").write_text(
-        "".join(f"{a} {b} {c} {p}\n" for a, b, c, p in rows.tolist())
-    )
-    shard = dt.write_shard_npz(
-        root / "DS__01.npz",
-        shards,
-        plan,
-        [f"t{t:03d}" for t in range(T)],
-        {"prompt": "nuclear"},
-    )
-    return res, img, Path(shard)
-
-
-def read_res(d: Path):
-    ps = sorted(d.glob("mask*.tif"))
-    vol = np.stack([tifffile.imread(str(p)) for p in ps])
-    rows = [
-        tuple(int(x) for x in ln.split())
-        for ln in (d / "res_track.txt").read_text().splitlines()
-        if ln.strip()
-    ]
-    return vol, np.array(rows, np.int64).reshape(-1, 4)
-
-
-def run_reference(root: Path, res, img, shard, cfg_path, ckpt, name, df_no_det):
-    out = root / f"{name}_RES"
-    cmd = [
-        sys.executable,
-        "-m",
-        "cleanroom.l141_challenge",
-        "--res",
-        str(res),
-        "--shards",
-        str(shard),
-        "--img",
-        str(img),
-        "--out",
-        str(out),
-        "--lineage-config",
-        str(cfg_path),
-        "--lineage-ckpt",
-        str(ckpt),
-        "--work",
-        str(root / f"_work_{name}"),
-        "--report",
-        str(root / f"{name}.json"),
-    ]
-    if df_no_det:
-        cmd.append("--df-no-det")
-    env = dict(os.environ, PYTHONPATH=str(TR))
-    p = subprocess.run(
-        cmd, cwd=str(TR), env=env, capture_output=True, text=True, timeout=900
-    )
-    assert p.returncode == 0, (
-        f"reference failed:\n{p.stdout[-3000:]}\n{p.stderr[-3000:]}"
-    )
-    return read_res(out), json.loads((root / f"{name}.json").read_text())
 
 
 # ------------------------------------------------------------------ fixtures ------------------
 @pytest.fixture(scope="module")
 def case(tmp_path_factory):
-    if not (TR / "cleanroom" / "l141_challenge.py").is_file():
-        pytest.skip(f"training repo not found at {TR} (set CELLSAM3_TRAINING_REPO)")
     pytest.importorskip("torch")
-    root = tmp_path_factory.mktemp("v6pipe")
+    import torch
+
+    root = tmp_path_factory.mktemp("objects_pipeline")
     trk, rows, full, raw_u16 = make_inputs()
     plan, shards = make_shards(full)
     assert plan.n_windows >= 4
-    res, img, shard = write_inputs(root, trk, rows, raw_u16, plan, shards)
-    raw = np.stack([read_gray_raw(img / f"t{t:03d}.tif") for t in range(T)])
+    raw = raw_u16.astype(np.float32)
     det = dt.detection_maps([(s.window, s.dets) for s in shards], H, W, T)
     cfg = load_config()
     term, term_rows, _ = ob.admit_terminal(trk, rows, det, raw)
     cands = cands_view(build_cands(term, term_rows, raw, cfg["cand"]))
     ckpt = root / "bundle.pt"
-    import torch
-
     torch.save(make_bundle(cfg, cands), str(ckpt))
-    cfg_path = root / "lineage_p5.json"
+    cfg_path = root / "lineage.json"
     cfg_path.write_text(json.dumps(cfg))
     return {
-        "root": root,
         "trk": trk,
         "rows": rows,
         "det": det,
         "raw": raw,
-        "res": res,
-        "img": img,
-        "shard": shard,
         "ckpt": ckpt,
         "cfg_path": cfg_path,
         "cfg": cfg,
     }
 
 
-# ------------------------------------------------------------------ equivalence --------------
+# ------------------------------------------------------------------ pipeline -----------------
 @pytest.mark.parametrize("df_no_det", [False, True], ids=["det", "df-no-det"])
-def test_pipeline_equals_the_reference_driver(case, df_no_det):
-    name = "nodet" if df_no_det else "det"
-    (want, want_rows), rep = run_reference(
-        case["root"],
-        case["res"],
-        case["img"],
-        case["shard"],
-        case["cfg_path"],
-        case["ckpt"],
-        name,
-        df_no_det,
-    )
+def test_pipeline_with_a_bundle_reaches_every_stage(case, df_no_det):
     labels, rows, info = objects_and_lineage(
         case["trk"],
         case["rows"],
@@ -306,30 +209,30 @@ def test_pipeline_equals_the_reference_driver(case, df_no_det):
         df_no_det=df_no_det,
         verbose=False,
     )
-    assert labels.dtype == want.dtype == np.uint16 and labels.shape == want.shape
-    assert np.array_equal(labels, want), f"{int((labels != want).sum())} pixels differ"
-    assert np.array_equal(rows, want_rows)
-    # the comparison is not vacuous: the admission changed the last frames and the lineage
-    # chose divisions that reach the output
-    assert (
-        info["mode"] == "hybrid"
-        and info["admission"]["family"] == rep["family"] == "trk_term"
-    )
-    assert (
-        info["admission"]["frames_modified"]
-        == rep["admission"]["frames_modified"]
-        == [T - 2, T - 1]
-    )
-    assert info["lineage"]["n_split_chosen"] == rep["lineage"]["n_split_chosen"] > 0
+    assert labels.dtype == np.uint16 and labels.shape == case["trk"].shape
+    # the admission changed the last frames and the lineage chose divisions that reach the output
+    assert info["mode"] == "hybrid" and info["admission"]["family"] == "trk_term"
+    assert info["admission"]["frames_modified"] == [T - 2, T - 1]
+    assert info["lineage"]["n_split_chosen"] > 0
     assert info["lineage"]["params_key"] == "a33373fa51cb"
-    assert info["output"]["n_parent_links"] == rep["output"]["n_parent_links"] > 0
-    assert (
-        info["output"]["n_dividing_parents"] == rep["output"]["n_dividing_parents"] > 0
-    )
-    assert rep["res_validate"]["fatal"] == {} and not [
-        p for p in info["validate"] if p.startswith("FATAL")
-    ]
+    assert info["output"]["n_parent_links"] > 0
+    assert info["output"]["n_dividing_parents"] > 0
+    assert int((rows[:, 3] > 0).sum()) == info["output"]["n_parent_links"]
+    assert not [p for p in info["validate"] if p.startswith("FATAL")]
+    assert not [p for p in ob.validate_ctc(labels, rows) if p.startswith("FATAL")]
     json.dumps(info)  # the report holds no arrays
+    # the run is deterministic
+    again, again_rows, _ = objects_and_lineage(
+        case["trk"],
+        case["rows"],
+        case["det"],
+        case["raw"],
+        bundle=case["ckpt"],
+        lineage_cfg=case["cfg_path"],
+        df_no_det=df_no_det,
+        verbose=False,
+    )
+    assert np.array_equal(labels, again) and np.array_equal(rows, again_rows)
 
 
 def test_without_a_bundle_the_output_is_the_plain_df(case):
@@ -343,7 +246,7 @@ def test_without_a_bundle_the_output_is_the_plain_df(case):
     assert np.array_equal(labels, df) and np.array_equal(rows, df_rows)
     assert (rows[:, 3] == 0).all()
     # = the hybrid with an event-free lineage, up to the label numbers
-    from cellsam3.video.lineage.p5_stats import Lineage, stats_from_labels
+    from cellsam3.video.lineage.stats import Lineage, stats_from_labels
 
     term, _r, _c = ob.admit_terminal(
         case["trk"], case["rows"], case["det"], case["raw"]
@@ -383,8 +286,8 @@ def test_pipeline_refuses_a_bundle_of_other_candidate_parameters(case, tmp_path)
 # ------------------------------------------------------------------ through track_video ------
 def test_track_video_runs_the_object_stages(tmp_path):
     pytest.importorskip("torch")
-    from test_v6_detections import CFG, DetDemo
     import test_tracking_fakes as fk
+    from test_detections import CFG, DetDemo
 
     from cellsam3.video import TrackingConfig, track_video, write_ctc
 

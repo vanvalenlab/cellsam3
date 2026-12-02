@@ -80,7 +80,7 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
   `load_video_model` attaches it automatically.
 - `cellsam3_lineage.pt` (107 MB) is the lineage bundle (15
   models). Its `params_key` (`a33373fa51cb`) must agree with the candidate settings of the
-  packaged `cellsam3/video/lineage/lineage_p5.json`, checked before the lineage runs.
+  packaged `cellsam3/video/lineage/lineage.json`, checked before the lineage runs.
 - `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
   `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
 
@@ -191,7 +191,7 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   load `demo` with a `lineage` bundle. The `track_video` argument has priority. Without a
   bundle, the result is the detection-fusion objects, and every track has parent 0.
 - `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
-  packaged `lineage_p5.json`.
+  packaged `lineage.json`.
 - `df_no_det=True` fuses with empty detection maps (see the stages below). The default
   (`None`) uses the setting of the preset: on for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, off for the other presets and without a preset. `True` or `False` overrides it.
 - If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
@@ -246,7 +246,7 @@ for arrays that you already have. Some facts:
 - `result.report["objects"]` holds the record of the stages (no arrays): the mode
   (`hybrid`, `plain_df`, `skipped` or `failed`), the admission, the DF, the lineage counts, the hybrid
   counts, the CTC check and the times.
-- The lineage stage runs on the CPU. It sets torch to one thread (`P4_BUNDLE_THREADS`, default
+- The lineage stage runs on the CPU. It sets torch to one thread (`CELLSAM3_LINEAGE_THREADS`, default
   1) and, when `threadpoolctl` is installed, BLAS to one thread. `cellsam3` (the
   CLI) also sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` before numpy and torch
   load, so that the CPU numbers are the same on different CPUs. In your own Python
@@ -277,7 +277,7 @@ the tracker state's frame coordinates (relative to the chunk for a chunked pass)
 In a paired L40S diagnostic on Fluo-N2DL-HeLa/01 window 16 (92 frames, release weights),
 preserving conditioning reduced restarts from two to zero. All four IDs present at the two
 protected removals remained visible five frames later. The detection maps matched on every
-frame. The tracker masks changed, with aggregate foreground IoU 0.9697 between arms.
+frame. The tracker masks changed, with aggregate foreground IoU 0.9697 between the two runs.
 Across the full 24-window movie, `track_video` recorded four restarts with defaults
 and zero with preservation enabled. Both runs completed every window. No ground
 truth was used to score segmentation or identity accuracy in this comparison.
@@ -737,7 +737,7 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--tracker-ckpt` | optional stock `sam3.1_multiplex.pt` (needed only when `--weights` is a bare image-format detector) |
 | `--backbone-ckpt` | optional; an image-format checkpoint loaded first (it sets only the query count) |
 | `--lineage-ckpt` | `lineage` (`cellsam3_lineage.pt`) or local `cellsam3_lineage.pt`; enables parent links |
-| `--lineage-config` | lineage config JSON (default: the packaged `lineage_p5.json`) |
+| `--lineage-config` | lineage config JSON (default: the packaged `lineage.json`) |
 | `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
 | `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets; `--no-df-no-det` turns it off |
 | `--strict-objects` | stop with the error when the object stages fail. Without it, the command prints a warning, writes the tracker labels, exits 0, and the report records `objects.mode = "failed"` with the stage and the error |
@@ -832,10 +832,9 @@ sizes and their sha256 checksums.
 
 On an NVIDIA L40S with PyTorch 2.8.0+cu129, `cellsam3.pt` segmented the 700 × 1100
 HeLa/01 frame `t000.tif` under 8, 12 and 16 GiB CUDA allocator caps and uncapped. Peak memory including loading was 4.55 GiB allocated and 4.72 GiB
-reserved. The full label images matched the uncapped pre-change implementation for
+reserved. Under each cap, the full label images were identical to the uncapped labels for
 normal inference, a dense stress test accepting all 1,024 queries, and automatic
-diameter estimation (66, 384 and 79 instances respectively). Batching masks reduced
-the dense test's peak from 12.44 GiB allocated. These are allocator measurements on
+diameter estimation (66, 384 and 79 instances respectively). These are allocator measurements on
 one GPU and image. CUDA context and driver memory sit outside these allocator counters.
 Use `scripts/verify_image_memory.py` to check the target GPU and workload.
 
@@ -860,12 +859,12 @@ cellsam3 track-movie movie.tif results --prompt nuclear --diameter auto \
 
 The equivalent Python overrides to `track_video` are `frame_batch_size=4`,
 `chunk_frames=0`, and `strict_objects=True`, with the lineage bundle loaded. A known
-diameter in native pixels avoids the scale probe. The fitter's historical estimate
-does not account for detector batch size.
+diameter in native pixels avoids the scale probe. The fitter's estimate
+does not include the detector batch size.
 
 The following runs used the video and lineage checkpoints, all 92 HeLa/01
-frames, and the preset diameter of 23.3 px. The uncapped, pre-change H200 reference
-produced 771 tracks and 260 parent links. Matched links are counted after mapping
+frames, and the preset diameter of 23.3 px. The reference is an uncapped run on an NVIDIA
+H200, with 771 tracks and 260 parent links. Matched links are counted after mapping
 track IDs one-to-one by the number of matched frames.
 
 | L40S configuration | Peak allocated / reserved (GiB) | Tracks | Matched links / predicted links | Mean matched mask IoU |
@@ -885,9 +884,9 @@ With automatic diameter, the same 23 GiB L40S command estimated 25.68 px and com
 without an OOM retry in 583 seconds. Peak allocated/reserved memory was
 15.32/16.29 GiB. Compared with uncapped L40S automatic diameter, mean matched mask IoU
 was 0.9971, with 702 versus 705 tracks and 255 matched parent links out of 258 predicted
-and 256 reference links. With the preset diameter, the public command took 737 seconds.
+and 256 reference links. With the preset diameter, the same command took 737 seconds.
 On H200 at a 45 GiB allocator cap, both diameter modes reproduced all 92 decoded
-masks and the complete track table of their respective uncapped pre-change references. Peak allocated memory was 34.39 GiB with the preset
+masks and the complete track table of the uncapped H200 run with the same diameter mode. Peak allocated memory was 34.39 GiB with the preset
 diameter and 34.47 GiB with automatic diameter.
 
 #### Large cells at their measured diameter
@@ -905,15 +904,16 @@ per frame. Both completed without OOM retries or temporal chunking.
 The CPU object and lineage stages ran separately on the saved tracking outputs.
 Each took about 21 minutes and peaked near 14 GiB of host RAM. Across 3,880 matched
 instance pairs, mean mask IoU was 0.9814. Counting the 170 unmatched capped and
-169 unmatched reference instances as zero gave 0.9026. The capped run produced two
+169 unmatched uncapped instances as zero gave 0.9026. The capped run produced two
 daughter links for one division. Ground truth was unavailable for this comparison.
 Fields with substantially more cells per window still need measurement.
 
 ### Tracking memory budget
 
 The run fits itself to the GPU that it runs on. This applies to `track_video`, `cellsam3 track`
-and `cellsam3 track-movie`. The fitter uses an October 2026 calibration of the earlier tracker.
-The macrophage figures below describe that checkpoint, movie and H200 allocator configuration.
+and `cellsam3 track-movie`. The fitter uses a calibration that was measured on an H200 with an
+earlier video checkpoint, before the package had the object stages. The macrophage figures
+below are for that checkpoint, movie and H200 allocator configuration.
 
 - The default config needs approximately 36 GiB of free GPU memory for a pass of 32 to 92
   frames. Each frame of one propagation pass adds approximately 0.02 GiB.
@@ -959,10 +959,9 @@ prints it:
   (32 to 92), the objects in a window (16 to 169), the object pool (384 or 768) or offload.
 - Two windows that lost all their objects and detected them again peaked at 39.7 and 43.9 GiB.
   The prediction does not include such peaks. The out-of-memory retry below is for them.
-- The frame term comes from a long run of the training repository: 1764 frames per pass peaked
-  at 68.4 GiB.
+- The frame term comes from one long run: 1764 frames per pass peaked at 68.4 GiB.
 
-### Earlier tracker calibration on the macrophage movie
+### GPU sizes for the macrophage movie (earlier video checkpoint)
 
 | GPU memory | budget (GiB, approximately) | the 64-frame macrophage movie (prediction 37.2 GiB) | source | longest pass without chunks (computed) |
 |---|---|---|---|---|
@@ -1045,7 +1044,7 @@ line, both end with one line `<command>: stopped: <message>` and the exit code 1
 
 ### Measured sizes
 
-One H200 (141 GB), 2026-10-23:
+One H200 (141 GB), earlier video checkpoint:
 
 | movie | frames per pass | pool | offload | window side | windows | peak per window, min / median / max (GiB) |
 |---|---|---|---|---|---|---|
@@ -1065,12 +1064,12 @@ on the host). HeLa/02 took 6.5 minutes.
 
 The same movie (`--diameter 99.2`) on a simulated smaller GPU: the H200 capped with
 `torch.cuda.set_per_process_memory_fraction` (`scripts/run_capped.py`, which first checks that
-the cap is enforced). Jobs 5329629 and 5331885, code `faa6deb`:
+the cap is enforced):
 
 | GPU cap | flags | result |
 |---|---|---|
-| 45 GiB (a 48 GB card) | `--max-gpu-gib 45` | Completes in 8.3 minutes. The fitter changes nothing (prediction 37.2 GiB): `report["fit"]["levers"]` is empty. Peaks 33.9 to 35.9 GiB. Identical to the 2026-10-06 run (139 tracks, all 64 masks identical). |
-| 45 GiB | `--max-gpu-gib 45 --no-auto-fit` | Completes. Identical to the 2026-10-06 run. |
+| 45 GiB (a 48 GB card) | `--max-gpu-gib 45` | Completes in 8.3 minutes. The fitter changes nothing (prediction 37.2 GiB): `report["fit"]["levers"]` is empty. Peaks 33.9 to 35.9 GiB. Identical to the uncapped run (139 tracks, all 64 masks identical). |
+| 45 GiB | `--max-gpu-gib 45 --no-auto-fit` | Completes. Identical to the uncapped run. |
 | 30 GiB | `--max-gpu-gib 30` | The fitter chunks to 16 frames and prints that the budget is below the 36.3 GiB prediction. Every window fits (28.1 to 28.4 GiB, no retry), and the run completes in 9.6 minutes. The chunks change the result: 168 tracks against 139, mean matched IoU 0.88. |
 | 30 GiB | `--max-gpu-gib 500 --no-auto-fit` (64 frames per pass) | Window 0 runs out of memory. The last line is `cellsam3.video.run: stopped: CUDA out of memory outside the per-window retry ...`, exit 1. |
 | 23 GiB (a 24 GB card) | `--max-gpu-gib 22.8` | The fitter chunks to 16 frames and prints the same line. Window 0 runs out of memory at 16 and at 8 frames per pass. The last line is `cellsam3.video.run: stopped: window 0 ran out of GPU memory at 8 frames per pass. ...`, exit 1. |
@@ -1082,5 +1081,5 @@ pass decreases the peak.
 ## Release checkpoint verification
 
 On an NVIDIA H200, tracking the 92 frames of Fluo-N2DL-HeLa/01 with the video and lineage
-checkpoints reproduced the reference segmentation masks pixel for pixel. The track table
-also matched, with 771 tracks, 260 parent links and 130 divisions.
+checkpoints gave 771 tracks, 260 parent links and 130 divisions. An earlier run with the same
+checkpoints gave the same masks, pixel for pixel, and the same track table.

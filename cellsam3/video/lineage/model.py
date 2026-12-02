@@ -14,7 +14,7 @@ MASK_OUT = 24
 VIS_CH = 64
 
 
-# ---------------------------------------------------------------------------------------------- dag_model
+# ---------------------------------------------------------------------------------------------- DAG model
 
 
 def _mlp(d_in: int, w: int) -> nn.Sequential:
@@ -22,7 +22,7 @@ def _mlp(d_in: int, w: int) -> nn.Sequential:
 
 
 def _positions(grp: torch.Tensor, n_groups: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Within-group rank (`0..count[g]-1`) and per-group counts (`dag_model._positions`)."""
+    """Within-group rank (`0..count[g]-1`) and per-group counts."""
     if grp.numel() == 0:
         return torch.zeros(0, dtype=torch.int64, device=grp.device), torch.zeros(
             n_groups, dtype=torch.int64, device=grp.device
@@ -132,7 +132,7 @@ class MergeHead(nn.Module):
 
 
 class EventDAGModel(nn.Module):
-    """Parameters of the joint `[NULL, SPLIT, CLUMP]` group scorer + `MERGE` head (`dag_model.py:142-202`)."""
+    """Parameters of the joint `[NULL, SPLIT, CLUMP]` group scorer + `MERGE` head."""
 
     def __init__(
         self,
@@ -197,7 +197,7 @@ class EventDAGModel(nn.Module):
             self.merge_head.attach_sources(n_sources, width)
 
 
-class EventDAGModelV2(EventDAGModel):
+class GatedEventDAGModel(EventDAGModel):
     """`EventDAGModel` + subtype-gated base residual and `is_dfh` calibration."""
 
     def __init__(self, *args, source_dropout: float = 0.5, **kwargs):
@@ -302,8 +302,8 @@ def _init_small_proj(in_dim: int, out_dim: int) -> nn.Sequential:
     return nn.Sequential(nn.LayerNorm(in_dim), lin1, nn.GELU(), lin2)
 
 
-class VisDAGModel(EventDAGModelV2):
-    """`EventDAGModelV2` + the 2D group / option / bridge visual encoders."""
+class VisDAGModel(GatedEventDAGModel):
+    """`GatedEventDAGModel` + the 2D group / option / bridge visual encoders."""
 
     def __init__(self, *args, use_d4_aug: bool = True, **kwargs):
         super().__init__(*args, **kwargs)
@@ -383,7 +383,7 @@ class VisDAGModel(EventDAGModelV2):
 
 
 
-class VisDAGModelV4(VisDAGModel):
+class VisDAGModelWithSourceBias(VisDAGModel):
     """`VisDAGModel` + per-source pair calibration `src_pair_bias`."""
 
     def __init__(self, *args, **kwargs):
@@ -552,11 +552,11 @@ class VisDAGModelV4(VisDAGModel):
         }
 
 
-def build_vis_dag_model_v4(
+def build_vis_dag_model(
     n_sources: int, source_dropout: float = 0.5, use_d4_aug: bool = True
-) -> VisDAGModelV4:
+) -> VisDAGModelWithSourceBias:
     """The bundle's DAG model shape."""
-    return VisDAGModelV4(
+    return VisDAGModelWithSourceBias(
         d_mother=14,
         d_mother_dag=8,
         d_opt=20,
@@ -576,8 +576,8 @@ def build_vis_dag_model_v4(
     )
 
 
-def load_dag_state(model: VisDAGModelV4, state_dict: dict) -> None:
-    """Load a `vis_v4` state (exact) or a `vis_v3` one (only `src_pair_bias` missing, kept zero).
+def load_dag_state(model: VisDAGModelWithSourceBias, state_dict: dict) -> None:
+    """Load a current state (exact) or an older state without `src_pair_bias` (kept zero).
 
     Raises on any other mismatch."""
     missing, unexpected = model.load_state_dict(state_dict, strict=False)
@@ -587,11 +587,11 @@ def load_dag_state(model: VisDAGModelV4, state_dict: dict) -> None:
         )
 
 
-# ---------------------------------------------------------------------------------------------- linmodel
+# ---------------------------------------------------------------------------------------------- base lineage model
 
 
 def _positions_sorted(pair_group: torch.Tensor, n_groups: int):
-    """Position of each pair inside its group (`linmodel._positions`)."""
+    """Position of each pair inside its group."""
     if pair_group.numel() and not bool((pair_group[1:] >= pair_group[:-1]).all()):
         order = torch.argsort(pair_group, stable=True)
     else:
@@ -614,7 +614,7 @@ def _positions_sorted(pair_group: torch.Tensor, n_groups: int):
 
 
 class EventScorer(nn.Module):
-    """The per-mother base event scorer (`linmodel.EventScorer`): `[NULL, pairs]` tokens per group."""
+    """The per-mother base event scorer: `[NULL, pairs]` tokens per group."""
 
     def __init__(
         self,

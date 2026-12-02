@@ -144,7 +144,7 @@ def test_gpu_estimate_and_budget():
     cfg = TrackingConfig(diameter=10.0, max_gpu_gib=7.5)
     assert gpu_budget_gib(cfg) == fit.gpu_budget_gib(cfg) == 7.5
     # the calibrated estimate (2026-10-23): a floor plus a term per frame of one pass; it
-    # reproduces the training repo's long-pass anchor (68.4 GiB at 1764 frames) within 2%,
+    # reproduces a measured long-pass anchor (68.4 GiB at 1764 frames) within 2%,
     # and chunking caps the frames per pass
     big = TrackingConfig(diameter=10.0, max_num_objects=768)
     assert fit.estimate_window_gib(big, 1764, 243) == pytest.approx(
@@ -499,7 +499,7 @@ def test_track_movie_has_no_preset_so_df_no_det_is_off(tmp_path, monkeypatch):
 
 
 def test_an_object_step_error_keeps_the_tracker_labels(tmp_path, monkeypatch, capsys):
-    from test_v6_detections import DetDemo
+    from test_detections import DetDemo
 
     from cellsam3.video import objects as ob
 

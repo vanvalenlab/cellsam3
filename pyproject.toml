@@ -51,7 +51,7 @@ local = [
     "psutil",
     "pycocotools",
     "setuptools<81",  # pkg_resources, removed in setuptools 81
-    # one BLAS thread for the CPU lineage step, as the reference runs it (pipeline.py)
+    # one BLAS thread for the CPU lineage step (pipeline.py)
     "threadpoolctl",
     "huggingface_hub>=0.20",
 ]
@@ -84,7 +84,7 @@ include = ["cellsam3*"]
 
 [tool.setuptools.package-data]
 cellsam3 = ["napari.yaml", "deploy_manifest.json"]
-"cellsam3.video.lineage" = ["lineage_p5.json"]
+"cellsam3.video.lineage" = ["lineage.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

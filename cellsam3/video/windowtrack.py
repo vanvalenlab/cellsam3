@@ -280,7 +280,7 @@ def _track_window(
 
     # Arm the detection recorder for THIS pass: a re-track of the window (capped re-track, OOM
     # retry) calls this function again, and `set_window` resets the buffer, so the recorded
-    # detections belong to the pass that produced `labels` (reference `track.py:408-415`).
+    # detections belong to the pass that produced `labels`.
     rec = None
     if record_detections:
         from cellsam3.video.detections import install as _install_recorder

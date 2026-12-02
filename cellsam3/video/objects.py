@@ -4,7 +4,7 @@ Shared types:
 - a label volume is a `(T, H, W)` integer array, 0 = background;
 - a track table `rows` is an `(N, 4)` int64 array of `(label, first, last, parent)`
   (the lines of `res_track.txt`);
-- raw frames are `(T, H, W)` float32 as `l81_mit.read_gray` returns them (raw values).
+- raw frames are `(T, H, W)` float32 raw values.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 import numpy as np
 from scipy import ndimage as ndi
 
-# dffuse.py:98-102
+# detection fusion (DF)
 MATCH_IOU = 0.5
 SPLIT_IN = 0.5
 SPLIT_COVER = 0.5
@@ -22,13 +22,13 @@ RETAIN_MIN = 0.5
 LINK_IOU = 0.3
 MIN_TERM_AREA = 20
 MIN_TERM_LOG_SNR = 0.50
-# l59_hybrid.py
+# hybrid
 HYB_W = 2
 RETAIN_FRAC = 0.5
 OFF_P = 70000
 OFF_D = 140000
 FAMILY_MODIFIED, FAMILY_PLAIN = "trk_term", "trk"
-# res_validate.py
+# CTC result checks (FATAL: py-ctcmetrics rejects the result)
 FATAL = ["bad_columns", "dup_label", "neg_parent", "end_before_birth", "parent_overlaps",
          "missing_parent", "label_not_in_mask", "mask_not_in_track"]
 ADVISORY = ["gap_parent", "self_parent", "one_child", "many_child", "empty_frame",
@@ -48,7 +48,7 @@ def _to_rows(rows) -> np.ndarray:
 
 
 def _uint16(lab: np.ndarray, what: str) -> np.ndarray:
-    """The cast of `dffuse.write_frame`: refuse a label >= 65536, else uint16."""
+    """Cast to uint16 for a CTC mask file: refuse a label >= 65536."""
     if lab.size and lab.max() >= 65536:
         raise ValueError(f"{what}: label {lab.max()} does not fit uint16")
     return lab.astype(np.uint16)
@@ -73,12 +73,12 @@ def _check_volume(
 
 
 def diam(area):
-    """= `div_frontier.diam`."""
+    """Equivalent diameter of a disk with `area` (at least 1) pixels."""
     return 2.0 * np.sqrt(max(float(area), 1.0) / np.pi)
 
 
 def _pairs(a: np.ndarray, b: np.ndarray):
-    """= `dffuse._pairs`: (labels of a, labels of b, pixel counts) over pixels where both are > 0."""
+    """(labels of a, labels of b, pixel counts) over pixels where both are > 0."""
     a, b = np.asarray(a).ravel().astype(np.int64), np.asarray(b).ravel().astype(np.int64)
     both = (a > 0) & (b > 0)
     if not both.any():
@@ -89,13 +89,13 @@ def _pairs(a: np.ndarray, b: np.ndarray):
 
 
 def _areas(lab: np.ndarray) -> dict:
-    """= `dffuse._areas`."""
+    """{label: pixel count} of the labels > 0."""
     v, c = np.unique(np.asarray(lab)[np.asarray(lab) > 0], return_counts=True)
     return dict(zip(v.tolist(), c.tolist()))
 
 
 def hungarian_iou(a: np.ndarray, b: np.ndarray, thr: float, a_ids=None, b_ids=None) -> dict:
-    """= `dffuse.hungarian_iou`: one-to-one {a label: b label} maximising total IoU over pairs with
+    """One-to-one {a label: b label} maximising total IoU over pairs with
     IoU >= thr (labels restricted to `a_ids` / `b_ids` when given)."""
     from scipy.optimize import linear_sum_assignment
     la, lb, c = _pairs(a, b)
@@ -118,7 +118,7 @@ def hungarian_iou(a: np.ndarray, b: np.ndarray, thr: float, a_ids=None, b_ids=No
 
 
 def same_partition(a: np.ndarray, b: np.ndarray) -> bool:
-    """= `l54_trackastra.same_partition`."""
+    """True when `a` and `b` have the same foreground and the same objects (only the label values may differ)."""
     a, b = np.asarray(a).ravel(), np.asarray(b).ravel()
     if a.shape != b.shape or not np.array_equal(a > 0, b > 0):
         return False
@@ -130,7 +130,7 @@ def same_partition(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def lineage_violations(rows) -> list[str]:
-    """= `l54_trackastra.lineage_violations`: <= 2 children, parent ends before the child starts,
+    """Track-table errors: <= 2 children, parent ends before the child starts,
     parent exists, no label used twice."""
     v, seen, ends, kids = [], set(), {}, {}
     for lab, b, e, par in rows:
@@ -337,8 +337,8 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
         trk: `(T, H, W)` tracker labels (TRK).
         trk_rows: the TRK track table (`(N, 4)`, only `label, first, last` are read).
         det: `(T, H, W)` detection maps (DET).
-        raw: `(T, H, W)` raw frames (float32 as `read_gray`); only frames T-2 and T-1 are read.
-        info: optional dict; filled with the reference report keys (`family`, `modified`,
+        raw: `(T, H, W)` raw frames (float32 raw values); only frames T-2 and T-1 are read.
+        info: optional dict; filled with the report keys (`family`, `modified`,
             `n_new_tracks`, `t_minus_2`, `t_minus_1`).
 
     Returns:
@@ -359,9 +359,9 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
     rep = {"n_frames": T, "modified": False, "n_new_tracks": 0, "t_minus_2": {}, "t_minus_1": {}}
     if T < 3:
         rows = [(lab, b, e, 0) for lab, (b, e) in sorted(trk_intervals.items())]
-        v3 = lineage_violations(rows)
-        if v3:
-            raise RuntimeError(f"term admission V3 FAIL: {v3[:2]}")
+        lin_errs = lineage_violations(rows)
+        if lin_errs:
+            raise RuntimeError(f"term admission: track table invalid: {lin_errs[:2]}")
         if info is not None:
             info.update(rep, family=FAMILY_PLAIN)
         return term, _to_rows(rows), []
@@ -421,7 +421,7 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
 
     modified = bool(not np.array_equal(out_t2, trk_t2) or not np.array_equal(out_t1, trk_t1))
     if modified:
-        # the reference writes both frames (uint16 zlib); the file is read back as uint16
+        # the modified frames are uint16, as in a CTC mask file
         u_t2 = _uint16(out_t2, f"term t={T - 2}")
         u_t1 = _uint16(out_t1, f"term t={T - 1}")
         if term.dtype.itemsize < 2 or np.issubdtype(term.dtype, np.signedinteger) and term.dtype.itemsize == 2:
@@ -429,21 +429,23 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
         term[T - 2] = u_t2
         term[T - 1] = u_t1
 
-    # V1: TRK labels preserved on T-2 and T-1 (frames 0..T-3 are `trk` by construction)
-    v1_errs = []
+    # check: TRK labels preserved on T-2 and T-1 (frames 0..T-3 are `trk` by construction)
+    label_errs = []
     for fn_name, orig_m, new_m in (("T-2", trk_t2, out_t2), ("T-1", trk_t1, out_t1)):
         orig_labs = set(np.unique(orig_m[(orig_m > 0) & (orig_m <= max_trk_id)]).tolist())
         new_labs = set(np.unique(new_m[(new_m > 0) & (new_m <= max_trk_id)]).tolist())
         if orig_labs != new_labs:
-            v1_errs.append(f"{fn_name}: TRK labels changed {sorted(orig_labs ^ new_labs)[:5]}")
+            label_errs.append(f"{fn_name}: TRK labels changed {sorted(orig_labs ^ new_labs)[:5]}")
 
     all_intervals = dict(trk_intervals)
     for lab, be in new_rows.items():
         all_intervals[lab] = be
     rows = [(lab, b, e, 0) for lab, (b, e) in sorted(all_intervals.items())]
-    v3_errs = lineage_violations(rows)
-    if v1_errs or v3_errs:
-        raise RuntimeError(f"term admission V1 / V3 FAIL: {v1_errs[:2]} {v3_errs[:2]}")
+    lin_errs = lineage_violations(rows)
+    if label_errs or lin_errs:
+        raise RuntimeError(
+            f"term admission: tracker labels changed {label_errs[:2]}; track table invalid {lin_errs[:2]}"
+        )
 
     changed = [t for t in range(max(0, T - 2), T) if not np.array_equal(trk[t], term[t])]
     if info is not None:
@@ -456,7 +458,7 @@ def admit_terminal(trk, trk_rows, det, raw, *, min_area: int = MIN_TERM_AREA,
 # ================================================================================================ 3. plain DF
 
 def fuse_frame(trk: np.ndarray, det: np.ndarray):
-    """= `dffuse.fuse_frame` -> (obj map int64: DET objects keep their DET label 1..n, TRK leftovers
+    """Fuse the TRK and DET labels of one frame -> (obj map int64: DET objects keep their DET label 1..n, TRK leftovers
     get n + 1 ..., {obj id: TRK label or 0}, counts dict)."""
     trk = np.asarray(trk).astype(np.int64)
     det = np.asarray(det).astype(np.int64)
@@ -503,7 +505,7 @@ def fuse_frame(trk: np.ndarray, det: np.ndarray):
 
 
 class Stack:
-    """= `dffuse.Stack`: identities -> contiguous CTC tracks (DF steps 5 + 6)."""
+    """Frame-to-frame identities -> contiguous CTC tracks (the DF track assembly)."""
 
     def __init__(self):
         self.next_new = 1
@@ -538,7 +540,7 @@ class Stack:
                 self.next_track += 1
                 self.rows[lab] = [t, t]
             track[k] = lab
-        self.track_of = track                 # identities absent at t end their track here (step 6)
+        self.track_of = track                 # identities absent at t end their track here
         lut = np.zeros(int(obj.max()) + 1 if obj.size else 1, np.int64)
         for o, k in key.items():
             lut[o] = track[k]
@@ -557,7 +559,8 @@ def plain_df(trk, det, *, df_no_det: bool = False):
 
     Returns:
         `(df, df_rows)`: the DF labels (`(T, H, W)` uint16) and the track table (parents 0).
-        Raises RuntimeError on a V2 / V3 failure, as the reference does.
+        Raises RuntimeError when the DF changes the TRK partition on a frame without detections,
+        or when the track table is invalid.
     """
     trk = _check_volume("trk", trk, integer=True)
     T = trk.shape[0]
@@ -567,38 +570,41 @@ def plain_df(trk, det, *, df_no_det: bool = False):
         det = _check_volume("det", det, T, trk.shape[1:], integer=True)
     df = np.zeros(trk.shape, np.uint16)
     st = Stack()
-    v2_differ: list[int] = []
+    partition_differ: list[int] = []
     seen: dict[int, int] = {}
-    v3: list[str] = []
+    track_errs: list[str] = []
     for t in range(T):
         tr = trk[t]
         dm = det[t]
         obj, ident, _cnt = fuse_frame(tr, dm)
         out = st.step(t, obj, ident)
         if not same_partition(obj, out):
-            v3.append(f"t={t}: track relabel changed the partition")
+            track_errs.append(f"t={t}: track relabel changed the partition")
         df[t] = _uint16(out, f"DF t={t}")
         if not dm.any():
             if not same_partition(tr, out):
-                v2_differ.append(t)
+                partition_differ.append(t)
         for lab in np.unique(out[out > 0]).tolist():
             if lab in seen and seen[lab] != t - 1:
-                v3.append(f"label {lab} re-used at {t} (last {seen[lab]})")
+                track_errs.append(f"label {lab} re-used at {t} (last {seen[lab]})")
             seen[lab] = t
     rows = [(lab, b, en, 0) for lab, (b, en) in sorted(st.rows.items())]
     for lab, (_b, en) in st.rows.items():
         if seen.get(lab) != en:
-            v3.append(f"label {lab}: res_track e {en} vs last frame {seen.get(lab)}")
-    v3 += lineage_violations(rows)
-    if v2_differ or v3:
-        raise RuntimeError(f"plain DF V2 {v2_differ[:3]} V3 {v3[:3]}")
+            track_errs.append(f"label {lab}: res_track e {en} vs last frame {seen.get(lab)}")
+    track_errs += lineage_violations(rows)
+    if partition_differ or track_errs:
+        raise RuntimeError(
+            f"plain DF: partition changed on frames without detections {partition_differ[:3]}; "
+            f"track table invalid {track_errs[:3]}"
+        )
     return df, _to_rows(rows)
 
 
 # ================================================================================================ 5. hybrid
 
 def df_frame_record(obj: np.ndarray, out: np.ndarray, ident: dict, n_det: int) -> dict:
-    """= `l67_sites.record`: {out label: (TRK label or 0, DET origin label or 0)} of one frame."""
+    """Provenance of one DF frame: {out label: (TRK label or 0, DET origin label or 0)} of one frame."""
     lo, ld, _c = _pairs(obj, out)
     m = {}
     for o, d in zip(lo.tolist(), ld.tolist()):
@@ -610,7 +616,7 @@ def df_frame_record(obj: np.ndarray, out: np.ndarray, ident: dict, n_det: int) -
 
 
 def relabel(lab: np.ndarray, lut: dict) -> np.ndarray:
-    """= `l56_tonly.relabel`."""
+    """Map the labels of `lab` through `lut` ({old: new}); every labelled pixel must get a new label."""
     lab = np.asarray(lab).astype(np.int64)
     n = int(lab.max()) + 1 if lab.size else 1
     arr = np.zeros(n, np.int64)
@@ -625,7 +631,7 @@ def relabel(lab: np.ndarray, lut: dict) -> np.ndarray:
 
 
 def _runs(frames: list[int]) -> list[tuple[int, int]]:
-    """= `l56_tonly._runs`: contiguous runs of a sorted frame list."""
+    """Contiguous runs of a sorted frame list."""
     out = []
     for t in frames:
         if out and t == out[-1][1] + 1:
@@ -636,7 +642,7 @@ def _runs(frames: list[int]) -> list[tuple[int, int]]:
 
 
 def build_t(frames: list[dict], bmap: list[dict], bpar: dict):
-    """= `l56_tonly.build_t`. `frames[t]` = {DF label: TRK base label (0 = none)}; `bmap[t]` =
+    """Track table of the DF objects with the B track ids. `frames[t]` = {DF label: TRK base label (0 = none)}; `bmap[t]` =
     {TRK base label: B track id}; `bpar` = {B track id: B parent (0 = none)}.
     Returns (`luts[t]` = {DF label: T label}, `rows`, counts)."""
     seen: dict[tuple, list[int]] = {}
@@ -708,7 +714,8 @@ def build_t(frames: list[dict], bmap: list[dict], bpar: dict):
 
 
 def protected_sets(brows, n_frames: int, w: int = HYB_W):
-    """= `l59_hybrid.protected_sets`. Returns (`prot[t]` = protected B ids at t, info)."""
+    """Division sites: B mothers in their last `w` + 1 frames and daughters in their first `w` + 1
+    frames are protected. Returns (`prot[t]` = protected B ids at t, info)."""
     span = {s: (b, e) for s, b, e, _p in brows}
     kids: dict[int, list[int]] = {}
     for s, _b, _e, p in brows:
@@ -734,7 +741,8 @@ def protected_sets(brows, n_frames: int, w: int = HYB_W):
 
 
 def hybrid_frame(bm: np.ndarray, dfm: np.ndarray, carry: dict, prot_t: set, keep_frac: float = RETAIN_FRAC):
-    """= `l59_hybrid.hybrid_frame`. Returns (`hid`, `objs`, `pm`, counts)."""
+    """One hybrid frame: protected B objects, then DF objects that keep >= `keep_frac` of their area
+    outside the protected pixels. Returns (`hid`, `objs`, `pm`, counts)."""
     bm = np.asarray(bm).astype(np.int64)
     dfm = np.asarray(dfm).astype(np.int64)
     present = set(np.unique(bm[bm > 0]).tolist())
@@ -767,7 +775,7 @@ def hybrid_frame(bm: np.ndarray, dfm: np.ndarray, carry: dict, prot_t: set, keep
 
 
 def build_h(objs_per_frame: list[dict], bmap: list[dict], bpar: dict):
-    """= `l59_hybrid.build_h`. Returns (`luts[t]` = {object id: H label}, rows, counts)."""
+    """Hybrid track table (DF-only objects that are not contiguous in time get new ids). Returns (`luts[t]` = {object id: H label}, rows, counts)."""
     seen: dict[int, list[int]] = {}
     for t, o in enumerate(objs_per_frame):
         for oid, b in o.items():
@@ -791,8 +799,10 @@ def build_h(objs_per_frame: list[dict], bmap: list[dict], bpar: dict):
     return luts, rows, counts
 
 
-def v2_frame(h: np.ndarray, bm: np.ndarray, dfm: np.ndarray, pm: np.ndarray, prot_t: set, hl_of_b: dict) -> list:
-    """= `l59_hybrid.v2_frame` (V2 on one frame of the H mask)."""
+def hybrid_frame_errors(h: np.ndarray, bm: np.ndarray, dfm: np.ndarray, pm: np.ndarray, prot_t: set,
+                        hl_of_b: dict) -> list:
+    """Mask checks of one frame of the H mask: each protected object equals its B mask, and each
+    unprotected object equals its DF object minus the protected pixels."""
     bad = []
     for m in prot_t:
         if not np.array_equal(h == hl_of_b[m], bm == m):
@@ -853,7 +863,7 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
 
     Returns:
         `(labels, rows)`: the hybrid labels (`(T, H, W)` uint16) and the CTC track table
-        (sorted by label). Raises RuntimeError on a V2 / V3 failure, as the reference does.
+        (sorted by label). Raises RuntimeError when a mask check or the track table fails.
     """
     trk = _check_volume("trk", trk, integer=True)
     n_frames = trk.shape[0]
@@ -900,7 +910,7 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
     luts, rows, hc = build_h(objs_all, bmap, bpar)
 
     out = np.zeros(df.shape, np.uint16)
-    v2_errs, v3_errs = [], []
+    mask_errs, track_errs = [], []
     first_f, last_f = {}, {}
     for t in range(n_frames):
         df_m = np.asarray(df[t]).astype(np.int64)
@@ -909,24 +919,24 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
         h_m = relabel(hid, luts[t])
         out[t] = _uint16(h_m, f"hybrid t={t}")
         hl_of_b = {m: luts[t][OFF_P + m] for m in prot[t]}
-        v2_errs += [f"t={t}: {x}" for x in v2_frame(h_m, b_m, df_m, pm, prot[t], hl_of_b)]
+        mask_errs += [f"t={t}: {x}" for x in hybrid_frame_errors(h_m, b_m, df_m, pm, prot[t], hl_of_b)]
         for lab in np.unique(h_m[h_m > 0]).tolist():
             lab_i = int(lab)
             if lab_i in last_f and last_f[lab_i] != t - 1:
-                v3_errs.append(f"H label {lab_i} re-used at {t}")
+                track_errs.append(f"H label {lab_i} re-used at {t}")
             first_f.setdefault(lab_i, t)
             last_f[lab_i] = t
 
     for lab, b, en, _p in rows:
         if (first_f.get(lab), last_f.get(lab)) != (b, en):
-            v3_errs.append(f"H label {lab}: res_track ({b}, {en}) vs masks ({first_f.get(lab)}, {last_f.get(lab)})")
+            track_errs.append(f"H label {lab}: res_track ({b}, {en}) vs masks ({first_f.get(lab)}, {last_f.get(lab)})")
     if set(first_f) != {r[0] for r in rows}:
-        v3_errs.append("H: mask labels != res_track labels")
+        track_errs.append("H: mask labels != res_track labels")
     if max([r[0] for r in rows] + [0]) >= 65536:
-        v3_errs.append("H label >= 65536")
-    v3_errs += lineage_violations(rows)
-    if v2_errs or v3_errs:
-        raise RuntimeError(f"hybrid V2/V3 FAIL: v2={v2_errs[:3]} v3={v3_errs[:3]}")
+        track_errs.append("H label >= 65536")
+    track_errs += lineage_violations(rows)
+    if mask_errs or track_errs:
+        raise RuntimeError(f"hybrid: mask check failed {mask_errs[:3]}; track table invalid {track_errs[:3]}")
     if info is not None:
         info.update(n_frames=n_frames, protected=pinfo, frame_counts=cnt, h_counts=hc)
     return out, _to_rows(rows)
@@ -935,7 +945,7 @@ def build_hybrid(trk, det, df, term, lineage, *, df_no_det: bool = False, w: int
 # ================================================================================================ CTC checks
 
 def validate_counts(labels, rows, mask_stride: int = 1):
-    """= `res_validate.validate_dir(d, check_masks=True)` on arrays -> (violation Counter, examples, stats).
+    """CTC result checks of label and track arrays -> (violation Counter, examples, stats).
 
     `labels[t]` plays `mask%03d.tif` of frame t and `rows` the lines of `res_track.txt`."""
     v = Counter()
@@ -1028,12 +1038,12 @@ def validate_counts(labels, rows, mask_stride: int = 1):
 
 
 def validate_ctc(labels, rows) -> list[str]:
-    """CTC submission checks of (labels, rows): the `res_validate.validate_dir` logic in memory.
+    """CTC submission checks of (labels, rows), in memory.
 
     Returns one string per violation class found, `"<tier> <class> (<count>): <examples>"`, with
-    tier `FATAL` or `ADVISORY` (the `res_validate` lists, in that order). A FATAL class means
+    tier `FATAL` or `ADVISORY` (the `FATAL` / `ADVISORY` lists, in that order). A FATAL class means
     `py-ctcmetrics` rejects the result. `empty_res_track` and
-    `fewer_masks_than_frames` are in neither reference list; they come first with tier `OTHER`.
+    `fewer_masks_than_frames` are in neither list; they come first with tier `OTHER`.
     """
     v, ex, _st = validate_counts(labels, rows)
     out = []

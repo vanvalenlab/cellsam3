@@ -422,7 +422,7 @@ def test_detect_replaces_a_found_cell_with_the_click():
 
 
 def test_detect_late_click_on_a_found_cell_adopts_its_text_track():
-    # E1: the text label follows disc a from frame 0 and the click is on frame 5: the cell
+    # the text label follows disc a from frame 0 and the click is on frame 5: the cell
     # keeps the text label's frames 0-4 under its id, one label over the whole movie (before
     # adoption: two unlinked labels, and `prompt_labels` named only the second)
     frames = detect_movie(a, b, c)
@@ -583,7 +583,7 @@ def test_detect_adopts_a_text_history_that_the_text_path_bridged(neighbour):
     # keeps the whole text label (merged onto the text canvases, it would adopt only frame 7
     # of the second id). A2 (`neighbour`): a neighbour starts on frame 7, 16 px from a's last
     # position before the gap: a bridge candidate too, but the text path bridges a. The text
-    # track that starts near the clicked cell keeps its own label (as E2), and every text
+    # track that starts near the clicked cell keeps its own label, and every text
     # track keeps its masks
     def discs(t):
         out = [b(t), c(t)] + ([] if t in (4, 5, 6) else [a(t)])
@@ -610,7 +610,7 @@ def test_detect_adopts_a_text_history_that_the_text_path_bridged(neighbour):
 
 
 def test_detect_click_on_a_text_dropout_adopts_the_text_label():
-    # E3: on frame 5 disc a is a square, which the detector misses: the text window restarts,
+    # on frame 5 disc a is a square, which the detector misses: the text window restarts,
     # and the text path bridges the two ids and fills frame 5 with the frame-4 mask. The cell is
     # clicked on frame 5, its first missed frame: it takes the text label there (IoU 0.78) and
     # keeps frames 0-4
