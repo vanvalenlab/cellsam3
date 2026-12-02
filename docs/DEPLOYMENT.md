@@ -84,7 +84,9 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 - `tracker=` (`--tracker-ckpt`) is needed only if you pass a bare image-format detector (such as
   `cellsam3.pt`) as `weights=` and want to pair it with Meta's stock `sam3.1_multiplex.pt`.
 
-All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
+The released files hold only the weights (key `model_state_dict`; the lineage bundle holds
+its 15 members), with no optimizer or training state, so `torch.load(..., weights_only=True)`
+reads them. All byte sizes and full sha256 values are recorded in `cellsam3/deploy_manifest.json` (`cellsam3
 manifest`). `cellsam3.resolve_weights()` handles local paths, `hf://<owner>/<repo>/<file>`,
 `https://` URLs, and manifest aliases (`"image"`, `"video"`, `"lineage"`), caching downloads in
 `~/.cache/cellsam3` (override with `CELLSAM3_CACHE`, or point at local files via

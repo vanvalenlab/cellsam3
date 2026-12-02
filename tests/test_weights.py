@@ -230,7 +230,7 @@ def test_manifest(capsys):
     assert ck["weights"]["file"] == "cellsam3_video.pt"
     assert len(ck["weights"]["sha256"]) == 64 and ck["weights"]["sha256"].startswith("e7806c3a")
     assert ck["lineage"]["file"] == "cellsam3_lineage.pt"
-    assert ck["lineage"]["sha256"].startswith("cd302434")
+    assert ck["lineage"]["sha256"].startswith("ca841e15")
     assert ck["lineage"]["params_key"] == "a33373fa51cb"
     assert ck["sam3_multiplex"]["file"] == "sam3.1_multiplex.pt"
     assert len(ck["sam3_multiplex"]["sha256"]) == 64
