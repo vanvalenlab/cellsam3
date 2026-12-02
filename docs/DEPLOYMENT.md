@@ -71,7 +71,7 @@ Local `.pt` paths always take precedence over remote aliases or `hf://` URIs.
 - `cellsam3.pt` (3.49 GB) is the primary 55-dataset 2D segmentation model on SAM 3.1's
   Tri neck (1024 queries). `load_model` detects SAM 3.1 Tri-neck checkpoints automatically from
   their state dict and builds `SAM3VLBackboneTri`.
-- `cellsam3_video.pt` (3.68 GB) is one assembled file in tracker
+- `cellsam3_video.pt` (3.50 GB) is one assembled file in tracker
   format (keys `detector.*` and `tracker.model.*`): the cell detector paired with
   the fine-tuned SAM 3.1 tracker. Because it already contains all `tracker.*` and `detector.*`
   weights, **no separate `sam3.1_multiplex.pt` (`tracker=` / `--tracker-ckpt`) is needed**.
