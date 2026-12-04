@@ -1,0 +1,25 @@
+{
+ "version": "1",
+ "kind": "cellsam3_lineage",
+ "note": "Candidate generation and decoding parameters for cellsam3_lineage.pt.",
+ "cand": {
+  "K": 8,
+  "adj_diam": 5.0,
+  "gap": 2,
+  "max_pairs": 28,
+  "min_area": 20.0,
+  "orphan": true,
+  "ambig_window": 2,
+  "oracle_slack": 2,
+  "cut": true,
+  "cut_jump_min": 1.0,
+  "K_cut": 2
+ },
+ "decode": {
+  "event_bias": 0.0,
+  "bias_clump": 0.0,
+  "min_cycle": 2,
+  "solver": "greedy",
+  "time_limit": 60.0
+ }
+}

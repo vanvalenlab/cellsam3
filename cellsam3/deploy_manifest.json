@@ -1,0 +1,69 @@
+{
+  "system": "Cell segmentation, tracking and division lineage",
+  "weights_included": false,
+  "hf_repo": "vanvalenlab/cellsam3",
+  "license_note": "The Van Valen Lab Modified Apache License (LICENSE) covers the code and weights for non-commercial academic use. Meta's SAM License (licenses/SAM_LICENSE.txt) additionally applies to weights derived from SAM 3 / SAM 3.1.",
+  "checkpoints": {
+    "image": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
+      "file": "cellsam3.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "format": "image (SAM 3.1 Tri neck, 1024 queries)",
+      "bytes": 3489197981,
+      "sha256": "19d3c28048dccd13d07310a2787ca41bdfce273bb13800df0ee9627773333fb6",
+      "sha256_prefix": "19d3c280",
+      "sha256_suffix": "3333fb6",
+      "note": "Primary 55-dataset 2D cell segmentation model (CellSAM 3.1). Default checkpoint for `load_model()` and `cellsam3 segment`.",
+      "used_by": [
+        "segment"
+      ],
+      "load_model_arg": "checkpoint"
+    },
+    "weights": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
+      "file": "cellsam3_video.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "format": "tracker (assembled keys detector.* and tracker.model.*)",
+      "bytes": 3503736459,
+      "sha256": "e7806c3acd3a7533250f6d35ea06d3abe43cc2c2cd5263c7781c667218e994bc",
+      "sha256_prefix": "e7806c3a",
+      "sha256_suffix": "e994bc",
+      "note": "Combined detector and tracker. Default checkpoint for video tracking.",
+      "used_by": [
+        "track",
+        "segment"
+      ],
+      "load_video_model_kwarg": "weights",
+      "load_model_arg": "checkpoint"
+    },
+    "lineage": {
+      "hf_revision": "201f578ccb993eed1a65a4de91b460bc9255bfd0",
+      "file": "cellsam3_lineage.pt",
+      "hf_repo": "vanvalenlab/cellsam3",
+      "kind": "cellsam3_lineage_bundle",
+      "params_key": "a33373fa51cb",
+      "config": "lineage.json",
+      "bias_split": 0.0,
+      "bias_clump": 0.0,
+      "version": "15-member ensemble (5 folds x 3 seeds)",
+      "bytes": 107213749,
+      "sha256": "ca841e1570b57c9309c807652f09c7654acc884af4bfaea31302e4f274febaf7",
+      "note": "Optional ensemble for assigning parent tracks at cell divisions.",
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "lineage"
+    },
+    "sam3_multiplex": {
+      "file": "sam3.1_multiplex.pt",
+      "source": "huggingface.co/facebook/sam3.1 (gated; optional)",
+      "bytes": 3502755717,
+      "sha256": "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6",
+      "note": "Optional tracker for use with a separate image-format detector.",
+      "used_by": [
+        "track"
+      ],
+      "load_video_model_kwarg": "tracker"
+    }
+  }
+}

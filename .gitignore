@@ -31,6 +31,7 @@ MANIFEST
 # Environment variables
 .env
 .env.local
+.lambda.env
 
 # =============================================================================
 # Training Artifacts (excluded from git)
@@ -44,6 +45,10 @@ logs/
 # Experiment outputs
 experiments/
 output/
+outputs/
+
+# Debug/temporary scripts
+debug/
 
 # Wandb
 wandb/
@@ -94,6 +99,11 @@ htmlcov/
 docs/_build/
 
 # =============================================================================
+# Apptainer / Singularity images
+# =============================================================================
+*.sif
+
+# =============================================================================
 # External Dependencies
 # =============================================================================
 # SAM3 repo (cloned from Meta, installed as editable)
@@ -104,3 +114,11 @@ sam3/
 # =============================================================================
 # Pip artifacts
 =*
+
+# NFS silly-rename files, agent work folders and the local container test runner
+# (.local-test.log is covered by *.log above)
+.nfs*
+.superpowers/
+.worktrees/
+.local-test.sh
+.local-test.jobid
