@@ -8,8 +8,12 @@ The commands below use the release weights (`cellsam3_video.pt`).
 The measurements in this file (the diameters and the GPU peaks) were made on one H200 with an
 earlier video checkpoint and the tracker output only, before the package had the object step.
 With the release weights the diameter estimates and the masks can be different. The object
-step (detection fusion, on by default) also changes the masks: it adds objects that only the
-detector found and replaces tracker masks. Give `--no-objects` (`objects=False`) to get the tracker output.
+step (on by default) runs without the detection maps on these movies (`df_no_det`, the default
+without a preset), so its output keeps the tracker masks and ids; with a lineage bundle it adds
+the division links. With the detection maps (`--no-df-no-det`), the detection fusion replaces
+tracker masks and adds objects that only the detector found: `3t3_death_1/fov1` then had 403
+tracks against 119 of the tracker, 64% of them shorter than 5 frames, and one cell often got
+several labels. Give `--no-objects` (`objects=False`) to get the tracker output.
 
 ## The movies
 

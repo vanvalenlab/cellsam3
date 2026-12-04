@@ -201,9 +201,9 @@ def track_video(
     `lineage.json`), whose candidate parameters must give the bundle's `params_key`.
     `df_no_det=True` fuses with all-zero detection maps (plain DF and hybrid; the admission
     and the lineage read the real maps), so no detection-only object enters the output (the
-    default setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) takes the
-    preset's setting: True for the presets in `config.DF_NO_DET_PRESETS`, else False; an
-    explicit True or False wins. `objects=False` returns the tracker labels,
+    default setting for BF-C2DL-HSC and BF-C2DL-MuSC). `df_no_det=None` (the default) is True
+    without a preset and for the presets in `config.DF_NO_DET_PRESETS`, and False for the
+    other presets (`config.df_no_det_for`); an explicit True or False wins. `objects=False` returns the tracker labels,
     every parent 0. The object stages need the recorded detections
     (`config.save_detections`, the default); `objects=True` with it off raises `ValueError`.
     `report["objects"]` holds the stages' record (no arrays). The raw frames that the stages

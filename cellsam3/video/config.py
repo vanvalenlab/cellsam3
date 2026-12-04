@@ -162,16 +162,20 @@ PRESETS: dict[str, dict] = {
 
 #: Presets that the tracker runs with `df_no_det` (detection fusion on all-zero detection
 #: maps). It is a run setting of the object step, not a `TrackingConfig` field; see
-#: `df_no_det_for`.
+#: `df_no_det_for`. Runs without a preset also use `df_no_det`.
 DF_NO_DET_PRESETS = frozenset({"BF-C2DL-HSC", "BF-C2DL-MuSC"})
 
 
 def df_no_det_for(name: str | None, df_no_det: bool | None = None) -> bool:
-    """The `df_no_det` of a run: `df_no_det` when given (the user's value wins), else True
-    for the presets in `DF_NO_DET_PRESETS` and False for any other name or None."""
+    """The `df_no_det` of a run: `df_no_det` when given (the user's value wins), else False
+    for the presets that are not in `DF_NO_DET_PRESETS`, and True for every other name or None.
+
+    Without a preset, the detection-only objects stay out of the output: on data outside the
+    CTC presets (macrophage movies, 2026-12-04) they made 3 to 6 times more tracks than the
+    tracker, most of them 1 frame long, and the same cell got new labels."""
     if df_no_det is not None:
         return bool(df_no_det)
-    return name in DF_NO_DET_PRESETS
+    return name not in PRESETS or name in DF_NO_DET_PRESETS
 
 
 def preset(name: str) -> TrackingConfig:
