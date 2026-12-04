@@ -7,8 +7,8 @@ The run has the four stages of `cellsam3.video.track_video`: tracking (with the 
 recorded), objects (detection maps, terminal-frame admission, plain detection fusion), the division
 lineage (with `--lineage-ckpt`) and the hybrid output. `--no-objects` writes the tracker labels
 only; without `--lineage-ckpt` the output is the plain DF objects, every parent 0.
-`--df-no-det` fuses with all-zero detection maps; it is on by default for the BF-C2DL-HSC and
-BF-C2DL-MuSC presets, and `--no-df-no-det` turns it off. When the object step
+`--df-no-det` fuses with all-zero detection maps; it is on by default without a preset and for
+the BF-C2DL-HSC and BF-C2DL-MuSC presets, and `--no-df-no-det` turns it off. When the object step
 fails, the run prints a warning, writes the tracker labels and exits 0; the report records
 `objects.mode = "failed"` with the stage and the error (`--strict-objects` stops with the error
 instead). `--backbone-ckpt` is optional: the strict load of `--weights` overwrites it.
@@ -118,8 +118,9 @@ def track(
     tracked in memory and written with `write_ctc`, the mask numbers padded like the input
     names. `objects`, `strict_objects` and `lineage_config` are those of `track_video`; the division
     lineage bundle is `weights.lineage` (unset -> no lineage: plain DF objects, every parent 0).
-    `df_no_det=None` takes the setting of the dataset (`config.df_no_det_for`: True for
-    BF-C2DL-HSC and BF-C2DL-MuSC); an explicit True or False wins. An error in the object
+    `df_no_det=None` takes the setting of the dataset (`config.df_no_det_for`: False for the
+    presets other than BF-C2DL-HSC and BF-C2DL-MuSC, True for those two and for a name that is
+    not a preset); an explicit True or False wins. An error in the object
     stages writes the tracker labels, with `report["objects"]["mode"] == "failed"` (see
     `track_video`), unless `strict_objects`.
     The tracker and the object stages read the same `t*.tif` files, in name order (the object
@@ -277,7 +278,7 @@ def track_movie(
     before the model is built. `detect=True` adds the clicked cells to the text-prompt result;
     it needs `points` and the prompt. `objects`, `df_no_det`, `strict_objects` and
     `lineage_config` are those of `track_video`, with the lineage bundle `weights.lineage` (a movie
-    has no preset, so `df_no_det=None` is False); the object stages read the movie's frames as
+    has no preset, so `df_no_det=None` is True); the object stages read the movie's frames as
     float32. Returns the run report.
     """
     from cellsam3.io import read_movie
@@ -426,8 +427,8 @@ def add_weight_args(g) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="fuse with all-zero detection maps: no detection-only objects in the output. "
-        "Default: on for the BF-C2DL-HSC and BF-C2DL-MuSC presets, off "
-        "otherwise; --no-df-no-det turns it off for them",
+        "Default: off for the CTC presets other than BF-C2DL-HSC and BF-C2DL-MuSC, on "
+        "otherwise (also without a preset); --no-df-no-det turns it off",
     )
     g.add_argument(
         "--strict-objects",

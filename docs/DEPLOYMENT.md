@@ -210,7 +210,8 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
 - `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
   packaged `lineage.json`.
 - `df_no_det=True` fuses with empty detection maps (see the stages below). The default
-  (`None`) uses the setting of the preset: on for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, off for the other presets and without a preset. `True` or `False` overrides it.
+  (`None`) is on without a preset and for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, and off for the
+  other presets. `True` or `False` overrides it.
 - If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
   `WARNING: object step failed at stage ...` line and returns the tracker labels (every parent
   0), and `report["objects"]` is `{"mode": "failed", "stage": ..., "error": ...}`. Give
@@ -253,8 +254,10 @@ for arrays that you already have. Some facts:
 - The default lineage decoder uses greedy packing with an event bias of 0.0.
 - `df_no_det=True` (`--df-no-det`) gives empty detection maps to the plain DF and the hybrid.
   The admission and the lineage use the real maps. Thus no object that only the detector
-  found goes into the output. The package uses this for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, and these
-  two presets turn it on by default (`--no-df-no-det`, or `df_no_det=False`, turns it off).
+  found goes into the output. It is on by default without a preset and for `BF-C2DL-HSC` and
+  `BF-C2DL-MuSC` (`--no-df-no-det`, or `df_no_det=False`, turns it off). Without it, on
+  macrophage movies the detection-only objects made 3 to 6 times more tracks than the tracker,
+  most of them 1 frame long, and the same cell got several labels.
 - The object stages need the recorded detections. `objects=True` with
   `save_detections=False` raises `ValueError` before the tracking.
 - The click runs (`points`, with or without `detect=True`) do not run stages 2 to 4: the
@@ -763,7 +766,7 @@ folder, runs the same code as `track_video` (the four stages) and writes the res
 | `--lineage-ckpt` | `lineage` (`cellsam3_lineage.pt`) or local `cellsam3_lineage.pt`; enables parent links |
 | `--lineage-config` | lineage config JSON (default: the packaged `lineage.json`) |
 | `--no-objects` | write the tracker labels only: no detection fusion, no lineage |
-| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets; `--no-df-no-det` turns it off |
+| `--df-no-det` | fuse with empty detection maps: no object that only the detector found goes into the output. On by default without a preset and for the `BF-C2DL-HSC` and `BF-C2DL-MuSC` presets; `--no-df-no-det` turns it off |
 | `--strict-objects` | stop with the error when the object stages fail. Without it, the command prints a warning, writes the tracker labels, exits 0, and the report records `objects.mode = "failed"` with the stage and the error |
 | `--dataset` | CTC dataset name that selects a preset. Default: the name of the input folder's parent, if it is a preset name |
 | `--diameter` | median cell diameter in pixels (overrides the preset), or `auto` to estimate it from the frames |

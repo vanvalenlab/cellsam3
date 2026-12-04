@@ -483,7 +483,28 @@ def test_df_no_det_follows_the_preset_unless_given(
     assert seen[-1] is expected
 
 
-def test_track_movie_has_no_preset_so_df_no_det_is_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize("given, expected", [(None, True), (False, False)])
+def test_df_no_det_is_on_without_a_preset_unless_given(
+    tmp_path, monkeypatch, given, expected
+):
+    seen = _spy_df_no_det(monkeypatch)
+    frames = np.stack(fk.blob_frames(4))
+    kw = {} if given is None else {"df_no_det": given}
+    r = track_video(
+        ImageDemo(), frames, text_prompt="nuclear", cell_diameter=12.0, verbose=False,
+        chunk_frames=0, chunk_when_capped=0, reseed_every=0, **kw,
+    )  # fmt: skip
+    assert seen[-1] is expected
+    assert r.report["objects"]["df_no_det"] is expected
+    # the folder runner: a parent folder name that is not a preset is no preset
+    d = tmp_path / "macrophages" / "01"
+    fk.write_sequence(d, fk.blob_frames(4))
+    cfg = TrackingConfig(diameter=12.0, prompt="nuclear", chunk_when_capped=0, reseed_every=0)
+    track(d, tmp_path / "o", Weights(), cfg, demo=ImageDemo(), verbose=False, **kw)
+    assert seen[-1] is expected
+
+
+def test_track_movie_has_no_preset_so_df_no_det_is_on(tmp_path, monkeypatch):
     from cellsam3.video.run import track_movie
 
     seen = _spy_df_no_det(monkeypatch)
@@ -493,7 +514,7 @@ def test_track_movie_has_no_preset_so_df_no_det_is_off(tmp_path, monkeypatch):
         movie, tmp_path / "out", Weights(), TrackingConfig(**CFG), demo=ImageDemo(),
         verbose=False,
     )  # fmt: skip
-    assert seen == [False]
+    assert seen == [True]
 
 
 def test_an_object_step_error_keeps_the_tracker_labels(tmp_path, monkeypatch, capsys):

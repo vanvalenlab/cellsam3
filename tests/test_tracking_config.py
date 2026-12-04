@@ -188,7 +188,10 @@ def test_df_no_det_presets_are_the_two_brightfield_sets():
 
     assert DF_NO_DET_PRESETS == {"BF-C2DL-HSC", "BF-C2DL-MuSC"} <= set(PRESETS)
     assert df_no_det_for("BF-C2DL-HSC") and df_no_det_for("BF-C2DL-MuSC")
-    assert not df_no_det_for("Fluo-N2DL-HeLa") and not df_no_det_for(None)
+    assert not df_no_det_for("Fluo-N2DL-HeLa")
+    # without a preset (None, or a folder name that is not a preset) it is on
+    assert df_no_det_for(None) and df_no_det_for("macrophages")
+    assert df_no_det_for(None, False) is False and df_no_det_for("macrophages", False) is False
     assert df_no_det_for("BF-C2DL-HSC", False) is False  # the user's value wins
     assert df_no_det_for("Fluo-N2DL-HeLa", True) is True
 
