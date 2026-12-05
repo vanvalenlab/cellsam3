@@ -432,3 +432,26 @@ def test_preserve_conditioning_cli_opt_in_and_default():
         for cfg in (folder, movie):
             assert cfg.preserve_conditioning is expected
             assert ("preserve_conditioning" in cfg.user_set) is expected
+
+
+@pytest.mark.parametrize("movie", [False, True], ids=["track", "track-movie"])
+def test_help_puts_the_everyday_flags_before_the_advanced_groups(movie):
+    from cellsam3.video.run import build_movie_parser
+
+    ap = build_movie_parser() if movie else build_parser()
+    groups = {
+        g.title: {o for a in g._group_actions for o in a.option_strings}
+        for g in ap._action_groups
+    }
+    titles = list(groups)
+    gpu = next(t for t in titles if t.startswith("advanced: GPU memory"))
+    obj = next(t for t in titles if t.startswith("advanced: object step"))
+    for flag in ("--weights", "--lineage-ckpt"):
+        assert flag in groups["weights"]
+    assert {"--diameter", "--prompt"} <= groups["tracking"]
+    assert {"--max-num-objects", "--frame-batch-size", "--max-window-side",
+            "--chunk-frames", "--chunk-when-capped", "--capped-pool"} <= groups[gpu]  # fmt: skip
+    assert {"--no-objects", "--df-no-det", "--strict-objects", "--lineage-config"} <= groups[obj]
+    assert ("--dataset" in groups[obj]) is (not movie)
+    # the advanced groups come after the everyday ones in --help
+    assert titles.index("tracking") < titles.index(gpu) < titles.index(obj)

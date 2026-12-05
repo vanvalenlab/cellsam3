@@ -384,9 +384,9 @@ def diameter_arg(text: str) -> float:
         ) from None
 
 
-def add_weight_args(g) -> None:
-    """The checkpoint and object-stage flags, shared by `cellsam3 track` and
-    `cellsam3 track-movie`."""
+def add_weight_args(g, objects_group=None) -> None:
+    """The checkpoint flags and (in `objects_group`, default `g`) the object-step flags,
+    shared by `cellsam3 track` and `cellsam3 track-movie`."""
     g.add_argument(
         "--weights",
         default="video",
@@ -411,6 +411,7 @@ def add_weight_args(g) -> None:
         help="division lineage bundle ('lineage' -> cellsam3_lineage.pt, or local .pt path); "
         "enables parent links",
     )
+    g = g if objects_group is None else objects_group
     g.add_argument(
         "--lineage-config",
         default=None,
@@ -438,11 +439,13 @@ def add_weight_args(g) -> None:
     )
 
 
-def add_config_args(g, prompt_default: str | None = None) -> None:
+def add_config_args(g, prompt_default: str | None = None, advanced=None) -> None:
     """The `TrackingConfig` flags (read by `config_overrides`), shared by both commands.
 
     `prompt_default` None = the prompt follows from the CTC dataset name (`track`); a movie has
-    no dataset name, so `track-movie` passes "wholecell".
+    no dataset name, so `track-movie` passes "wholecell". `--diameter` and `--prompt` go to
+    `g`; the pool, batch, window and chunk flags go to `advanced` (default `g`): the GPU fitter
+    sets them, and most runs do not need them.
     """
     g.add_argument(
         "--diameter",
@@ -451,6 +454,15 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
         help="median cell diameter in native pixels (overrides the preset), or 'auto' to "
         "estimate it from the frames; omitted = the preset's, else estimated",
     )
+    g.add_argument(
+        "--prompt",
+        choices=["wholecell", "nuclear"],
+        default=prompt_default,
+        help="text prompt; derived from a CTC dataset name by default"
+        if prompt_default is None
+        else "text prompt (default %(default)s)",
+    )
+    g = g if advanced is None else advanced
     g.add_argument(
         "--max-num-objects", type=int, default=None, help="tracker object pool"
     )
@@ -486,14 +498,6 @@ def add_config_args(g, prompt_default: str | None = None) -> None:
     )
     g.add_argument(
         "--capped-pool", type=int, default=None, help="object pool for that re-track"
-    )
-    g.add_argument(
-        "--prompt",
-        choices=["wholecell", "nuclear"],
-        default=prompt_default,
-        help="text prompt; derived from a CTC dataset name by default"
-        if prompt_default is None
-        else "text prompt (default %(default)s)",
     )
 
 
@@ -557,16 +561,19 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "--input", required=True, help="sequence folder with the t*.tif frames"
     )
     ap.add_argument("--output", required=True, help="new or empty RES folder, separate from the input")
-    add_weight_args(ap.add_argument_group("weights"))
-    g = ap.add_argument_group("dataset")
-    g.add_argument(
+    weights = ap.add_argument_group("weights")
+    tracking = ap.add_argument_group("tracking")
+    add_points_args(ap.add_argument_group("points"))
+    gpu = ap.add_argument_group("advanced: GPU memory and tracker pool (the GPU fitter sets these)")
+    obj = ap.add_argument_group("advanced: object step and CTC benchmark (see docs/BENCHMARK.md)")
+    add_weight_args(weights, objects_group=obj)
+    add_config_args(tracking, advanced=gpu)
+    obj.add_argument(
         "--dataset",
         default=None,
         help=f"CTC dataset name; selects a preset. One of {', '.join(PRESETS)}. "
         "Default: the name of the input folder's parent, if it is one of these",
     )
-    add_config_args(g)
-    add_points_args(ap.add_argument_group("points"))
     g = ap.add_argument_group("run")
     add_run_args(g)
     g.add_argument(
@@ -612,9 +619,13 @@ def build_movie_parser(prog: str | None = None) -> argparse.ArgumentParser:
     g.add_argument(
         "--fps", type=int, default=8, help="overlay frame rate (default %(default)s)"
     )
-    add_weight_args(ap.add_argument_group("weights"))
-    add_config_args(ap.add_argument_group("tracking"), prompt_default="wholecell")
+    weights = ap.add_argument_group("weights")
+    tracking = ap.add_argument_group("tracking")
     add_points_args(ap.add_argument_group("points"))
+    gpu = ap.add_argument_group("advanced: GPU memory and tracker pool (the GPU fitter sets these)")
+    obj = ap.add_argument_group("advanced: object step and CTC benchmark (see docs/BENCHMARK.md)")
+    add_weight_args(weights, objects_group=obj)
+    add_config_args(tracking, prompt_default="wholecell", advanced=gpu)
     add_run_args(ap.add_argument_group("run"))
     return ap
 
