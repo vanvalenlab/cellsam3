@@ -171,6 +171,19 @@ is a `.tif`, `.tiff` or `.npy` file.
 
 ### Track a movie
 
+For your own data, this is the complete call. The defaults are the recommended settings:
+
+```python
+result = track_video(demo, frames, text_prompt="wholecell")   # or "nuclear"
+```
+
+- Give `cell_diameter=` (pixels) if you know it; otherwise the diameter is measured from the
+  frames.
+- Load the model with `lineage="lineage"` if you want division links.
+- The GPU fitter sets the memory settings. The presets and the object-step settings
+  (`preset`, `objects`, `df_no_det`, `lineage_config`, `strict_objects`) are for the Cell
+  Tracking Challenge benchmark: see [BENCHMARK.md](BENCHMARK.md).
+
 ```python
 from cellsam3.video import load_video_model, track_video, write_ctc
 
@@ -202,16 +215,18 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   `max_gpu_gib`, `offload_video`, `offload_state` and `auto_fit`.
 - A field that you set is final: the GPU fitter does not change it (see
   [Which GPU do I need](#which-gpu-do-i-need)).
-- The run has four stages (see [The four stages](#the-four-stages)). `objects=False` stops
-  after the tracking: the result is the tracker labels, and every track has parent 0.
+- The run has four stages (see [The object step](BENCHMARK.md#the-object-step)).
+  `objects=False` stops after the tracking: the result is the tracker labels, and every track
+  has parent 0.
 - The lineage stage runs when you give `lineage=` (the lineage bundle) to `track_video`, or when you
   load `demo` with a `lineage` bundle. The `track_video` argument has priority. Without a
-  bundle, the result is the detection-fusion objects, and every track has parent 0.
+  bundle, every track has parent 0.
 - `lineage_config` is the lineage config: a dict or the path of a JSON file. `None` uses the
   packaged `lineage.json`.
-- `df_no_det=True` fuses with empty detection maps (see the stages below). The default
-  (`None`) is on without a preset and for `BF-C2DL-HSC` and `BF-C2DL-MuSC`, and off for the
-  other presets. `True` or `False` overrides it.
+- `df_no_det=True` fuses with empty detection maps, so the output keeps the tracker masks and
+  ids. The default (`None`) is on without a preset and for `BF-C2DL-HSC` and `BF-C2DL-MuSC`,
+  and off for the other presets. `True` or `False` overrides it (see
+  [BENCHMARK.md](BENCHMARK.md#the-object-step)).
 - If the object stages (2 to 4) fail, the run does not lose the tracking. It prints a
   `WARNING: object step failed at stage ...` line and returns the tracker labels (every parent
   0), and `report["objects"]` is `{"mode": "failed", "stage": ..., "error": ...}`. Give
@@ -223,54 +238,17 @@ track_video(demo, frames, *, preset=None, cell_diameter=None, text_prompt=None, 
   the cells that the text prompt finds (see
   [Text tracking plus clicks](#text-tracking-plus-clicks)).
 
-Presets exist for the nine 2D Cell Tracking Challenge sets: `Fluo-N2DL-HeLa`,
-`Fluo-N2DH-SIM+`, `Fluo-N2DH-GOWT1`, `PhC-C2DL-PSC`, `DIC-C2DH-HeLa`, `Fluo-C2DL-MSC`,
-`PhC-C2DH-U373`, `BF-C2DL-HSC` and `BF-C2DL-MuSC`. For other data, give `text_prompt`. The
-function then estimates the diameter, or you give `cell_diameter`.
+Presets exist for the nine 2D Cell Tracking Challenge sets (see
+[BENCHMARK.md](BENCHMARK.md#presets)). For other data, give `text_prompt`. The function then
+estimates the diameter, or you give `cell_diameter`.
 
-#### The four stages
+#### The object step
 
-1. **Tracking.** The windowed SAM 3.1 tracker gives the tracker labels (TRK). During the
-   tracking, the package also records the detections that the detector keeps on each frame of
-   each window (`TrackingConfig.save_detections`, on by default). The recording does not
-   change the tracks.
-2. **Objects.** The detections of the windows become one detection map per frame (DET).
-   Terminal-frame admission adds DET objects to the last two frames of TRK (the term stack).
-   Plain detection fusion (DF) fuses TRK and DET on every frame.
-3. **Lineage.** On the term stack: the division candidates (a hypergraph with image crops),
-   the 15 models of the bundle (on the CPU, one thread), and the decode, which selects the
-   divisions and makes a legal CTC lineage.
-4. **Output.** The hybrid: the DF objects everywhere, and the term objects with the decoded
-   lineage at the division sites. The package checks the result with the CTC rules
-   (`objects.validate_ctc`). A FATAL problem raises `RuntimeError`.
-
-Stages 2 to 4 are `cellsam3.video.objects_and_lineage(trk, trk_rows, det, raw, bundle=...)`,
-for arrays that you already have. Some facts:
-
-- Without a lineage bundle, the output is the plain DF objects, and every parent is 0. On the
-  test sequences, this has the same objects and tracks as the hybrid with no division (only
-  the label numbers are different), so the package does not run the admission and the
-  hybrid then.
-- The default lineage decoder uses greedy packing with an event bias of 0.0.
-- `df_no_det=True` (`--df-no-det`) gives empty detection maps to the plain DF and the hybrid.
-  The admission and the lineage use the real maps. Thus no object that only the detector
-  found goes into the output. It is on by default without a preset and for `BF-C2DL-HSC` and
-  `BF-C2DL-MuSC` (`--no-df-no-det`, or `df_no_det=False`, turns it off). Without it, on
-  macrophage movies the detection-only objects made 3 to 6 times more tracks than the tracker,
-  most of them 1 frame long, and the same cell got several labels.
-- The object stages need the recorded detections. `objects=True` with
-  `save_detections=False` raises `ValueError` before the tracking.
-- The click runs (`points`, with or without `detect=True`) do not run stages 2 to 4: the
-  detection fusion replaces masks and changes every label, so the map from a clicked cell to
-  its labels has no value after it. Their result is the tracker labels, every parent 0.
-- `result.report["objects"]` holds the record of the stages (no arrays): the mode
-  (`hybrid`, `plain_df`, `skipped` or `failed`), the admission, the DF, the lineage counts, the hybrid
-  counts, the CTC check and the times.
-- The lineage stage runs on the CPU. It sets torch to one thread (`CELLSAM3_LINEAGE_THREADS`, default
-  1) and, when `threadpoolctl` is installed, BLAS to one thread. `cellsam3` (the
-  CLI) also sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` before numpy and torch
-  load, so that the CPU numbers are the same on different CPUs. In your own Python
-  process, set these two variables before you import numpy if you need that.
+After the tracking, `track_video` runs the object step: the detection maps, the
+terminal-frame admission, the detection fusion, the division lineage and the hybrid output.
+Without a preset, the detection fusion uses empty detection maps (`df_no_det`), so the output
+keeps the tracker masks and ids, and the lineage adds the division links. The details, the
+presets and the measured effect of the detection fusion are in [BENCHMARK.md](BENCHMARK.md).
 
 #### Recovery during text tracking
 
@@ -497,7 +475,7 @@ cell,frame,y,x,label
   label after the gap.
 - The function never joins two cells into one track.
 - A cell that has no mask on any frame gets `[]`. The run prints a warning for it.
-- The object and lineage stages do not run (see [The four stages](#the-four-stages)). The
+- The object and lineage stages do not run (see [The object step](BENCHMARK.md#the-object-step)). The
   result is the tracker labels, and every parent is 0, also when you give a lineage bundle.
 
 #### The report
@@ -795,8 +773,10 @@ The diameter:
   frames.
 - `--diameter auto` always estimates the diameter, also when a preset applies.
 
-For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, the output is the
-detection-fusion objects and every track has parent 0.
+For data that has no preset, give `--prompt`. Without `--lineage-ckpt`, every track has
+parent 0. `cellsam3 track --help` puts the flags that most runs need first, then the
+advanced groups: the GPU memory flags (the GPU fitter sets them) and the object-step and
+benchmark flags (see [BENCHMARK.md](BENCHMARK.md)).
 
 The command sets `MKL_CBWR=AVX2,STRICT` and `DNNL_MAX_CPU_ISA=AVX2` (if they are not set)
 before numpy and torch load for its CPU lineage step. It does not set the thread

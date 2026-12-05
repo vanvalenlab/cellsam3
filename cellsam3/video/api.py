@@ -177,6 +177,11 @@ def track_video(
 ) -> TrackedVideo:
     """Track a sequence of 2D frames -> `TrackedVideo`.
 
+    For your own data, `track_video(demo, frames, text_prompt="wholecell")` (or "nuclear") is
+    the recommended call; add `cell_diameter=` if you know it. `preset`, `objects`, `df_no_det`,
+    `lineage_config` and `strict_objects` are the Cell Tracking Challenge benchmark settings
+    (docs/BENCHMARK.md); the GPU fitter sets the memory fields of the config.
+
     `frames` is a `(T, H, W)` array or a sequence of `(H, W)` arrays of any dtype (scaled to
     [0, 1] as in `frames.to_gray01`); a frame that is not 2D raises `ValueError`. The config is
     `config`, else the CTC preset named `preset`, else `TrackingConfig()`; `cell_diameter`

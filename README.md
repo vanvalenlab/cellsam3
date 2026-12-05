@@ -72,6 +72,26 @@ cellsam3 track-movie fov1.tiff fov1_out --lineage-ckpt lineage \
     --channel 0 --prompt wholecell --overlay
 ```
 
+### Which settings do I need?
+
+For your own data, only these:
+
+| setting | when |
+|---|---|
+| `text_prompt` (`--prompt`) | always: `"wholecell"` or `"nuclear"`, to match your stain |
+| `cell_diameter` (`--diameter`) | optional: the cell diameter in pixels. Without it, the diameter is measured from the frames; give it on a sparse field, where the measurement can fail |
+| `lineage="lineage"` (`--lineage-ckpt lineage`) | optional: when you want division links (parent and daughter cells) |
+| `channel` (`--channel`) | when the movie has more than one channel |
+
+Leave all other settings at their defaults. The output keeps one id per cell for as long as
+the tracker follows it. The other settings are of two types:
+
+- **GPU memory** (window size, frame batch, chunks, object pool): the run fits itself to your
+  GPU. See [Which GPU do I need](docs/DEPLOYMENT.md#which-gpu-do-i-need).
+- **Benchmark settings** (`preset`, `--dataset`, `df_no_det`, `objects`, the lineage config):
+  these reproduce the Cell Tracking Challenge results. They were chosen per dataset, and some of
+  them make identity tracking worse on other data. See [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
 Track only the cells that you click (`cell,frame,y,x[,label]` CSV; `--points clicks.csv` on the
 CLI; see [Track the cells you click](docs/DEPLOYMENT.md#track-the-cells-you-click)):
 
@@ -105,3 +125,5 @@ clicked cells.
 Read [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for installation, weights, Python API, CLI
 (`cellsam3 segment|track|track-movie|manifest`), GPU sizing, and verification details.
 [docs/examples/macrophages.md](docs/examples/macrophages.md) walks through seven macrophage movies.
+[docs/BENCHMARK.md](docs/BENCHMARK.md) describes the Cell Tracking Challenge presets, the object
+step and its measured effect.
